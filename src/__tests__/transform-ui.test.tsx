@@ -1076,16 +1076,49 @@ describe('Transform: a long video is written in chunks', () => {
     expect(screen.queryByLabelText(/^Chunk 1/)).toBeNull();
   });
 
-  it('shows the shared part, one box per chunk with its time, and each whole prompt', () => {
+  const tab = (name: RegExp) => screen.getByRole('tab', { name });
+
+  it('pages the prompt: Every chunk, then one tab per chunk with its time, and each whole prompt', () => {
     render(<Harness initial={{ prompt: 'a red tram on a coastal street', duration: 30 }} />);
-    expect(screen.getByText('Every chunk')).toBeTruthy();
-    expect(screen.getByLabelText('Chunk 1, 0 to 8.7 seconds')).toBeTruthy();
-    expect(screen.getByLabelText('Chunk 4, 23.6 to 30.7 seconds')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText(/^Chunk 2,/), { target: { value: 'it turns the corner ' } });
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Every chunk', '10–8.7 s', '28.7–16.5 s', '316.5–23.6 s', '423.6–30.7 s']);
+    expect(tab(/^Every chunk/).getAttribute('aria-selected')).toBe('true');
+    // one prompt box, on the open page
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect((screen.getByLabelText('Every chunk') as HTMLTextAreaElement).value).toBe('a red tram on a coastal street');
+    fireEvent.click(tab(/^2/));
+    expect(tab(/^2/).getAttribute('aria-selected')).toBe('true');
+    fireEvent.change(screen.getByLabelText('Chunk 2, 8.7 to 16.5 seconds'), { target: { value: 'it turns the corner ' } });
     // typed text is kept as typed (no trimming under the cursor)
     expect((screen.getByLabelText(/^Chunk 2,/) as HTMLTextAreaElement).value).toBe('it turns the corner ');
-    fireEvent.click(screen.getByText(/Show each chunk/));
+    expect(tab(/^2/).className).toContain('filled');
+    fireEvent.click(screen.getByText(/Show chunk 2's whole prompt/));
     expect(screen.getByText(/a red tram on a coastal street\s+it turns the corner/)).toBeTruthy();
+    // back on the shared page its text is there, and the parts are kept
+    fireEvent.click(tab(/^Every chunk/));
+    expect((screen.getByLabelText('Every chunk') as HTMLTextAreaElement).value).toBe('a red tram on a coastal street');
+    fireEvent.click(tab(/^2/));
+    expect((screen.getByLabelText(/^Chunk 2,/) as HTMLTextAreaElement).value).toBe('it turns the corner ');
+  });
+
+  it('a longer video adds tabs, not boxes; a shorter one keeps the parts past it and says so', () => {
+    const { rerender } = render(<Harness initial={{ prompt: 'p', chunkParts: ['a', 'b', 'c', 'd'], duration: 30 }} />);
+    expect(screen.getAllByRole('tab')).toHaveLength(5);
+    rerender(<Harness key="short" initial={{ prompt: 'p', chunkParts: ['a', 'b', 'c', 'd'], duration: 16 }} />);
+    expect(screen.getAllByRole('tab')).toHaveLength(3);
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect(screen.getByText('+2 past this length')).toBeTruthy();
+  });
+
+  it('the expanded editor has the same pages', () => {
+    const { container } = render(<Harness initial={{ prompt: 'shared text', chunkParts: ['first'], duration: 30 }} />);
+    fireEvent.click(tab(/^1/));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand the prompt editor' }));
+    const overlay = container.ownerDocument.querySelector('.ts-xprompt') as HTMLElement;
+    expect(overlay.querySelectorAll('[role="tab"]')).toHaveLength(5);
+    expect((overlay.querySelector('textarea') as HTMLTextAreaElement).value).toBe('first');
+    fireEvent.click(overlay.querySelector('[role="tab"]') as HTMLElement);
+    expect((overlay.querySelector('textarea') as HTMLTextAreaElement).value).toBe('shared text');
+    expect(overlay.textContent).toContain('Every chunk');
   });
 
   it('Enhance divides the prompt into the chunks, and Undo puts both back', async () => {
@@ -1100,12 +1133,15 @@ describe('Transform: a long video is written in chunks', () => {
     });
     const body = (onEnhancePrompt.mock.calls[0] as any)[0];
     expect(body).toMatchObject({ prompt: 'thirty seconds of story', chunks: [209, 209, 192, 192], segments: ['my first', '', '', ''] });
-    await waitFor(() => expect((screen.getByLabelText(/^Chunk 3,/) as HTMLTextAreaElement).value).toBe('three'));
-    expect(screen.getByDisplayValue(/subjects/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByDisplayValue(/subjects/)).toBeTruthy());
     expect(screen.getByText(/goes in the/)).toBeTruthy();
+    fireEvent.click(tab(/^3/));
+    expect((screen.getByLabelText(/^Chunk 3,/) as HTMLTextAreaElement).value).toBe('three');
     fireEvent.click(screen.getByText('Undo enhance'));
-    expect((screen.getByLabelText(/^Chunk 1,/) as HTMLTextAreaElement).value).toBe('my first');
     expect((screen.getByLabelText(/^Chunk 3,/) as HTMLTextAreaElement).value).toBe('');
+    fireEvent.click(tab(/^1/));
+    expect((screen.getByLabelText(/^Chunk 1,/) as HTMLTextAreaElement).value).toBe('my first');
+    fireEvent.click(tab(/^Every chunk/));
     expect(screen.getByDisplayValue('thirty seconds of story')).toBeTruthy();
   });
 });

@@ -573,8 +573,84 @@
   color: var(--ts-dim);
 }
 
-.ts-chunk .ts-text {
-  min-height: 44px;
+/* A paged prompt's tabs (a long video's Every chunk + one per chunk): one row that scrolls sideways, so a longer
+   video adds tabs without moving anything below. */
+.ts-pages {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  margin-bottom: -1px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  flex-shrink: 0;
+}
+
+.ts-page {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 4px 10px 5px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--ts-faint);
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom-color: var(--ts-hairline);
+  border-radius: 5px 5px 0 0;
+  cursor: pointer;
+}
+
+.ts-page:hover {
+  color: var(--ts-dim);
+}
+
+.ts-page.on {
+  color: var(--ts-accent);
+  border-color: var(--ts-hairline);
+  border-bottom-color: transparent;
+  background: var(--ts-accent-soft);
+}
+
+.ts-page:focus-visible {
+  outline: none;
+  border-color: var(--ts-accent);
+}
+
+/* a page with text of its own */
+.ts-page.filled::after {
+  content: '';
+  width: 5px;
+  height: 5px;
+  margin-left: 1px;
+  align-self: center;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.6;
+}
+
+.ts-page-sub {
+  font-weight: 400;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
+.ts-pages-note {
+  flex-shrink: 0;
+  align-self: center;
+  padding: 0 8px;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--ts-caution);
+}
+
+.ts-xprompt .ts-pages {
+  margin-bottom: -11px; /* the tabs sit on the expanded text, over the column gap */
 }
 
 .ts-chunks-foot {

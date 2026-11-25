@@ -409,11 +409,58 @@ function wordCount(text: string): number {
   return t ? t.split(/\s+/).length : 0;
 }
 
+/** One page of a paged prompt (a long video's shared part and its chunks). */
+export interface PromptPage {
+  label: string;
+  /** e.g. the chunk's time span */
+  sub?: string;
+  title: string;
+  /** the page has text of its own */
+  filled?: boolean;
+}
+
+export interface PromptPages {
+  pages: PromptPage[];
+  active: number;
+  onSelect: (i: number) => void;
+  /** after the tabs, e.g. parts kept past the video's length */
+  note?: string;
+}
+
+/**
+ * The page tabs of a paged prompt: one row that scrolls sideways, so more pages never change its height (and the
+ * controls below stay put).
+ */
+function PromptPageTabs({ pages, active, onSelect, note }: PromptPages) {
+  return (
+    <div className="ts-pages" role="tablist" aria-label="Prompt pages">
+      {pages.map((p, i) => (
+        <button
+          // eslint-disable-next-line react/no-array-index-key
+          key={i}
+          type="button"
+          role="tab"
+          aria-selected={i === active}
+          className={`ts-page${i === active ? ' on' : ''}${p.filled ? ' filled' : ''}`}
+          title={p.title}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => onSelect(i)}
+        >
+          {p.label}
+          {p.sub ? <span className="ts-page-sub">{p.sub}</span> : null}
+        </button>
+      ))}
+      {note ? <span className="ts-pages-note">{note}</span> : null}
+    </div>
+  );
+}
+
 /**
  * A prompt textarea with a toggle that expands it over the whole Transform panel for long, focused writing (the
  * reference chips in `extra` stay usable there). The toggle collapses it. Only one textarea is mounted at a
  * time, on `textRef`, so token insertion keeps working; focus and caret carry over. Expanded, Enter is a newline and
- * only Ctrl/Cmd+Enter submits.
+ * only Ctrl/Cmd+Enter submits. With `pages` the text is one of several pages (tabs above it, in both views): the
+ * caller swaps `value` / `onChange` for the active page.
  */
 export function ExpandablePrompt({
   textRef,
@@ -428,6 +475,7 @@ export function ExpandablePrompt({
   submitOnEnter = false,
   extra,
   readOnly = false,
+  pages,
 }: {
   textRef: React.RefObject<HTMLTextAreaElement>;
   value: string;
@@ -445,6 +493,8 @@ export function ExpandablePrompt({
   extra?: React.ReactNode;
   /** Locked while something rewrites the text (Enhance). */
   readOnly?: boolean;
+  /** Page tabs over the text (a long video's chunks). */
+  pages?: PromptPages;
 }) {
   // the panel the expanded view covers; null = collapsed
   const [panel, setPanel] = useState<HTMLElement | null>(null);
@@ -485,9 +535,25 @@ export function ExpandablePrompt({
     />
   );
   const words = wordCount(value);
+  // switching pages keeps the writing going: focus stays in the text, at the end of the page it opens
+  const tabs = pages ? (
+    <PromptPageTabs
+      {...pages}
+      onSelect={(i) => {
+        pages.onSelect(i);
+        window.setTimeout(() => {
+          const ta = textRef.current;
+          if (!ta) return;
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        }, 0);
+      }}
+    />
+  ) : null;
 
   return (
     <>
+      {!panel && tabs}
       <div ref={wrapRef} className="ts-xprompt-inline">
         {panel ? <div className="ts-xprompt-away">Editing in the expanded view</div> : area(false)}
         {!panel && (
@@ -515,6 +581,7 @@ export function ExpandablePrompt({
               </button>
             </div>
             {extra ? <div className="ts-xprompt-extra">{extra}</div> : null}
+            {tabs}
             {area(true)}
           </div>,
           panel
@@ -759,68 +826,52 @@ const CHUNK_SHARED_PLACEHOLDER =
 
 const fmtSecs = (x: number) => `${Math.round(x * 10) / 10}`;
 
+/** Chunk `i`'s part set to `v` (trailing empty parts dropped; typed text is kept as typed). */
+function withChunkPart(parts: string[], i: number, v: string): string[] {
+  const next = [...parts];
+  while (next.length <= i) next.push('');
+  next[i] = v;
+  while (next.length > 0 && !next[next.length - 1]) next.pop();
+  return next;
+}
+
 /**
- * A long Direct video's chunk parts: one box per chunk with its stretch of the video (what happens then), and on
- * request each chunk's whole prompt as the model gets it.
+ * A long Direct video's prompt as pages: page 0 is the part every chunk shares, page i + 1 is chunk i's own part with
+ * its stretch of the video. Parts past this length's chunks are kept (a longer video uses them again): the note
+ * says so instead of showing them.
  */
-function ChunkParts({
-  chunks,
-  shared,
-  parts,
-  onChange,
-  readOnly,
-}: {
-  chunks: number[];
-  shared: string;
-  parts: string[];
-  onChange: (parts: string[]) => void;
-  readOnly: boolean;
-}) {
-  const [showFull, setShowFull] = useState(false);
+function chunkPromptPages(chunks: number[], shared: string, parts: string[]): Pick<PromptPages, 'pages' | 'note'> {
   const spans = chunkSpans(chunks);
-  // parts past this length's chunks are kept (a longer video uses them again) but not shown
   const hidden = parts.slice(chunks.length).filter((p) => p.trim()).length;
-  const setPart = (i: number, v: string) => {
-    const next = [...parts];
-    while (next.length <= i) next.push('');
-    next[i] = v;
-    while (next.length > 0 && !next[next.length - 1]) next.pop();
-    onChange(next);
+  return {
+    pages: [
+      { label: 'Every chunk', title: `What all ${chunks.length} chunks share: who and what, the place, look and sound`, filled: !!shared.trim() },
+      ...spans.map(([a, b], i) => ({
+        label: `${i + 1}`,
+        sub: `${fmtSecs(a)}–${fmtSecs(b)} s`,
+        title: `Chunk ${i + 1}: what happens from ${fmtSecs(a)} to ${fmtSecs(b)} s`,
+        filled: !!parts[i]?.trim(),
+      })),
+    ],
+    note: hidden > 0 ? `+${hidden} past this length` : undefined,
   };
+}
+
+/**
+ * Under a long Direct video's paged prompt: how the pages make each chunk's prompt, and on request the whole prompt
+ * the model gets (the open chunk's, or every chunk's from the shared page).
+ */
+function ChunkNotes({ chunks, page, shared, parts }: { chunks: number[]; page: number; shared: string; parts: string[] }) {
+  const [showFull, setShowFull] = useState(false);
+  const hidden = parts.slice(chunks.length).filter((p) => p.trim()).length;
   const full = chunkedPrompts(shared, parts, chunks.length);
+  const shownFull = page > 0 ? [page - 1] : full.map((_, i) => i);
   const slotted = shared.split('\n').some((l) => l.trim() === CHUNK_SLOT);
   return (
     <div className="ts-chunks">
-      <p className="ts-note">
-        This video is made in {chunks.length} chunks, and the model sees one chunk&apos;s prompt at a time: the text above plus that chunk&apos;s own
-        text below. Write each chunk&apos;s action, dialogue and camera here, picking up where the one before ends.
-      </p>
-      {spans.map(([a, b], i) => (
-        // eslint-disable-next-line react/no-array-index-key
-        <div className="ts-chunk" key={i}>
-          <div className="ts-chunk-when">
-            <b>Chunk {i + 1}</b>
-            {fmtSecs(a)}–{fmtSecs(b)} s
-          </div>
-          <textarea
-            className="ts-text"
-            rows={2}
-            value={parts[i] || ''}
-            readOnly={readOnly}
-            placeholder={i === 0 ? 'What happens first, e.g. She walks to the railing and says: "It never stops raining here."' : 'What happens next. Empty: the scene just carries on.'}
-            aria-label={`Chunk ${i + 1}, ${fmtSecs(a)} to ${fmtSecs(b)} seconds`}
-            onChange={(e) => setPart(i, e.target.value)}
-          />
-        </div>
-      ))}
-      {hidden > 0 && (
-        <p className="ts-note warn">
-          {hidden} more chunk{hidden > 1 ? 's have' : ' has'} text past this length; lengthen the video to use {hidden > 1 ? 'them' : 'it'}.
-        </p>
-      )}
       <div className="ts-chunks-foot">
         <button type="button" className="ts-linkbtn" onClick={() => setShowFull((v) => !v)} aria-expanded={showFull}>
-          {showFull ? 'Hide' : 'Show'} each chunk&apos;s whole prompt
+          {showFull ? 'Hide' : 'Show'} {page > 0 ? `chunk ${page}'s` : "each chunk's"} whole prompt
         </button>
         <span className="ts-note">
           {slotted ? (
@@ -829,25 +880,29 @@ function ChunkParts({
             </>
           ) : isStructured(shared) ? (
             <>
-              Each chunk&apos;s text takes the place of the summary and detailed_description above, so the whole story is not repeated in
-              every chunk.
+              Each chunk&apos;s text takes the place of the summary and detailed_description of Every chunk, so the whole story is not
+              repeated in every chunk.
             </>
           ) : (
             <>
-              Each chunk&apos;s text goes after the text above (or in a line <code>{CHUNK_SLOT}</code> there).
+              Each chunk&apos;s text goes after Every chunk&apos;s (or in a line <code>{CHUNK_SLOT}</code> there).
             </>
           )}
         </span>
       </div>
+      {hidden > 0 && (
+        <p className="ts-note warn">
+          {hidden} more chunk{hidden > 1 ? 's have' : ' has'} text past this length; lengthen the video to use {hidden > 1 ? 'them' : 'it'}.
+        </p>
+      )}
       {showFull &&
-        full.map((p, i) => (
-          // eslint-disable-next-line react/no-array-index-key
+        shownFull.map((i) => (
           <div className="ts-chunk" key={i}>
             <div className="ts-chunk-when">
               <b>Chunk {i + 1}</b>
               whole prompt
             </div>
-            <pre className="ts-chunk-full">{p || '(empty)'}</pre>
+            <pre className="ts-chunk-full">{full[i] || '(empty)'}</pre>
           </div>
         ))}
     </div>
@@ -1313,6 +1368,8 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
   const inputs = classify(paths);
   const [more, setMore] = useState(false);
   const textRef = useRef<HTMLTextAreaElement>(null);
+  // a long video's open prompt page: 0 = Every chunk, i + 1 = chunk i
+  const [chunkPage, setChunkPage] = useState(0);
   useEffect(() => {
     const t = window.setTimeout(() => textRef.current?.focus(), 60);
     return () => window.clearTimeout(t);
@@ -1350,7 +1407,12 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
   // it would blank the field under the user's fingers.
   const [customW = '', customH = ''] = (s.customSize || '').split('x');
   const promptField: 'prompt' | null = def.needsText === 'prompt' ? 'prompt' : null;
-  const insertPromptToken = useTokenInsert(textRef, s.prompt, (v) => onSettings({ prompt: v }));
+  // the page a long video's prompt box shows (the video may have been shortened past it)
+  const page = longDirect ? Math.min(chunkPage, chunks.length) : 0;
+  const pageSpan = page > 0 ? chunkSpans(chunks)[page - 1] : null;
+  const pageValue = page > 0 ? s.chunkParts[page - 1] || '' : s.prompt;
+  const setPageValue = (v: string) => onSettings(page > 0 ? { chunkParts: withChunkPart(s.chunkParts, page - 1, v) } : { prompt: v });
+  const insertPromptToken = useTokenInsert(textRef, pageValue, setPageValue);
   const target = props.onEnhancePrompt ? enhanceTarget(def.id, s, props.dreamCatalog) : null;
   // a chunked prompt is rewritten (and undone) as one: the shared part with every chunk's part
   const enhanceValue = longDirect ? chunkedValue(s.prompt, s.chunkParts) : s.prompt;
@@ -1389,8 +1451,14 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
 
         {def.needsText === 'prompt' && (
           <Field
-            label={longDirect ? 'Every chunk' : promptLabel(def.id, shared, stills)}
-            hint={longDirect ? `who and what, the place, look and sound · shared by all ${chunks.length} chunks` : 'sent as written · Enter ▸ review'}
+            label={longDirect ? `Prompt in ${chunks.length} chunks` : promptLabel(def.id, shared, stills)}
+            hint={
+              !longDirect
+                ? 'sent as written · Enter ▸ review'
+                : pageSpan
+                  ? `what happens from ${fmtSecs(pageSpan[0])} to ${fmtSecs(pageSpan[1])} s${page > 1 ? `, picking up where chunk ${page - 1} ends` : ''}`
+                  : 'who and what, the place, look and sound · shared by every chunk'
+            }
             action={
               <>
                 {target && <EnhanceButton target={target} enhance={enhance} disabled={!hasPrompt} onRun={runEnhance} />}
@@ -1400,11 +1468,21 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
           >
             <ExpandablePrompt
               textRef={textRef}
-              rows={3}
-              value={s.prompt}
-              placeholder={longDirect ? CHUNK_SHARED_PLACEHOLDER : examples[0]}
-              label={promptLabel(def.id, false, stills)}
-              onChange={(v) => onSettings({ prompt: v })}
+              rows={longDirect ? 5 : 3}
+              value={pageValue}
+              placeholder={
+                !longDirect
+                  ? examples[0]
+                  : page === 0
+                    ? CHUNK_SHARED_PLACEHOLDER
+                    : page === 1
+                      ? 'What happens first, e.g. She walks to the railing and says: "It never stops raining here."'
+                      : 'What happens next. Empty: the scene just carries on.'
+              }
+              label={pageSpan ? `Chunk ${page} · ${fmtSecs(pageSpan[0])}–${fmtSecs(pageSpan[1])} s` : longDirect ? 'Every chunk' : promptLabel(def.id, false, stills)}
+              ariaLabel={pageSpan ? `Chunk ${page}, ${fmtSecs(pageSpan[0])} to ${fmtSecs(pageSpan[1])} seconds` : longDirect ? 'Every chunk' : undefined}
+              onChange={setPageValue}
+              pages={longDirect ? { ...chunkPromptPages(chunks, s.prompt, s.chunkParts), active: page, onSelect: setChunkPage } : undefined}
               submitOnEnter
               onSubmit={() => props.onPhase('review')}
               readOnly={enhance.state.status === 'running'}
@@ -1412,26 +1490,19 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
                 refs.length > 0 ? (
                   <>
                     <ReferenceChips refs={refs} thumbUrl={props.thumbUrl} onPick={pickToken} pinned={pins} />
-                    <TokenWarnings prompt={s.prompt} refs={refs} shared={shared || def.id === 'direct'} />
+                    <TokenWarnings prompt={longDirect ? [s.prompt, ...s.chunkParts].join('\n') : s.prompt} refs={refs} shared={shared || def.id === 'direct'} />
                   </>
                 ) : null
               }
             />
             <EnhanceNote enhance={enhance} />
-            {longDirect && (
-              <ChunkParts
-                chunks={chunks}
-                shared={s.manualPrompt ?? s.prompt}
-                parts={s.chunkParts}
-                onChange={(chunkParts) => onSettings({ chunkParts })}
-                readOnly={enhance.state.status === 'running'}
-              />
-            )}
+            {longDirect && <ChunkNotes chunks={chunks} page={page} shared={s.manualPrompt ?? s.prompt} parts={s.chunkParts} />}
             <SavedPrompts
               intent={def.id}
               prompt={s.prompt}
               onUse={(t) => {
                 const { prompt } = t;
+                setChunkPage(0);
                 onSettings({ ...(t.settings || {}), prompt, manualPrompt: null });
                 window.setTimeout(() => {
                   const ta = textRef.current;
@@ -1443,7 +1514,12 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
             {examples.length > 0 && (
               <ChipRow label="Ideas" hint="Example prompts: click one to replace the prompt with it">
                 {examples.slice(0, 3).map((ex) => (
-                  <button key={ex} type="button" className="ts-chip ts-chip-idea" title={`Replace the prompt with:\n${ex}`} onClick={() => onSettings({ prompt: ex })}>
+                  <button key={ex} type="button" className="ts-chip ts-chip-idea" title={`Replace the prompt with:\n${ex}`}
+                    onClick={() => {
+                      setChunkPage(0);
+                      onSettings({ prompt: ex });
+                    }}
+                  >
                     {ex.length > 46 ? `${ex.slice(0, 44)}…` : ex}
                   </button>
                 ))}
