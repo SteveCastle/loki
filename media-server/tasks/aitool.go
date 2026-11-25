@@ -79,6 +79,10 @@ type aiToolRun struct {
 
 	lease *engineLease // nil: a local run outside the dispatcher (strategy local)
 	light bool         // a model-free call (--show-prompt): not queued on the worker
+	// endHeavy ends the run's GPU-heavy mark (beginGPUHeavy), set by
+	// resolveAITool for runs on this GPU only: a run on a worker must not make
+	// local text work wait or close selection sessions
+	endHeavy func()
 }
 
 // Remote reports whether the engine runs on a worker of a pool.
@@ -94,7 +98,18 @@ func (t aiToolRun) Where() string {
 
 // Release frees the run's worker slot; call it when the task is done with
 // the engine (a deferred call right after resolveAITool).
-func (t aiToolRun) Release() { t.lease.Release() }
+func (t aiToolRun) Release() {
+	if t.endHeavy != nil {
+		t.endHeavy()
+	}
+	t.lease.Release()
+}
+
+// localHeavy marks a resolved local run GPU-heavy until it is released.
+func localHeavy(r aiToolRun) aiToolRun {
+	r.endHeavy = sync.OnceFunc(beginGPUHeavy())
+	return r
+}
 
 // resolveAITool finds (and if necessary installs) an engine so the task just
 // works:
@@ -147,7 +162,7 @@ func resolveAITool(ctx context.Context, q *jobqueue.Queue, jobID, tag string, sp
 			return run, err
 		}
 		r.lease = lease
-		return r, nil
+		return localHeavy(r), nil
 	}
 	r, err := resolveLocalAITool(ctx, logf, spec)
 	if err != nil {
@@ -155,7 +170,7 @@ func resolveAITool(ctx context.Context, q *jobqueue.Queue, jobID, tag string, sp
 		return run, err
 	}
 	r.lease = local
-	return r, nil
+	return localHeavy(r), nil
 }
 
 func resolveLocalAITool(ctx context.Context, logf func(string, ...any), spec aiToolSpec) (aiToolRun, error) {

@@ -522,3 +522,37 @@ func TestLocalWaitFollowsARouteToAPool(t *testing.T) {
 		t.Fatal("still waiting for this GPU after the engine moved to a pool")
 	}
 }
+
+// Only a run on this GPU marks it GPU-heavy (which makes local text work such
+// as Enhance wait, and closes selection sessions): a video running on a pool
+// worker once held every Enhance on this machine until it finished.
+func TestOnlyLocalRunsMarkThisGPUBusy(t *testing.T) {
+	installFakeAI(t)
+	q := jobqueue.NewQueue()
+	pool := appconfig.WorkerPool{Name: "far", Kind: appconfig.PoolKindNodes, Nodes: []appconfig.WorkerNode{{Name: "n1", URL: "http://127.0.0.1:1"}}}
+	usePools(t, nil, appconfig.EnginesConfig{Strategy: appconfig.EngineStrategyLocal, Pools: []appconfig.WorkerPool{pool}, Routes: map[string]string{"loki-reshoot": "pool:far"}})
+	if gpuHeavy.Load() != 0 {
+		t.Fatalf("gpuHeavy = %d before any run", gpuHeavy.Load())
+	}
+	remote, err := resolveAITool(context.Background(), q, "j1", "reshoot", reshootSpec("", ""))
+	if err != nil || !remote.Remote() {
+		t.Fatalf("reshoot not leased to the pool: %v", err)
+	}
+	if gpuHeavy.Load() != 0 {
+		t.Errorf("a run on a pool worker marked this GPU busy")
+	}
+	remote.Release()
+
+	local, err := resolveAITool(context.Background(), q, "j2", "retouch", retouchTool)
+	if err != nil || local.Remote() {
+		t.Fatalf("retouch not local: %v", err)
+	}
+	if gpuHeavy.Load() != 1 {
+		t.Errorf("a local run did not mark this GPU busy (gpuHeavy = %d)", gpuHeavy.Load())
+	}
+	local.Release()
+	local.Release() // released twice (a copy of the run): counted once
+	if gpuHeavy.Load() != 0 {
+		t.Errorf("gpuHeavy = %d after release", gpuHeavy.Load())
+	}
+}

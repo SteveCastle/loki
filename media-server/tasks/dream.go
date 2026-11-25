@@ -163,7 +163,6 @@ func dreamDir() string {
 }
 
 func dreamTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
-	defer beginGPUHeavy()()
 	const tag = "dream"
 	ctx := j.Ctx
 	if ctx == nil {

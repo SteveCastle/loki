@@ -208,7 +208,8 @@ func sceneTrackTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 		tool.Env = aiToolEnv(segSpec)
 	}
 	defer tool.Release()
-	if !tool.Remote() {
+	// resolveAITool marks a local run GPU-heavy; $LOKI_SEGMENT_BIN skips it
+	if !tool.Remote() && tool.endHeavy == nil {
 		defer beginGPUHeavy()()
 	}
 
