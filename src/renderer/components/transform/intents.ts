@@ -170,6 +170,11 @@ export interface TransformSettings {
    * composeChunkPrompt(prompt, its part).
    */
   chunkParts: string[];
+  /**
+   * A long video's longest chunk in seconds (CHUNK_SECONDS_MIN..RUN_FRAMES' ~15 s); 0 = loki-reshoot's default (~10 s).
+   * Set, a video longer than one chunk is a long one even under 15 s.
+   */
+  chunkSeconds: number;
   noAudio: boolean;
   keepSoundtrack: boolean;
   /** What the picture should not have (Generate, Reimagine; the turbo quality ignores it). */
@@ -248,6 +253,7 @@ export const BASE_SETTINGS: TransformSettings = {
   reshootFile: '',
   reshootPasses: 2,
   chunkParts: [],
+  chunkSeconds: 0,
   dreamLoras: [],
   noAudio: false,
   keepSoundtrack: true,
@@ -702,14 +708,27 @@ export const RUN_FRAMES = 362;
 /** loki-reshoot's long-video defaults: chunks of up to ~10 s (243 frames), each continuing the last 22 frames. */
 const CHUNK_FRAMES = 243;
 const CHUNK_CONTEXT_FRAMES = 22;
+/** The Chunk length control's range (the server clamps to 5.2-15.08 s). */
+export const CHUNK_SECONDS_MIN = 5.5;
+export const CHUNK_SECONDS_MAX = 15;
+export const CHUNK_SECONDS_DEFAULT = CHUNK_FRAMES / 24;
 
-/** Frame counts of the runs that make a `frames`-long video: itself, or a long video's chunks (loki-reshoot extend::plan). */
-export function reshootChunks(frames: number): number[] {
-  if (frames <= RUN_FRAMES) return [frames];
+/** The longest chunk in frames for a Chunk length setting (0 = the engine's default). */
+function chunkFrames(chunkSeconds = 0): number {
+  return chunkSeconds > 0 ? Math.min(RUN_FRAMES, reshootFrames(chunkSeconds)) : CHUNK_FRAMES;
+}
+
+/**
+ * Frame counts of the runs that make a `frames`-long video: itself, or a long video's chunks (loki-reshoot extend::plan).
+ * `chunkSeconds` is the Chunk length setting: set, a video longer than one such chunk is chained too.
+ */
+export function reshootChunks(frames: number, chunkSeconds = 0): number[] {
+  const chunk = chunkFrames(chunkSeconds);
+  if (frames <= RUN_FRAMES && (chunkSeconds <= 0 || frames <= chunk)) return [frames];
   // in units of 17 frames: chunk 1 = 17a + 5, a later one 17(u + 1) + 5 adds u; all about the same length
   const ctxUnits = (CHUNK_CONTEXT_FRAMES - 5) / 17;
   const units = (frames - 5) / 17;
-  const cap = (CHUNK_FRAMES - 5) / 17;
+  const cap = (chunk - 5) / 17;
   const more = Math.ceil((units - cap) / (cap - ctxUnits));
   const n = more + 1;
   const w = units + more * ctxUnits;
@@ -1229,7 +1248,7 @@ export function buildJobs(
   const manual = s.manualPrompt !== null ? s.manualPrompt.trim() : null;
   if (manual === '') return { jobs: [], error: 'Write the prompt, or reset it to the generated one' };
   // (a long video may be written in its chunk parts alone)
-  const chunkText = reshootChunks(reshootFrames(s.duration)).length > 1 ? s.chunkParts.join('').trim() : '';
+  const chunkText = reshootChunks(reshootFrames(s.duration), s.chunkSeconds).length > 1 ? s.chunkParts.join('').trim() : '';
   if (id === 'direct' && !(manual ?? s.prompt.trim()) && !chunkText)
     return { jobs: [], error: 'Describe the scene' };
   const common = (f: Record<string, string>, seed: number) => {
@@ -1240,6 +1259,7 @@ export function buildJobs(
     put(f, 'duration', Math.min(MAX_DURATION, Math.max(MIN_DURATION, s.duration)));
     put(f, 'steps', steps);
     put(f, 'passes', s.reshootPasses === 1 ? 1 : 2);
+    if (s.chunkSeconds > 0) put(f, 'chunkseconds', s.chunkSeconds);
     put(f, 'seed', seed);
     if (s.refSize === 'max') put(f, 'refsize', 'max');
     put(f, 'noaudio', s.noAudio);
@@ -1268,7 +1288,7 @@ export function buildJobs(
   }
   const all = [...inputs.images, ...inputs.videos, ...inputs.audios];
   // a long video: each chunk's whole prompt (the shared part + its own), chunk 1's as the prompt
-  const chunks = reshootChunks(reshootFrames(s.duration));
+  const chunks = reshootChunks(reshootFrames(s.duration), s.chunkSeconds);
   const prompts = chunks.length > 1 ? chunkedPrompts(manual ?? s.prompt, s.chunkParts, chunks.length) : [manual ?? s.prompt.trim()];
   seedList.forEach((seed) => {
     const f: Record<string, string> = {};
@@ -1352,6 +1372,8 @@ export interface Plan {
   outWidth?: number;
   outHeight?: number;
   frames?: number;
+  /** A video's Chunk length setting (0 = the engine's default). */
+  chunkSeconds?: number;
   engine: EngineId;
   steps: number;
   /** loki-dream's turbo mode (no classifier-free guidance: half the work per step). */
@@ -1418,6 +1440,7 @@ export function planFor(
       outWidth: canvas?.width,
       outHeight: canvas?.height,
       frames: reshootFrames(s.duration),
+      chunkSeconds: s.chunkSeconds,
       engine: 'reshoot',
       steps,
     };
@@ -1464,7 +1487,7 @@ export function estimateSeconds(plan: Plan): number {
   const h = plan.outHeight || 1344;
   const tokensOf = (frames: number) => (Math.floor((frames - 5) / 17) * 5 + 2) * (h / 32) * (w / 32);
   // a long video samples each chunk in turn, then decodes the whole video once
-  const sampling = reshootChunks(plan.frames || 124).reduce((sum, frames) => {
+  const sampling = reshootChunks(plan.frames || 124, plan.chunkSeconds).reduce((sum, frames) => {
     const tokens = tokensOf(frames);
     return sum + plan.steps * (0.655 + 1.419e-4 * tokens + 3.846e-9 * tokens * tokens);
   }, 0);

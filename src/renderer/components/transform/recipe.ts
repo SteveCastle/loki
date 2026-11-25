@@ -26,6 +26,8 @@ import {
   suggestTemplateName,
   MAX_DURATION,
   MIN_DURATION,
+  reshootChunks,
+  reshootFrames,
   type EngineId,
   type IntentId,
   type Quality,
@@ -200,6 +202,13 @@ function fromReshoot(rec: Json, args: string[]): RebuiltTask | null {
   // one, so its record says nothing about the choice: keep the default.
   const long = Array.isArray(rec.chunks);
   s.reshootPasses = rec.passes === 2 || long ? 2 : 1;
+  // a chunk length other than the default: its longest chunk (17k + 5 frames, so it plans the same chunks again)
+  const cs = parseFloat(argValue(args, '--chunk-seconds') ?? '');
+  if (Number.isFinite(cs) && cs > 0) s.chunkSeconds = cs;
+  else if (long && rec.chunks.length > 0) {
+    const chunks = rec.chunks.filter((c: unknown) => typeof c === 'number');
+    if (chunks.join() !== reshootChunks(reshootFrames(s.duration)).join()) s.chunkSeconds = Math.max(...chunks) / 24;
+  }
   if (id === 'direct' && long && Array.isArray(rec.chunk_prompts)) {
     // the record has each chunk's whole prompt, not the shared part: they become the chunks' own parts
     const later = rec.chunk_prompts.filter((p: unknown) => typeof p === 'string');

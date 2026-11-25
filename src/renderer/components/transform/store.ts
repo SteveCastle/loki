@@ -76,6 +76,7 @@ const REMEMBER_KEYS: Array<keyof TransformSettings> = [
   'reshootModel',
   'reshootFile',
   'reshootPasses',
+  'chunkSeconds',
   'noAudio',
   'keepSoundtrack',
   'aspect',

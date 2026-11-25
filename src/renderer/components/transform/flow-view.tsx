@@ -37,6 +37,9 @@ import {
   retouchPreset,
   reshootFileLabel,
   reshootChunks,
+  CHUNK_SECONDS_DEFAULT,
+  CHUNK_SECONDS_MAX,
+  CHUNK_SECONDS_MIN,
   chunkSpans,
   chunkedPrompts,
   isStructured,
@@ -1387,7 +1390,7 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
   const isRetouch = def.engine === 'retouch';
   const isReshoot = def.engine === 'reshoot';
   // a long video's chunks (one entry for a plain run)
-  const chunks = isReshoot ? reshootChunks(plan.frames || 124) : [0];
+  const chunks = isReshoot ? reshootChunks(plan.frames || 124, plan.chunkSeconds) : [0];
   // Direct as a long video: the prompt box is the part every chunk shares, and each chunk has its own part
   const longDirect = def.id === 'direct' && chunks.length > 1;
   const isDream = def.engine === 'dream';
@@ -1892,6 +1895,42 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
                       { value: 'max', label: 'Maximum', sub: 'best identity, slower' },
                     ]}
                   />
+                </Field>
+                <Field
+                  label="Chunk length"
+                  hint={s.chunkSeconds > 0 ? `up to ${s.chunkSeconds.toFixed(1)} s` : `up to ${CHUNK_SECONDS_DEFAULT.toFixed(1)} s · default`}
+                  action={
+                    s.chunkSeconds > 0 ? (
+                      <button type="button" className="ts-linkbtn" onClick={() => onSettings({ chunkSeconds: 0 })}>
+                        Default
+                      </button>
+                    ) : null
+                  }
+                >
+                  <input
+                    className="ts-range"
+                    type="range"
+                    min={CHUNK_SECONDS_MIN}
+                    max={CHUNK_SECONDS_MAX}
+                    step={0.5}
+                    value={s.chunkSeconds || CHUNK_SECONDS_DEFAULT}
+                    onChange={(e) => onSettings({ chunkSeconds: parseFloat(e.target.value) })}
+                    style={{
+                      ['--ts-fill' as string]: `${(((s.chunkSeconds || CHUNK_SECONDS_DEFAULT) - CHUNK_SECONDS_MIN) / (CHUNK_SECONDS_MAX - CHUNK_SECONDS_MIN)) * 100}%`,
+                    }}
+                    aria-label="Chunk length in seconds"
+                  />
+                  <div className="ts-range-ticks">
+                    <span>{CHUNK_SECONDS_MIN} s</span>
+                    <span>{CHUNK_SECONDS_MAX} s</span>
+                  </div>
+                  <p className="ts-note">
+                    {chunks.length > 1
+                      ? `This video: ${chunks.length} chunks of about ${(chunks[0] / 24).toFixed(1)} s.`
+                      : 'This video is one run.'}{' '}
+                    Long videos are made in chunks of about this length, each continuing the one before
+                    {s.chunkSeconds > 0 ? '; set, a video longer than one chunk is chained even under 15 s' : ''}.
+                  </p>
                 </Field>
                 <label className="ts-check">
                   <input type="checkbox" checked={!s.noAudio} onChange={(e) => onSettings({ noAudio: !e.target.checked })} />

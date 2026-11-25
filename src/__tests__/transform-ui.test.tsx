@@ -1109,6 +1109,18 @@ describe('Transform: a long video is written in chunks', () => {
     expect(screen.getByText('+2 past this length')).toBeTruthy();
   });
 
+  it('More options sets the chunk length, and the tabs follow it', () => {
+    render(<Harness initial={{ prompt: 'p', duration: 30 }} />);
+    expect(screen.getAllByRole('tab')).toHaveLength(5);
+    fireEvent.click(screen.getByRole('button', { name: /More options/ }));
+    const slider = screen.getByLabelText('Chunk length in seconds') as HTMLInputElement;
+    fireEvent.change(slider, { target: { value: '15' } });
+    // 30 s in chunks of up to 15 s: 3 chunks
+    expect(screen.getAllByRole('tab')).toHaveLength(4);
+    fireEvent.click(screen.getByRole('button', { name: 'Default' }));
+    expect(screen.getAllByRole('tab')).toHaveLength(5);
+  });
+
   it('the expanded editor has the same pages', () => {
     const { container } = render(<Harness initial={{ prompt: 'shared text', chunkParts: ['first'], duration: 30 }} />);
     fireEvent.click(tab(/^1/));

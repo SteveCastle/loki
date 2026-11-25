@@ -293,6 +293,32 @@ describe('long videos', () => {
     }
   });
 
+  it('plans chunks of the Chunk length setting', () => {
+    // 0 = the engine's default: 15 s is one run
+    expect(reshootChunks(reshootFrames(15), 0)).toEqual([362]);
+    // set, a video longer than one chunk is chained even under 15 s
+    expect(reshootChunks(reshootFrames(12), 6)).toHaveLength(2);
+    expect(reshootChunks(reshootFrames(5), 6)).toEqual([reshootFrames(5)]);
+    for (const [seconds, cs] of [[30, 6], [30, 15], [60, 12]]) {
+      const chunks = reshootChunks(reshootFrames(seconds), cs);
+      expect(chunks[0] + chunks.slice(1).reduce((a, c) => a + c - 22, 0)).toBe(reshootFrames(seconds));
+      expect(Math.max(...chunks)).toBeLessThanOrEqual(reshootFrames(cs));
+    }
+    // longer chunks, fewer of them
+    expect(reshootChunks(reshootFrames(30), 15).length).toBeLessThan(reshootChunks(reshootFrames(30), 6).length);
+  });
+
+  it('a set chunk length goes to the job and shapes its chunk prompts', () => {
+    const fixed = { random: () => 0.5 };
+    const s = { ...settingsFor('direct'), prompt: 'a tram', chunkParts: ['a', 'b', 'c'], duration: 12 };
+    const plain = buildJobs('direct', s, [IMG], fixed).jobs[0].fields;
+    expect(plain.chunkseconds).toBeUndefined();
+    expect(plain.chunkprompts).toBeUndefined();
+    const set = buildJobs('direct', { ...s, chunkSeconds: 6 }, [IMG], fixed).jobs[0].fields;
+    expect(set.chunkseconds).toBe('6');
+    expect(set.chunkprompts).toBe('a tram\n\nb');
+  });
+
   it('estimates a long video by its chunks', () => {
     const s = { ...settingsFor('direct'), prompt: 'x' };
     const at = (duration: number) => estimateSeconds(planFor('direct', { ...s, duration }, [IMG]));

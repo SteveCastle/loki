@@ -113,7 +113,7 @@ export function enhanceBody(
 
 /** Direct as a long video: the body asks for a chunked rewrite of the shared part and every chunk's part. */
 export function withChunks(body: EnhanceRequestBody, intent: IntentId, s: TransformSettings): EnhanceRequestBody {
-  const chunks = reshootChunks(reshootFrames(s.duration));
+  const chunks = reshootChunks(reshootFrames(s.duration), s.chunkSeconds);
   if (intent !== 'direct' || chunks.length < 2) return body;
   return {
     ...body,
