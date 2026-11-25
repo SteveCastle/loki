@@ -507,6 +507,10 @@ func toolList(info *workerapi.Info) string {
 	return strings.Join(n, ", ")
 }
 
+// errHelpAllFlags is help's answer for a target that is not asked: its build
+// has every flag this server knows.
+var errHelpAllFlags = errors.New("engine help not fetched: current build")
+
 // help returns an engine's --help as the target's build prints it.
 func (t *engineTarget) help(ctx context.Context, engine string) (string, error) {
 	t.mu.Lock()
@@ -532,7 +536,8 @@ func (t *engineTarget) help(ctx context.Context, engine string) (string, error) 
 	case "runpod":
 		// a serverless worker's help would cost a (possibly cold) job: the
 		// image is built from this repository, so it has every current flag
-		return "--meta --model --show-prompt", nil
+		// (aiToolHelpHas answers yes for these targets without asking)
+		return "", errHelpAllFlags
 	}
 	return "", nil
 }

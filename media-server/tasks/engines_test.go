@@ -423,3 +423,19 @@ func TestEnginesRouteSets(t *testing.T) {
 		t.Error("scribe without a route runs here")
 	}
 }
+
+// A RunPod worker is not asked for its --help (that would be a job); its image
+// is built from this repository, so every feature check passes. A stand-in
+// help string once left out --chunk-seconds and --passes, so long videos sent
+// to the pool failed as "too old" and two-pass runs dropped to one pass.
+func TestRunpodTargetHasEveryFlag(t *testing.T) {
+	tool := aiToolRun{Bin: "loki-reshoot", lease: &engineLease{t: &engineTarget{kind: "runpod"}, engine: "loki-reshoot"}}
+	if !tool.Remote() {
+		t.Fatal("a runpod lease is not remote")
+	}
+	for _, f := range []string{"--chunk-seconds", "--passes", "--loop", "--model", "--meta"} {
+		if !aiToolHelpHas(context.Background(), tool, f) {
+			t.Errorf("runpod worker lacks %s", f)
+		}
+	}
+}

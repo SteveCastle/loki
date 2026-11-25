@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -267,6 +268,9 @@ func aiToolSupportsMeta(ctx context.Context, tool aiToolRun) bool {
 func aiToolHelpHas(ctx context.Context, tool aiToolRun, flag string) bool {
 	if tool.Remote() {
 		help, err := remoteHelp(ctx, tool)
+		if errors.Is(err, errHelpAllFlags) {
+			return true
+		}
 		return err == nil && helpListsFlag(help, flag)
 	}
 	key := tool.Bin
