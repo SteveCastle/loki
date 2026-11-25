@@ -222,7 +222,12 @@ func (d *engineDispatcher) notify() {
 	d.mu.Lock()
 	close(d.changed)
 	d.changed = make(chan struct{})
+	q := d.q
 	d.mu.Unlock()
+	// a freed slot or a new route: jobs the claim gate held back may start
+	if q != nil {
+		q.Kick()
+	}
 }
 
 // route is the placement rule for one engine (appconfig.Route's string form:
@@ -341,6 +346,96 @@ func pick(cands []*engineTarget, engine string, skip map[*engineTarget]bool) *en
 	sort.SliceStable(free, func(a, b int) bool { return free[a].score < free[b].score })
 	return free[0].t
 }
+
+// tryAcquire leases a free target for an engine run now, or returns nil.
+func (d *engineDispatcher) tryAcquire(engine string) *engineLease {
+	engine = workerapi.EngineName(engine)
+	cands, _ := d.candidates(engine)
+	t := pick(cands, engine, nil)
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.inflight >= max(1, slotsLocked(t)) {
+		return nil
+	}
+	t.inflight++
+	return &engineLease{t: t, engine: engine, tried: map[*engineTarget]bool{}}
+}
+
+// --- claim-time reservations
+//
+// The queue starts an engine job only once a target is free for it, and
+// reserves that target for the job (EngineClaimGate): the gpu-diffusion
+// bucket counts every target of every engine, so without this a job could
+// start "in progress" with nowhere to run, waiting inside its task (three
+// reshoots on a two-slot pool). resolveAITool takes the job's reservation;
+// one the task never took is released when its run ends (EngineRunEnded).
+
+var reservations = struct {
+	sync.Mutex
+	m map[string]*engineLease
+}{m: map[string]*engineLease{}}
+
+// jobEngine is the engine a queued job runs, for the claim gate ("" = none).
+func jobEngine(command string) string {
+	switch command {
+	case "reshoot":
+		return "loki-reshoot"
+	case "retouch", "4kify":
+		return "loki-retouch"
+	case "dream":
+		return "loki-dream"
+	case "scene-track":
+		return "loki-segment"
+	}
+	return ""
+}
+
+// poolsInUse reports whether any engine may leave this machine (otherwise
+// the gpu-diffusion bucket is this GPU alone and already serializes).
+func (d *engineDispatcher) poolsInUse() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return !(d.cfg.LocalOnly || (d.cfg.Strategy == appconfig.EngineStrategyLocal && len(d.cfg.Routes) == 0))
+}
+
+// EngineClaimGate is the queue's claim gate (jobqueue.SetClaimGate): an
+// engine job starts only with a target reserved for it.
+func EngineClaimGate(job *jobqueue.Job) bool {
+	engine := jobEngine(job.Command)
+	if engine == "" || !engineDisp.poolsInUse() {
+		return true
+	}
+	reservations.Lock()
+	_, held := reservations.m[job.ID]
+	reservations.Unlock()
+	if held {
+		return true
+	}
+	l := engineDisp.tryAcquire(engine)
+	if l == nil {
+		return false
+	}
+	reservations.Lock()
+	reservations.m[job.ID] = l
+	reservations.Unlock()
+	return true
+}
+
+// takeReservation hands the job its claim-time lease (nil if it has none).
+func takeReservation(jobID string) *engineLease {
+	reservations.Lock()
+	defer reservations.Unlock()
+	l := reservations.m[jobID]
+	delete(reservations.m, jobID)
+	return l
+}
+
+// EngineRunEnded releases a reservation the job's task never took
+// (jobqueue.SetRunEndHook).
+func EngineRunEnded(jobID string) { takeReservation(jobID).Release() }
 
 // acquireEngine leases a target for an engine run, waiting while every
 // candidate is busy. logf gets a line when it has to wait.

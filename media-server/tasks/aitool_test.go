@@ -75,6 +75,7 @@ func TestResolveAIToolInstallsOnDemand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer run.Release()
 	if got := strings.Join(calls, ","); got != "loki-retouch,qwen-image-2.1" {
 		t.Errorf("installs = %s", got)
 	}
@@ -92,9 +93,11 @@ func TestResolveAIToolInstallsOnDemand(t *testing.T) {
 
 	// A second resolve is a pure lookup: nothing is installed again.
 	calls = nil
-	if _, err := resolveAITool(context.Background(), q, j.ID, "retouch", retouchTool); err != nil || len(calls) != 0 {
+	again, err := resolveAITool(context.Background(), q, j.ID, "retouch", retouchTool)
+	if err != nil || len(calls) != 0 {
 		t.Errorf("second resolve: err=%v installs=%v", err, calls)
 	}
+	again.Release()
 }
 
 func TestResolveAIToolPathBinaryWins(t *testing.T) {
@@ -114,6 +117,7 @@ func TestResolveAIToolPathBinaryWins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer run.Release()
 	if !strings.Contains(run.Bin, "loki-reshoot") || strings.HasPrefix(run.Bin, models.ModelDir("loki-reshoot")) {
 		t.Errorf("bin = %s", run.Bin)
 	}

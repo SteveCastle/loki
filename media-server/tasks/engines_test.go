@@ -556,3 +556,81 @@ func TestOnlyLocalRunsMarkThisGPUBusy(t *testing.T) {
 		t.Errorf("gpuHeavy = %d after release", gpuHeavy.Load())
 	}
 }
+
+// The queue starts an engine job only with a target reserved for it: three
+// reshoots on a two-slot pool once all started, the third "in progress" with
+// nowhere to run. Now the third stays pending until a slot frees, and the
+// task runs on the target reserved at claim.
+func TestEngineJobsStartOnlyWithAReservedTarget(t *testing.T) {
+	q := jobqueue.NewQueue()
+	// one worker node with two GPU slots
+	node := newFakeNode(t, 2)
+	nodes := []appconfig.WorkerNode{{Name: "a", URL: node.srv.URL}}
+	usePools(t, q, appconfig.EnginesConfig{
+		Strategy: appconfig.EngineStrategyLocal,
+		Pools:    []appconfig.WorkerPool{{Name: "far", Kind: appconfig.PoolKindNodes, Nodes: nodes}},
+		Routes:   map[string]string{"loki-reshoot": "pool:far"},
+	})
+	// the server's bucket policy: reshoot jobs share the gpu-diffusion bucket
+	jobqueue.SetHostResolver(ResolveHost)
+	jobqueue.SetResourceResolver(ResolveResources)
+	jobqueue.SetClaimGate(EngineClaimGate)
+	t.Cleanup(func() {
+		jobqueue.SetHostResolver(nil)
+		jobqueue.SetResourceResolver(nil)
+		jobqueue.SetClaimGate(nil)
+	})
+	q.SetHostLimit(HostBucketGPUDiffusion, 10)
+	engineDisp.checkAll(context.Background()) // the node's two slots are known before any claim
+
+	var ids []string
+	for i := 0; i < 3; i++ {
+		id, err := q.AddJob("", "reshoot", nil, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	claim := func() *jobqueue.Job {
+		j, err := q.ClaimJob()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	a, b := claim(), claim()
+	if a == nil || b == nil {
+		t.Fatal("the pool's two slots did not take two jobs")
+	}
+	if c := claim(); c != nil {
+		t.Fatalf("a third reshoot started on a two-slot pool (%s)", c.ID)
+	}
+	// the task takes the reserved target without waiting
+	run, err := resolveAITool(context.Background(), q, a.ID, "reshoot", reshootSpec("", ""))
+	if err != nil || !run.Remote() {
+		t.Fatalf("reserved run: %v", err)
+	}
+	// b ends without using its reservation (failed early): its slot frees
+	for len(q.Signal) > 0 {
+		<-q.Signal
+	}
+	EngineRunEnded(b.ID)
+	if len(q.Signal) == 0 {
+		t.Error("a freed slot did not wake the queue")
+	}
+	c := claim()
+	if c == nil || c.ID != ids[2] {
+		t.Fatalf("the waiting job did not start once a slot freed: %v", c)
+	}
+	run.Release()
+	EngineRunEnded(a.ID) // nothing left to release: no double free
+	EngineRunEnded(c.ID)
+	for _, tg := range engineDisp.targets {
+		tg.mu.Lock()
+		n := tg.inflight
+		tg.mu.Unlock()
+		if n != 0 {
+			t.Errorf("%s: %d leases left", tg.key, n)
+		}
+	}
+}

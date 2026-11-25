@@ -2388,6 +2388,9 @@ func main() {
 	// jobs.
 	jobqueue.SetHostResolver(tasks.ResolveHost)
 	jobqueue.SetResourceResolver(tasks.ResolveResources)
+	// engine jobs start only with a GPU target reserved (worker pools)
+	jobqueue.SetClaimGate(tasks.EngineClaimGate)
+	jobqueue.SetRunEndHook(tasks.EngineRunEnded)
 	jobqueue.SetItemsResolver(tasks.ResolveItems)
 	queue := jobqueue.NewQueueWithDB(db)
 	log.Printf("Job queue initialized. Current jobs: %d", len(queue.GetJobs()))

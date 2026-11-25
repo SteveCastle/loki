@@ -76,6 +76,8 @@ func (r *Runners) runJob(j *jobqueue.Job) {
 			// The task has returned: a job cancelled mid-run can give back
 			// its buckets now (before claiming the next job).
 			r.queue.ReleaseCancelled(j.ID)
+			// and an engine slot reserved at claim that the task never took
+			r.queue.RunEnded(j.ID)
 			r.mu.Lock()
 			r.running--
 			// After finishing this job, try fetching another one

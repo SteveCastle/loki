@@ -785,6 +785,10 @@ func (q *Queue) ClaimJob() (*Job, error) {
 			if !q.hasCapacityLocked(job) {
 				continue
 			}
+			// Last, as it may reserve: the job's engine has a place to run
+			if claimGate != nil && !claimGate(job) {
+				continue
+			}
 
 			job.State = StateInProgress
 			job.markStarted(time.Now())
@@ -1668,6 +1672,43 @@ var resourceResolver ResourceResolverFunc
 // behavior.
 func SetResourceResolver(fn ResourceResolverFunc) {
 	resourceResolver = fn
+}
+
+// ClaimGateFunc is asked, under the queue lock, whether a pending job that has
+// room in all its buckets may start now; it may reserve what the job will
+// run on (the GPU engine dispatcher reserves a target). It must not call
+// back into the queue. A refused job stays pending; whatever freed the
+// capacity calls Kick so the runners look again.
+type ClaimGateFunc func(job *Job) bool
+
+var claimGate ClaimGateFunc
+
+// SetClaimGate installs the claim gate (nil: every job with bucket room starts).
+func SetClaimGate(fn ClaimGateFunc) { claimGate = fn }
+
+// RunEndHook hears that a job's run is over (its task returned), so what the
+// claim gate reserved for it is let go if the task never used it.
+var runEndHook func(id string)
+
+// SetRunEndHook installs the run-end hook.
+func SetRunEndHook(fn func(id string)) { runEndHook = fn }
+
+// RunEnded is called by the runner when a job's task has returned.
+func (q *Queue) RunEnded(id string) {
+	if runEndHook != nil {
+		runEndHook(id)
+	}
+}
+
+// Kick wakes the runners to look for claimable jobs (capacity outside the
+// queue's buckets freed up). Never blocks and takes no lock, so it is safe
+// from any goroutine, including one inside the claim gate's callers.
+func (q *Queue) Kick() {
+	select {
+	case q.Signal <- "":
+	default:
+		go func() { q.Signal <- "" }()
+	}
 }
 
 func getResources(command string, arguments []string, input string) []string {

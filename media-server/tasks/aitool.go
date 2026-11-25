@@ -133,6 +133,21 @@ func resolveAITool(ctx context.Context, q *jobqueue.Queue, jobID, tag string, sp
 	run := aiToolRun{}
 	logf := func(format string, a ...any) { q.PushJobStdout(jobID, tag+": "+fmt.Sprintf(format, a...)) }
 
+	// the target the queue reserved when it started the job (EngineClaimGate)
+	if lease := takeReservation(jobID); lease != nil {
+		if !lease.local() {
+			logf("running on GPU worker %s", lease.t.key)
+			return aiToolRun{Bin: spec.Bin, lease: lease}, nil
+		}
+		r, err := resolveLocalAITool(ctx, logf, spec)
+		if err != nil {
+			lease.Release()
+			return run, err
+		}
+		r.lease = lease
+		return localHeavy(r), nil
+	}
+
 	// routed local, but the GPU bucket may be wider than this GPU (pools); a
 	// route moved to a pool while this waited falls through to the dispatcher
 	var local *engineLease

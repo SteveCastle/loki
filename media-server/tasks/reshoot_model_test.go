@@ -220,6 +220,7 @@ func TestResolveAIToolFastInstallsBothModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	run.Release()
 	if got := strings.Join(calls, ","); got != "loki-reshoot,minimax-h3-ref2va" {
 		t.Errorf("h3 installs = %s", got)
 	}
@@ -233,6 +234,7 @@ func TestResolveAIToolFastInstallsBothModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	run.Release()
 	if got := strings.Join(calls, ","); got != "fasth3-omni" {
 		t.Errorf("fast installs = %s", got)
 	}
@@ -261,9 +263,11 @@ func TestResolveAIToolFastFromScratch(t *testing.T) {
 	fakeInstall(t, &calls)
 	db := setupItemOpsDB(t)
 	q, j := newItemOpsJob(t, db, "reshoot", nil, "")
-	if _, err := resolveAITool(context.Background(), q, j.ID, "reshoot", reshootSpec("fast", "")); err != nil {
+	run, err := resolveAITool(context.Background(), q, j.ID, "reshoot", reshootSpec("fast", ""))
+	if err != nil {
 		t.Fatal(err)
 	}
+	run.Release()
 	if got := strings.Join(calls, ","); got != "loki-reshoot,minimax-h3-ref2va,fasth3-omni" {
 		t.Errorf("installs = %s", got)
 	}
