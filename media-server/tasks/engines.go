@@ -406,13 +406,26 @@ func slotsLocked(t *engineTarget) int {
 // never share the GPU. With the default local strategy the queue's
 // gpu-diffusion bucket already serializes them and this is a no-op.
 func holdLocalGPU(ctx context.Context) (func(), error) {
+	l, err := localGPULease(ctx, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	return l.Release, nil
+}
+
+// localGPULease is holdLocalGPU's lease (nil when the gpu-diffusion bucket is
+// this GPU alone). Engines routed local take it too: once pools are set up the
+// bucket counts their slots as well, so without it two local engine runs (two
+// image generations, or one beside a local video) would share this GPU.
+func localGPULease(ctx context.Context, engine string, logf func(string)) (*engineLease, error) {
 	d := engineDisp
 	d.mu.Lock()
 	onlyLocal := d.cfg.LocalOnly || (d.cfg.Strategy == appconfig.EngineStrategyLocal && len(d.cfg.Routes) == 0)
 	d.mu.Unlock()
 	if onlyLocal {
-		return func() {}, nil
+		return nil, nil
 	}
+	waited := false
 	for {
 		d.mu.Lock()
 		changed := d.changed
@@ -422,10 +435,13 @@ func holdLocalGPU(ctx context.Context) (func(), error) {
 		if t.inflight < 1 {
 			t.inflight++
 			t.mu.Unlock()
-			l := &engineLease{t: t}
-			return l.Release, nil
+			return &engineLease{t: t, engine: engine, tried: map[*engineTarget]bool{}}, nil
 		}
 		t.mu.Unlock()
+		if !waited && logf != nil {
+			waited = true
+			logf("this GPU is busy with another engine run; waiting for it")
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

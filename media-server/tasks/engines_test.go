@@ -439,3 +439,53 @@ func TestRunpodTargetHasEveryFlag(t *testing.T) {
 		}
 	}
 }
+
+// With a pool set up (this machine's routes: loki-reshoot local+pool, the
+// rest local) the gpu-diffusion bucket counts the pool's slots too, so local
+// engine runs must still take this GPU one at a time: two image generations,
+// or one beside a video that landed here, once ran together and froze it.
+func TestLocalRunsShareThisGPUOneAtATime(t *testing.T) {
+	usePools(t, nil, appconfig.EnginesConfig{
+		Strategy: appconfig.EngineStrategyLocal,
+		Pools:    []appconfig.WorkerPool{{Name: "far", Kind: appconfig.PoolKindNodes, Nodes: []appconfig.WorkerNode{{Name: "n1", URL: "http://127.0.0.1:1"}}}},
+		Routes:   map[string]string{"loki-reshoot": "local+pool:far"},
+	})
+	if !engineRunsLocalOnly("loki-dream") {
+		t.Fatal("loki-dream should be routed local")
+	}
+	busy := func(name string, take func(ctx context.Context) (*engineLease, error)) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		if l, err := take(ctx); err == nil {
+			l.Release()
+			t.Errorf("%s ran on this GPU beside another engine run", name)
+		}
+	}
+	dream := func(ctx context.Context) (*engineLease, error) { return localGPULease(ctx, "loki-dream", nil) }
+	first, err := dream(context.Background())
+	if err != nil || first == nil {
+		t.Fatalf("first image run: lease %v, %v", first, err)
+	}
+	busy("a second image run", dream)
+	busy("a video run on this GPU", func(ctx context.Context) (*engineLease, error) {
+		l, err := acquireEngine(ctx, "loki-reshoot", nil, map[*engineTarget]bool{engineDisp.targets[0]: true})
+		if err == nil && !l.local() {
+			t.Fatal("skipped the pool but got it")
+		}
+		return l, err
+	})
+	first.Release()
+	// freed: the next run goes
+	next, err := dream(context.Background())
+	if err != nil || next == nil {
+		t.Fatalf("after release: %v", err)
+	}
+	next.Release()
+
+	// with no pools the queue's bucket is this GPU alone: no lease needed
+	ConfigureEngines(nil, appconfig.EnginesConfig{})
+	if l, err := localGPULease(context.Background(), "loki-dream", nil); l != nil || err != nil {
+		t.Errorf("local-only config took a lease: %v %v", l, err)
+	}
+}

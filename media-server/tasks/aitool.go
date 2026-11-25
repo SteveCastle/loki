@@ -17,6 +17,7 @@ import (
 	"github.com/stevecastle/shrike/deps/models"
 	"github.com/stevecastle/shrike/jobqueue"
 	"github.com/stevecastle/shrike/platform"
+	"github.com/stevecastle/shrike/workerapi"
 )
 
 // aiToolSpec ties a loki-* engine to its dependency ids in deps/models.
@@ -135,7 +136,18 @@ func resolveAITool(ctx context.Context, q *jobqueue.Queue, jobID, tag string, sp
 		r.lease = lease
 		return r, nil
 	}
-	return resolveLocalAITool(ctx, logf, spec)
+	// routed local, but the GPU bucket may be wider than this GPU (pools)
+	lease, err := localGPULease(ctx, workerapi.EngineName(spec.Bin), func(s string) { logf("%s", s) })
+	if err != nil {
+		return run, err
+	}
+	r, err := resolveLocalAITool(ctx, logf, spec)
+	if err != nil {
+		lease.Release()
+		return run, err
+	}
+	r.lease = lease
+	return r, nil
 }
 
 func resolveLocalAITool(ctx context.Context, logf func(string, ...any), spec aiToolSpec) (aiToolRun, error) {
