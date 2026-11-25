@@ -759,6 +759,8 @@ interface EnhanceState {
   /** What the last enhancement wrote; Undo is offered while the prompt still reads this. */
   after?: string;
   missing?: string[];
+  /** Runs whose rewritten dialogue is too long to speak in them. */
+  speech?: string[];
 }
 
 /**
@@ -801,7 +803,7 @@ function usePromptEnhance(
       }
       const after = fromResult(res);
       setPrompt(after);
-      setState({ status: 'idle', before, after, missing: res.missingTokens });
+      setState({ status: 'idle', before, after, missing: res.missingTokens, speech: res.speechNotes });
     } catch (e) {
       if (ctl.signal.aborted) return;
       setState({ status: 'error', error: e instanceof Error ? e.message : String(e) });
@@ -990,14 +992,22 @@ function EnhanceButton({
 function EnhanceNote({ enhance }: { enhance: ReturnType<typeof usePromptEnhance> }) {
   const { state } = enhance;
   if (state.status === 'error') return <p className="ts-note warn">Couldn’t enhance the prompt: {state.error}</p>;
+  const notes: React.ReactNode[] = [];
   if (enhance.canUndo && state.missing && state.missing.length > 0) {
-    return (
-      <p className="ts-note warn">
+    notes.push(
+      <p key="missing" className="ts-note warn">
         The enhanced prompt dropped {state.missing.join(', ')}: add {state.missing.length > 1 ? 'them' : 'it'} back or undo.
       </p>
     );
   }
-  return null;
+  if (enhance.canUndo && state.speech && state.speech.length > 0) {
+    notes.push(
+      <p key="speech" className="ts-note warn">
+        Too much to say in time: {state.speech.join('; ')}. Trim the lines or enhance again, or they come out rushed.
+      </p>
+    );
+  }
+  return notes.length > 0 ? <>{notes}</> : null;
 }
 
 /** POST /api/transform/prompt's answer (media-server/tasks/prompt_preview.go). */

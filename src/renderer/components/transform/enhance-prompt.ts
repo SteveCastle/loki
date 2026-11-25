@@ -37,8 +37,9 @@ export interface EnhanceRequestBody {
   /** The text model's sampling seed: another seed, another rewrite (absent = the engine's default). */
   seed?: number;
   /**
-   * A long video's chunk frame counts: the prompt is a chunked one, `prompt` the part every chunk shares (or the whole
-   * story to divide) and `segments` each chunk's own part.
+   * A video's run frame counts: one = a plain video (its dialogue is sized to it); two or more = a long video, the
+   * prompt a chunked one, `prompt` the part every chunk shares (or the whole story to divide) and `segments` each
+   * chunk's own part.
    */
   chunks?: number[];
   segments?: string[];
@@ -51,6 +52,8 @@ export interface EnhanceResult {
   segments?: string[];
   model: string;
   missingTokens?: string[];
+  /** Runs whose dialogue is longer than they can speak, e.g. "chunk 2's dialogue has 31 words, about 19 fit". */
+  speechNotes?: string[];
 }
 
 // loki-dream architecture → guide key.
@@ -111,10 +114,12 @@ export function enhanceBody(
   return body;
 }
 
-/** Direct as a long video: the body asks for a chunked rewrite of the shared part and every chunk's part. */
+/** Direct: the body gives the video's length; as a long video it asks for a chunked rewrite of the shared part and every chunk's part. */
 export function withChunks(body: EnhanceRequestBody, intent: IntentId, s: TransformSettings): EnhanceRequestBody {
   const chunks = reshootChunks(reshootFrames(s.duration), s.chunkSeconds);
-  if (intent !== 'direct' || chunks.length < 2) return body;
+  if (intent !== 'direct') return body;
+  // one run: its length alone, which the server sizes the dialogue to
+  if (chunks.length < 2) return { ...body, chunks };
   return {
     ...body,
     prompt: s.manualPrompt ?? s.prompt,

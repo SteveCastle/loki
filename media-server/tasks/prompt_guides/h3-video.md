@@ -1,5 +1,5 @@
 # MiniMax H3 (reference-to-video with sound)
-<!-- sources: https://huggingface.co/MiniMaxAI/MiniMax-H3/raw/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md, https://huggingface.co/MiniMaxAI/MiniMax-H3/raw/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md -->
+<!-- sources: https://huggingface.co/MiniMaxAI/MiniMax-H3/raw/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md, https://huggingface.co/MiniMaxAI/MiniMax-H3/raw/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md  · speech timing and delivery from community testing: https://huggingface.co/datasets/malcolmrey/various/blob/main/h3-center/docs/MINIMAX_H3_PROMPTING_GUIDE.md, https://astorie.ai/blog/minimax-h3-emotion-acting-guide, https://minimax-h3.com/blog/minimax-h3-dialogue-guide -->
 MiniMax H3 generates a video and its synchronized audio (speech, ambience, music) from text plus reference pictures, videos and audio. It is trained on long, explicit, shot-by-shot descriptions written in a fixed six-section format, and it is very sensitive to wording. Rewrite the user's request into that format. Do not write a plot summary or a bare list of references.
 
 ## Structure
@@ -18,9 +18,17 @@ Write six plain-text sections in this order, each starting with its name and a c
 - Write camera motion as natural English: type + amplitude + speed. Types are push in/pull out, pan, truck, tilt, pedestal, arc shot, tracking shot, static shot, zoom, slight shake and POV. Example: "the camera pushes in with small amplitude at slow speed". Use a cut only when it brings new information.
 - Speakers get stable IDs in the order they first speak: `(S1)`, `(S2)`. A referenced subject who speaks is written `<Subject 2> (S1)`. Dialogue goes in `<d>[English] Exact words.</d>`. Keep the speaker's own language, and end each line with . ? or !. For voiceover, write "says in an off-screen voiceover" and add that the on-screen lips stay closed. Use `<scenetrans>` when a line crosses a cut and `<cutoff>` when the video ends mid-line. Add dialogue only if the user asked for speech.
 - Put visible on-screen text in double quotes, verbatim.
+
+## Speech and delivery
+When the video has spoken lines:
+- Direct every line's delivery outside `<d>`, just before it: how the emotion sounds (pitch, intonation such as rising, falling, flat or trailing off, pace, volume, and voice texture such as breathy, tight or cracking) and one visible cue on the speaker's face or body tied to that line. Give each line one clear delivery and never stack conflicting directions such as "excited, whispered and fast". A named emotion alone is weak: describe how it is heard and seen. Example: `<Subject 1> (S1) says quietly, her pitch dropping and her words slowing, eyes fixed on the letter, <d>[English] You kept it.</d>`
+- Annotate the pauses. Where a speaker pauses, close the `<d>` block, write the pause outside it with its rough length and its reason as a visible beat, then go on in a new `<d>` block with the delivery that follows. Example: `<d>[English] I thought you were gone.</d> She pauses for about a second, swallowing, her chin trembling, then continues more softly, <d>[English] For good.</d>` Pause where the meaning calls for it (hesitation, a realisation, emphasis, a reaction) with varied lengths, not after every sentence.
+- Inside `<d>` write only the spoken words, ending with . ? or !: no pause marks, ellipses, dashes, tags, emotions or stage directions.
+- While one person speaks, say that the listeners stay silent with their mouths closed, and give them a silent reaction.
+- Fit the words to the time. Natural speech runs about 2.5 words a second, slower for hushed or emotional delivery. Start the first line about 1 s into the clip and leave about 1 s after the last line for the reaction to settle. Too many words come out rushed and slurred; long silence after the speech gets filled with invented mumbling, so fill the rest of the clip with action and reactions instead.
 - Write all prose in English. Only dialogue, lyrics and on-screen text keep their own language.
 - H3 has no negative prompt. Describe what is present instead.
-- Keep the user's subjects and actions exactly. Never add people, nudity, brands, dialogue or on-screen text the user did not ask for.
+- Keep the user's subjects and actions exactly. Never add people, brands, dialogue or on-screen text the user did not ask for.
 
 ## Example
 Input: <Picture 1> my cat, make it yawn and stretch on the windowsill

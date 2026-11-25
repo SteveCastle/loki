@@ -1156,4 +1156,18 @@ describe('Transform: a long video is written in chunks', () => {
     fireEvent.click(tab(/^Every chunk/));
     expect(screen.getByDisplayValue('thirty seconds of story')).toBeTruthy();
   });
+
+  it('a plain video sends its length, and dialogue too long to speak is flagged', async () => {
+    const onEnhancePrompt = jest.fn(async () => ({
+      prompt: 'rewritten',
+      model: 'h3-video',
+      speechNotes: ["the dialogue has 45 words, about 32 fit 15.1 s"],
+    }));
+    render(<Harness initial={{ prompt: 'she tells the whole story', duration: 15 }} onEnhancePrompt={onEnhancePrompt} />);
+    await act(async () => {
+      fireEvent.click(screen.getByText('Enhance'));
+    });
+    expect((onEnhancePrompt.mock.calls[0] as any)[0]).toMatchObject({ chunks: [362] });
+    await waitFor(() => expect(screen.getByText(/Too much to say in time: the dialogue has 45 words/)).toBeTruthy());
+  });
 });

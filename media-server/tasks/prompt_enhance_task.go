@@ -286,6 +286,9 @@ func enhancePromptTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error
 		if len(res.MissingTokens) > 0 {
 			q.PushJobStdout(j.ID, fmt.Sprintf("%s: warning: the rewrite dropped %s", tag, strings.Join(res.MissingTokens, ", ")))
 		}
+		for _, n := range res.SpeechNotes {
+			q.PushJobStdout(j.ID, fmt.Sprintf("%s: warning: %s", tag, n))
+		}
 		ids, err := q.AddWorkflow(jobqueue.Workflow{WorkflowID: j.WorkflowID, Tasks: []jobqueue.WorkflowTask{{
 			Command:   then.Command,
 			Arguments: enhancedArgs(then.Arguments, res),

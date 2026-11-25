@@ -81,6 +81,9 @@ type EnhanceResult struct {
 	// MissingTokens are reference tokens the input prompt used that the
 	// rewrite dropped (the UI warns; the user decides).
 	MissingTokens []string `json:"missingTokens,omitempty"`
+	// SpeechNotes name the runs whose dialogue is longer than they can speak
+	// (H3 video; see speechOverruns).
+	SpeechNotes []string `json:"speechNotes,omitempty"`
 }
 
 // ErrEnhanceInput marks requests that cannot be enhanced (the handler maps it
@@ -219,6 +222,7 @@ func enhanceSystemPrompt(req EnhanceRequest, guide string) string {
 		b.WriteString("- Segment 2 onwards picks up mid-scene where the previous segment ended: say where people are and what they are doing at that moment, then what happens next. Never describe an opening, an establishing shot, an introduction, a cut or an ending before the last segment.\n")
 		b.WriteString("- If the user already wrote text for some segments, keep its content in those segments.\n")
 	}
+	b.WriteString(speechBudgetLines(req))
 	b.WriteString("\n--- Model guide ---\n\n")
 	b.WriteString(guide)
 	b.WriteString("\n")
@@ -412,6 +416,12 @@ func enhancePrompt(ctx context.Context, req EnhanceRequest, logf func(string)) (
 	for _, r := range req.References {
 		if strings.Contains(in, r.Token) && !strings.Contains(all, r.Token) {
 			out.MissingTokens = append(out.MissingTokens, r.Token)
+		}
+	}
+	out.SpeechNotes = speechOverruns(req, out)
+	if logf != nil {
+		for _, n := range out.SpeechNotes {
+			logf("note: " + n)
 		}
 	}
 	return out, nil

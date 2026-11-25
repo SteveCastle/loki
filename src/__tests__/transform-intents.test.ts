@@ -276,7 +276,9 @@ describe('buildJobs: reshoot', () => {
     const body = withChunks({ prompt: 'x', model: 'h3-video', task: 'video', references: [] }, 'direct', s);
     expect(body).toMatchObject({ prompt: 'the whole story', chunks: [209, 209, 192, 192], segments: ['first', '', 'third', ''] });
     const plain = withChunks({ prompt: 'x', model: 'h3-video', task: 'video', references: [] }, 'direct', { ...s, duration: 10 });
-    expect(plain.chunks).toBeUndefined();
+    // a plain run: its length alone (the server sizes its dialogue to it), no segments
+    expect(plain.chunks).toEqual([243]);
+    expect(plain.segments).toBeUndefined();
   });
 });
 
