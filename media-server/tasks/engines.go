@@ -413,6 +413,10 @@ func holdLocalGPU(ctx context.Context) (func(), error) {
 	return l.Release, nil
 }
 
+// errEngineRerouted: the engine's route left this machine while its run
+// waited for the local GPU.
+var errEngineRerouted = errors.New("engine rerouted while waiting for this GPU")
+
 // localGPULease is holdLocalGPU's lease (nil when the gpu-diffusion bucket is
 // this GPU alone). Engines routed local take it too: once pools are set up the
 // bucket counts their slots as well, so without it two local engine runs (two
@@ -430,6 +434,10 @@ func localGPULease(ctx context.Context, engine string, logf func(string)) (*engi
 		d.mu.Lock()
 		changed := d.changed
 		d.mu.Unlock()
+		// moved to a pool while waiting: the caller leases through the dispatcher instead
+		if engine != "" && !engineRunsLocalOnly(engine) {
+			return nil, errEngineRerouted
+		}
 		t := d.local
 		t.mu.Lock()
 		if t.inflight < 1 {

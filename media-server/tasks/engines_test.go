@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -487,5 +488,37 @@ func TestLocalRunsShareThisGPUOneAtATime(t *testing.T) {
 	ConfigureEngines(nil, appconfig.EnginesConfig{})
 	if l, err := localGPULease(context.Background(), "loki-dream", nil); l != nil || err != nil {
 		t.Errorf("local-only config took a lease: %v %v", l, err)
+	}
+}
+
+// A run waiting for this GPU whose engine is moved to a pool stops waiting
+// for the local slot (resolveAITool then leases through the dispatcher).
+func TestLocalWaitFollowsARouteToAPool(t *testing.T) {
+	pool := appconfig.WorkerPool{Name: "far", Kind: appconfig.PoolKindNodes, Nodes: []appconfig.WorkerNode{{Name: "n1", URL: "http://127.0.0.1:1"}}}
+	usePools(t, nil, appconfig.EnginesConfig{Strategy: appconfig.EngineStrategyLocal, Pools: []appconfig.WorkerPool{pool}, Routes: map[string]string{"loki-reshoot": "local+pool:far"}})
+	held, err := localGPULease(context.Background(), "loki-retouch", nil)
+	if err != nil || held == nil {
+		t.Fatalf("hold: %v", err)
+	}
+	defer held.Release()
+	done := make(chan error, 1)
+	go func() {
+		l, err := localGPULease(context.Background(), "loki-dream", nil)
+		l.Release()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("did not wait for the busy GPU: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	ConfigureEngines(nil, appconfig.EnginesConfig{Strategy: appconfig.EngineStrategyLocal, Pools: []appconfig.WorkerPool{pool}, Routes: map[string]string{"loki-reshoot": "local+pool:far", "loki-dream": "pool:far"}})
+	select {
+	case err := <-done:
+		if !errors.Is(err, errEngineRerouted) {
+			t.Errorf("got %v, want errEngineRerouted", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting for this GPU after the engine moved to a pool")
 	}
 }

@@ -1733,7 +1733,15 @@ func (q *Queue) getHostLimitLocked(host string) int {
 func (q *Queue) SetHostLimit(host string, limit int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	old := q.getHostLimitLocked(host)
 	q.HostLimits[host] = limit
+	// A wider bucket can take pending jobs now: wake the runner once per new
+	// slot, as a job finishing would (it claims one job per signal). Without
+	// this a job held by the old limit waited for some unrelated job event,
+	// e.g. a switch to a worker pool sat idle until the local run ended.
+	for i := old; i < limit; i++ {
+		q.signalLocked("")
+	}
 }
 
 // HostLimit returns a bucket's concurrency cap (0 when unset).

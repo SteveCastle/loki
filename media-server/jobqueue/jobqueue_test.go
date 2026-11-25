@@ -302,3 +302,30 @@ func TestAddJobDoesNotBlockOnFullSignal(t *testing.T) {
 		}
 	}
 }
+
+// Widening a bucket wakes the runner once per new slot, so jobs the old
+// limit held back start now instead of at the next unrelated job event.
+func TestSetHostLimitWakesTheRunnerForNewSlots(t *testing.T) {
+	q := NewQueue()
+	q.SetHostLimit("gpu-diffusion", 1)
+	for len(q.Signal) > 0 {
+		<-q.Signal
+	}
+	q.SetHostLimit("gpu-diffusion", 4)
+	if n := len(q.Signal); n != 3 {
+		t.Errorf("widening 1 -> 4 sent %d signals, want 3", n)
+	}
+	for len(q.Signal) > 0 {
+		<-q.Signal
+	}
+	q.SetHostLimit("gpu-diffusion", 2)
+	q.SetHostLimit("gpu-diffusion", 2)
+	if n := len(q.Signal); n != 0 {
+		t.Errorf("narrowing / unchanged sent %d signals", n)
+	}
+	// an unset bucket counts as 1
+	q.SetHostLimit("other", 2)
+	if n := len(q.Signal); n != 1 {
+		t.Errorf("unset -> 2 sent %d signals, want 1", n)
+	}
+}

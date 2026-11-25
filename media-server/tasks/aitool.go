@@ -118,7 +118,20 @@ func resolveAITool(ctx context.Context, q *jobqueue.Queue, jobID, tag string, sp
 	run := aiToolRun{}
 	logf := func(format string, a ...any) { q.PushJobStdout(jobID, tag+": "+fmt.Sprintf(format, a...)) }
 
-	if !engineRunsLocalOnly(spec.Bin) {
+	// routed local, but the GPU bucket may be wider than this GPU (pools); a
+	// route moved to a pool while this waited falls through to the dispatcher
+	var local *engineLease
+	localOnly := engineRunsLocalOnly(spec.Bin)
+	if localOnly {
+		var err error
+		local, err = localGPULease(ctx, workerapi.EngineName(spec.Bin), func(s string) { logf("%s", s) })
+		if errors.Is(err, errEngineRerouted) {
+			localOnly = false
+		} else if err != nil {
+			return run, err
+		}
+	}
+	if !localOnly {
 		lease, err := acquireEngine(ctx, spec.Bin, func(s string) { logf("%s", s) }, nil)
 		if err != nil {
 			return run, err
@@ -136,17 +149,12 @@ func resolveAITool(ctx context.Context, q *jobqueue.Queue, jobID, tag string, sp
 		r.lease = lease
 		return r, nil
 	}
-	// routed local, but the GPU bucket may be wider than this GPU (pools)
-	lease, err := localGPULease(ctx, workerapi.EngineName(spec.Bin), func(s string) { logf("%s", s) })
-	if err != nil {
-		return run, err
-	}
 	r, err := resolveLocalAITool(ctx, logf, spec)
 	if err != nil {
-		lease.Release()
+		local.Release()
 		return run, err
 	}
-	r.lease = lease
+	r.lease = local
 	return r, nil
 }
 
