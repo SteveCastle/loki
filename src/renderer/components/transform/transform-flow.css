@@ -315,9 +315,17 @@
 
 .ts-field-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  align-items: baseline;
-  gap: 10px;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 24px;
+}
+
+/* a field's hint under its header when the header carries controls */
+.ts-field-subhint {
+  margin-top: -3px;
+  line-height: 1.35;
 }
 
 /* like .generate-label / .action-group-title */
@@ -583,7 +591,21 @@
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
   flex-shrink: 0;
+}
+
+.ts-pages::-webkit-scrollbar {
+  height: 3px;
+}
+
+.ts-pages::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 2px;
+}
+
+.ts-pages::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .ts-page {
@@ -592,7 +614,7 @@
   align-items: baseline;
   gap: 5px;
   flex-shrink: 0;
-  padding: 4px 10px 5px;
+  padding: 4px 9px 5px;
   font: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -1524,7 +1546,48 @@
 .ts-field-action {
   margin-left: auto;
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
+  gap: 4px;
+}
+
+/* One toolbar of even buttons: they never shrink or break their labels; on a narrow panel the whole toolbar moves
+   under the label instead. */
+.ts-field-action .ts-chip,
+.ts-field-action .ts-enhance-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ts-field-action .ts-chip {
+  padding: 0 9px;
+}
+
+.ts-field-action svg {
+  flex-shrink: 0;
+}
+
+/* naming a saved prompt: the field takes the header's full width, on a row of its own */
+.ts-field-action:has(.ts-template-name) {
+  flex: 1 0 100%;
+  justify-content: flex-end;
+}
+
+.ts-field-action .ts-template-name {
+  flex: 1;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.ts-field-action .ts-template-name input {
+  flex: 1;
+  min-width: 0;
+  max-width: 280px;
+  height: 24px;
 }
 
 .ts-template-save {
@@ -1794,7 +1857,11 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-right: 6px;
+}
+
+.ts-enhance-group {
+  display: inline-flex;
+  gap: 4px;
 }
 
 /* Review step: "Enhance first" beside the Queue button (each run's prompt rewritten before it runs). */
@@ -1865,16 +1932,6 @@
 .ts-enhance:disabled {
   opacity: 0.4;
   cursor: default;
-}
-
-.ts-enhance-group {
-  display: inline-flex;
-  gap: 4px;
-  margin-right: 6px;
-}
-
-.ts-enhance-group .ts-enhance {
-  margin-right: 0;
 }
 
 @keyframes ts-enhance-sheen {

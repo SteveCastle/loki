@@ -120,13 +120,20 @@ function Field({
   action?: React.ReactNode;
   children: React.ReactNode;
 }) {
+  // With controls in the header the hint gets a line of its own: sharing the row, a long hint squeezed the
+  // buttons until their labels broke over two lines.
   return (
     <div className="ts-field">
       <div className="ts-field-head">
         <span className="ts-field-label">{label}</span>
-        {hint ? <span className="ts-field-hint">{hint}</span> : null}
-        {action ? <span className="ts-field-action">{action}</span> : null}
+        {hint && !action ? <span className="ts-field-hint">{hint}</span> : null}
+        {action ? (
+          <span className="ts-field-action" role="toolbar" aria-label={`${label} tools`}>
+            {action}
+          </span>
+        ) : null}
       </div>
+      {hint && action ? <div className="ts-field-hint ts-field-subhint">{hint}</div> : null}
       {children}
     </div>
   );
