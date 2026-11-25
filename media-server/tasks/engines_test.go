@@ -634,3 +634,51 @@ func TestEngineJobsStartOnlyWithAReservedTarget(t *testing.T) {
 		}
 	}
 }
+
+// A job's buckets follow the routing when it starts, not when it was queued:
+// reshoots queued while reshoot ran here (local-compute, a 1-slot bucket)
+// once kept that bucket after reshoot moved to a pool, so the pool's second
+// slot sat idle behind the first job.
+func TestQueuedJobsTakeTheBucketsOfTheCurrentRoute(t *testing.T) {
+	q := jobqueue.NewQueue()
+	jobqueue.SetHostResolver(ResolveHost)
+	jobqueue.SetResourceResolver(ResolveResources)
+	jobqueue.SetClaimGate(EngineClaimGate)
+	t.Cleanup(func() {
+		jobqueue.SetHostResolver(nil)
+		jobqueue.SetResourceResolver(nil)
+		jobqueue.SetClaimGate(nil)
+	})
+	// queued while everything runs here (as at startup, before routes apply)
+	ConfigureEngines(q, appconfig.EnginesConfig{})
+	var ids []string
+	for i := 0; i < 2; i++ {
+		id, err := q.AddJob("", "reshoot", nil, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if r := q.GetJob(ids[0]).Resources; len(r) != 1 || r[0] != HostBucketLocalCompute {
+		t.Fatalf("a local reshoot's resources = %v", r)
+	}
+	// then reshoot moves to a two-slot pool
+	node := newFakeNode(t, 2)
+	usePools(t, q, appconfig.EnginesConfig{
+		Strategy: appconfig.EngineStrategyLocal,
+		Pools:    []appconfig.WorkerPool{{Name: "far", Kind: appconfig.PoolKindNodes, Nodes: []appconfig.WorkerNode{{Name: "a", URL: node.srv.URL}}}},
+		Routes:   map[string]string{"loki-reshoot": "pool:far"},
+	})
+	q.SetHostLimit(HostBucketLocalCompute, 1)
+	engineDisp.checkAll(context.Background())
+	for i := range ids {
+		j, err := q.ClaimJob()
+		if err != nil || j == nil {
+			t.Fatalf("job %d of 2 did not start on the two-slot pool: %v", i+1, err)
+		}
+		if len(j.Resources) != 0 {
+			t.Errorf("a pool reshoot still holds %v", j.Resources)
+		}
+		EngineRunEnded(j.ID)
+	}
+}

@@ -779,6 +779,16 @@ func (q *Queue) ClaimJob() (*Job, error) {
 	for _, jobID := range q.JobOrder[q.firstPending:] {
 		job := q.Jobs[jobID]
 		if job.State == StatePending && q.canClaim(job) {
+			// Resources follow the machine's setup at the moment the job
+			// starts (they may depend on where its engine runs now): set at
+			// AddJob, or at load before the engine routes were applied, they
+			// can be stale, e.g. a reshoot made while reshoot ran here kept
+			// local-compute after reshoot moved to a pool and blocked the
+			// pool's second job. Fixed from here until the job leaves
+			// InProgress, so inc/dec of its buckets always match.
+			if resourceResolver != nil {
+				job.Resources = getResources(job.Command, job.Arguments, job.OriginalInput)
+			}
 			// Every bucket the job occupies (host + resources) must have a
 			// free slot — resource-heavy jobs hold all the buckets their work
 			// actually uses.
