@@ -118,3 +118,31 @@ skips audio. Phases load/evict models, so expect ~10 s of model loading per phas
 - Fix problems by prompt first (be more explicit about what each tag does), then seed, then size/ref-image-size. If identity drifts, describe the
   subject's features in `subject_definitions` and use `--ref-image-size max`. If the length is wrong, remember the 17k+5 snapping.
 - Errors: "allocating ... OUT_OF_MEMORY" → free the GPU or reduce size/duration/ref count; "frames exceeds ~15 s limit" → shorten.
+
+## Upscaling a finished video to 4K (`--upscale`)
+
+`loki-reshoot --upscale clip.mp4` writes `clip_4k.mp4`: the clip's latent is enlarged by the learned latent upscaler and
+re-denoised by the video model in overlapping, synchronized tiles (SyncTile), then decoded once with the clip's own sound.
+
+- Size: `--upscale-size 4k` (default, fitted into 3840x2160 or 2160x3840), `2k`, `1080p` or `WxH`. The source must be smaller.
+- `--upscale-sigma 0.45` (default) is how much is re-made: raise it for more new detail, lower it when faces or fine
+  texture drift from the source. `--upscale-steps 1` is the tested setting.
+- The prompt comes from the file's own generation record; `-p` overrides. `--model` / `--dit`, `--seed`, `--crf`,
+  `--no-audio`, `-o` apply. No references are taken.
+- Cost: nine model runs per 5 s at 4K plus a 4K decode (several minutes on a 24 GB card); longer clips run in 124-frame
+  windows. Use it as the last step, on the take you are keeping.
+
+## Fixing faces and eyes of a finished video (`--refine-regions`)
+
+`loki-reshoot --refine-regions clip.mp4 --regions faces.json -i person.jpg` re-draws square regions (faces, eyes) of a
+finished video enlarged to 1024 px with the reference pictures attached, and pastes them back with the video's own
+colour and light. Use it when small faces came out smeared.
+
+- The regions file: `{"regions":[{"kind":"face"|"eyes","x":..,"y":..,"size":..,"start":FRAME,"frames":N,"fade_out":N}]}`
+  (pixels, frames at 24 fps; a stretch is at most 362 frames, 124 is the tested length). The CLI does not find faces:
+  on the media server use the Fix Faces task (`lokictl` job `fix-faces`), which detects them and writes this file.
+- `--region-denoise 0.2` (default): raise towards 0.3 for a badly formed face, lower when the expression changes; from
+  about 0.35 the eyes move. `--region-steps 8`, `--region-size 1024`.
+- `-i` pictures keep the identity; without one the face is re-drawn from the video alone. `--model` / `--dit`,
+  `--seed`, `--crf`, `--no-audio`, `-o` apply.
+- Run it after `--upscale` when both are wanted: the pasted face then holds the larger size's detail.

@@ -10,6 +10,8 @@ use loki_reshoot::fit::{self, Fit};
 use loki_reshoot::pipeline::{self, MediaSpec, Paths, RefImageSize, Request, SamplerKind, TwoPass};
 use loki_reshoot::sampler::Scheduler;
 use loki_reshoot::presets::{self, Shake};
+use loki_reshoot::regions;
+use loki_reshoot::upscale;
 use std::path::{Path, PathBuf};
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -118,6 +120,25 @@ QUALITY (--passes)
   6 for h3) er_sde steps. Sharper detail and less flicker at large sizes, at about the cost of one full-size pass.
   The soundtrack comes from pass 1.
   1 (fast): one pass at the output size with --model's recipe (the behaviour before two-pass existed).
+
+UPSCALE (--upscale VIDEO)
+  Re-makes a finished video at a larger size, 4K by default, keeping what it shows (the SyncTile technique): its latent
+  is enlarged by the learned latent upscaler, noised a little (--upscale-sigma 0.45) and denoised again by the video
+  model in overlapping tiles (--tile 1472x896, 3 x 3 at 4K) that share one noise field and are blended after every step,
+  so no seam shows; long clips are also split into overlapping --window-frames (124). Decoded once, with the video's own
+  sound. Works on any video, best on this tool's own results (their prompt is read back from the file; -p overrides).
+  Higher sigma re-draws more detail and drifts further from the source; a 5 s clip is nine model runs.
+    loki-reshoot --upscale clip.mp4                        # -> clip_4k.mp4, fitted into 3840x2160
+    loki-reshoot --upscale clip.mp4 --upscale-size 1080p --model fast -o big.mp4
+
+FACES AND EYES (--refine-regions VIDEO --regions FILE)
+  Re-draws square regions of a finished video and pastes them back (the face / eye pass of SyncTile Studio): each region
+  is cropped for its frames, enlarged to --region-size (1024), partly noised (--region-denoise 0.2) and denoised again in
+  --region-steps (8), with -i pictures as identity references, then scaled back and pasted through a feathered edge,
+  keeping the video's own colour and light. FILE is JSON: {\"regions\":[{\"kind\":\"face\"|\"eyes\",\"x\":..,\"y\":..,\"size\":..,
+  \"start\":FRAME,\"frames\":N,\"fade_out\":N}]} in pixels and 24 fps frames; finding the faces is the caller's job (the
+  media server's Fix Faces task does it). Everything else, and the sound, is the video's own.
+    loki-reshoot --refine-regions clip.mp4 --regions faces.json -i her.jpg --model fast -o clip_faces.mp4
 
 LONG VIDEOS (-d past 15 s, or --chunk-seconds)
   Made of chained chunks of about --chunk-seconds (10): each chunk continues the clean latent of the last --context-frames
@@ -302,6 +323,49 @@ struct Cli {
     /// ffmpeg executable (ffprobe next to it). Default: next to the binary, PATH, or auto-download on Windows.
     #[arg(long)]
     ffmpeg: Option<PathBuf>,
+    /// Upscale a finished VIDEO instead of generating one (see UPSCALE below). -p / -P replace the prompt read back from
+    /// the file; --model / --dit choose the model that re-draws the detail; --seed, --crf, --no-audio and -o apply.
+    #[arg(long, value_name = "VIDEO", conflicts_with_all = ["animate", "ref_image", "ref_video", "ref_audio", "audio_track", "motion_track", "duration", "frames"])]
+    upscale: Option<PathBuf>,
+    /// --upscale: the output size: `4k` (fitted into 3840x2160, or 2160x3840 for a portrait video), `2k` (2560x1440),
+    /// `1080p`, or WxH (even numbers).
+    #[arg(long, default_value = "4k")]
+    upscale_size: String,
+    /// --upscale: how much of the picture is re-made, as the noise level the refinement starts from (0-1). 0.45 adds
+    /// fine detail and keeps the content; higher re-draws more and drifts further from the source.
+    #[arg(long, default_value_t = upscale::DEFAULT_SIGMA)]
+    upscale_sigma: f64,
+    /// --upscale: refinement steps from --upscale-sigma down to 0 (the tiles are blended after each).
+    #[arg(long, default_value_t = 1)]
+    upscale_steps: usize,
+    /// --upscale: tile size WxH in pixels (multiples of 32) for a landscape output; turned for a portrait one. Smaller
+    /// tiles need less VRAM and add more model runs.
+    #[arg(long, default_value = "1472x896")]
+    tile: String,
+    /// --upscale: frames per time window of a long clip (0 = never window: the whole clip in every tile).
+    #[arg(long, default_value_t = upscale::DEFAULT_WINDOW_FRAMES)]
+    window_frames: usize,
+    /// --upscale: frames two neighbouring time windows share.
+    #[arg(long, default_value_t = upscale::DEFAULT_WINDOW_OVERLAP)]
+    window_overlap: usize,
+    /// Re-draw regions (faces, eyes) of a finished VIDEO and paste them back (see FACES AND EYES below); needs --regions.
+    /// -i pictures are identity references; -p / -P replace the built-in prompt; --model / --dit, --seed, --crf,
+    /// --no-audio and -o apply.
+    #[arg(long, value_name = "VIDEO", requires = "regions", conflicts_with_all = ["animate", "upscale", "ref_video", "ref_audio", "audio_track", "motion_track", "duration", "frames"])]
+    refine_regions: Option<PathBuf>,
+    /// --refine-regions: the JSON file of regions.
+    #[arg(long, value_name = "FILE")]
+    regions: Option<PathBuf>,
+    /// --refine-regions: the size a region is re-drawn at, pixels (multiple of 32).
+    #[arg(long, default_value_t = regions::DEFAULT_SIZE)]
+    region_size: usize,
+    /// --refine-regions: how much of a region is re-made (ComfyUI denoise of a `simple` schedule; 0.2 starts at sigma
+    /// ~0.75). Higher repairs more and drifts further: about 0.35 starts to move the eyes.
+    #[arg(long, default_value_t = regions::DEFAULT_DENOISE)]
+    region_denoise: f64,
+    /// --refine-regions: sampling steps of a region.
+    #[arg(long, default_value_t = regions::DEFAULT_STEPS)]
+    region_steps: usize,
     /// Run as a resident worker: read one request per line on stdin (a JSON object whose "args" are a command line for
     /// this tool), keep the models on the GPU between requests, answer with JSON events on stdout. For supervisors such
     /// as loki-worker; see CONVENTIONS.md, "Worker mode".
@@ -419,6 +483,12 @@ fn run(argv: Vec<String>) -> Result<()> {
         }
     }
     let ff = Ffmpeg::discover(cli.ffmpeg.as_deref())?;
+    if let Some(src) = cli.upscale.clone() {
+        return run_upscale(&cli, &src, &ff, meta);
+    }
+    if let Some(src) = cli.refine_regions.clone() {
+        return run_regions(&cli, &src, &ff, meta);
+    }
     // motion tracks first: they are <Video N> before the plain reference clips
     let mut ref_videos: Vec<MediaSpec> = Vec::new();
     for s in &cli.motion_track {
@@ -657,6 +727,204 @@ fn run(argv: Vec<String>) -> Result<()> {
         } else {
             worker::out_line(&out_path.display().to_string());
         }
+    }
+    Ok(())
+}
+
+/// `--refine-regions VIDEO`: see `regions`.
+fn run_regions(cli: &Cli, src: &Path, ff: &Ffmpeg, meta: Option<serde_json::Value>) -> Result<()> {
+    ensure!(src.is_file(), "video {} not found", src.display());
+    let file = cli.regions.clone().context("--refine-regions needs --regions FILE")?;
+    let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+    let parsed: regions::RegionFile = serde_json::from_str(&text).with_context(|| format!("{} is not a regions file", file.display()))?;
+    ensure!(!parsed.regions.is_empty(), "{} lists no regions", file.display());
+    for p in &cli.ref_image {
+        ensure!(p.is_file(), "reference file {} not found", p.display());
+    }
+    let prompt = match (&cli.prompt, &cli.prompt_file) {
+        (Some(p), _) => Some(p.clone()),
+        (None, Some(f)) => Some(std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?),
+        _ => None,
+    }
+    .filter(|p| !p.trim().is_empty());
+    if cli.show_prompt {
+        worker::out_line(&prompt.clone().unwrap_or_else(|| regions::default_prompt("face", cli.ref_image.len())));
+        return Ok(());
+    }
+    let seed = cli.seed.unwrap_or_else(|| {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        (t as u64) & 0xFFFF_FFFF
+    });
+    let out = cli.out.clone().unwrap_or_else(|| {
+        let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
+        src.with_file_name(format!("{stem}_faces.mp4"))
+    });
+    ensure!(out != Path::new("-"), "--refine-regions writes a file: give -o FILE");
+    ensure!(out != src, "the output would overwrite the video being refined: give another -o");
+    let req = regions::Request {
+        input: src.to_path_buf(),
+        regions: parsed.regions,
+        ref_images: cli.ref_image.clone(),
+        prompt,
+        size: cli.region_size,
+        steps: cli.region_steps,
+        denoise: cli.region_denoise,
+        sampler: cli.sampler.map(SamplerArg::kind),
+        distilled: cli.model == ModelArg::Fast,
+        sparse: !cli.dense_attention,
+        seed,
+        no_audio: cli.no_audio,
+        crf: cli.crf,
+        out: out.clone(),
+    };
+    let paths = Paths {
+        dit: models::resolve(dit_choice(cli), if cli.model == ModelArg::Fast { &models::FAST_DIT } else { &models::DIT })?,
+        text_encoder: models::resolve(cli.text_encoder.clone(), &models::TEXT_ENCODER)?,
+        video_vae: models::resolve(cli.video_vae.clone(), &models::VIDEO_VAE)?,
+        audio_vae: models::resolve(cli.audio_vae.clone(), &models::AUDIO_VAE)?,
+        upscaler: None,
+    };
+    let source_record = ff.format_tag(src, "comment").ok().flatten().and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok());
+    let swapped = swapped_model_name(cli.model, &paths.dit);
+    let mut record = genmeta::Record::new("loki-reshoot", env!("CARGO_PKG_VERSION"), swapped.as_deref().unwrap_or(cli.model.name()));
+    record
+        .set("model_id", format!("{:?}", cli.model).to_lowercase())
+        .set("dit", paths.dit.file_name().map(|f| f.to_string_lossy().into_owned()))
+        // the prompt of the video itself stays the record's prompt, so the result still reads as that generation
+        .set("prompt", source_record.as_ref().and_then(|v| v.get("prompt").and_then(|p| p.as_str()).map(|p| p.to_string())))
+        .set("seed", req.seed)
+        .set("fps", FPS)
+        .set("crf", req.crf)
+        .set(
+            "refine_regions",
+            serde_json::json!({
+                "source": src.display().to_string(), "size": req.size, "steps": req.steps, "denoise": req.denoise,
+                "references": req.ref_images.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                "regions": req.regions.iter().map(|r| serde_json::json!({"kind": r.kind, "x": r.x, "y": r.y, "size": r.size, "start": r.start, "frames": r.frames})).collect::<Vec<_>>(),
+                "source_record": source_record,
+            }),
+        );
+    record.set("meta", meta);
+    eprintln!("  dit: {}\n  text encoder: {}\n  video vae: {}\n  audio vae: {}", paths.dit.display(), paths.text_encoder.display(), paths.video_vae.display(), paths.audio_vae.display());
+    let dev = worker::device()?;
+    eprintln!("  gpu: {} MB free of {} MB", dev.free_mem()? >> 20, dev.total_mem >> 20);
+    let done = regions::run(dev, &req, &paths, ff, Some(&record.to_json()))?;
+    if cli.json {
+        let j = serde_json::json!({
+            "output": out.display().to_string(), "width": done.width, "height": done.height, "frames": done.frames, "fps": FPS,
+            "seconds": done.frames as f64 / FPS as f64, "seed": req.seed, "audio": done.audio, "regions": done.regions,
+            "generation": record.to_value(),
+        });
+        worker::out_line(&j.to_string());
+    } else {
+        worker::out_line(&out.display().to_string());
+    }
+    Ok(())
+}
+
+/// `--upscale VIDEO`: see `upscale`.
+fn run_upscale(cli: &Cli, src: &Path, ff: &Ffmpeg, meta: Option<serde_json::Value>) -> Result<()> {
+    ensure!(src.is_file(), "video {} not found", src.display());
+    let info = ff.probe(src)?;
+    ensure!(info.has_video && info.width > 0 && info.height > 0, "{} has no video stream", src.display());
+    let (width, height) = match upscale::size_box(&cli.upscale_size) {
+        Some(b) => upscale::fit_box(info.width, info.height, b),
+        None => parse_size(&cli.upscale_size).context("--upscale-size is 4k, 2k, 1080p or WIDTHxHEIGHT")?,
+    };
+    let (tile_width, tile_height) = parse_size(&cli.tile).context("--tile")?;
+    ensure!(cli.upscale_sigma > 0.0 && cli.upscale_sigma < 1.0, "--upscale-sigma must be between 0 and 1");
+    ensure!(cli.upscale_steps >= 1 && cli.upscale_steps <= 8, "--upscale-steps must be 1 to 8");
+    // evenly spaced from the starting sigma to 0 (rounded as the reference does: 0.45 in f32 is 0.44999999)
+    let n = cli.upscale_steps;
+    let sigmas: Vec<f64> = (0..=n).map(|i| ((cli.upscale_sigma * (n - i) as f64 / n as f64) * 1e6).round() / 1e6).collect();
+    // the clip's own prompt (this tool's results carry it), unless one is given
+    let source_record = ff.format_tag(src, "comment").ok().flatten();
+    let given = match (&cli.prompt, &cli.prompt_file) {
+        (Some(p), _) => Some(p.clone()),
+        (None, Some(f)) => Some(std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?),
+        _ => None,
+    };
+    let (prompt, prompt_from) = match given.filter(|p| !p.trim().is_empty()) {
+        Some(p) => (p, "given"),
+        None => match source_record.as_deref().and_then(upscale::prompt_of_record) {
+            Some(p) => (p, "source"),
+            None => (upscale::DEFAULT_PROMPT.to_string(), "default"),
+        },
+    };
+    if cli.show_prompt {
+        worker::out_line(&prompt);
+        return Ok(());
+    }
+    let seed = cli.seed.unwrap_or_else(|| {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        (t as u64) & 0xFFFF_FFFF
+    });
+    let out = cli.out.clone().unwrap_or_else(|| {
+        let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
+        let tag = if upscale::size_box(&cli.upscale_size).is_some() { cli.upscale_size.to_lowercase() } else { format!("{width}x{height}") };
+        src.with_file_name(format!("{stem}_{tag}.mp4"))
+    });
+    ensure!(out != Path::new("-"), "--upscale writes a file: give -o FILE");
+    ensure!(out != src, "the output would overwrite the video being upscaled: give another -o");
+    let req = upscale::Request {
+        input: src.to_path_buf(),
+        prompt,
+        width,
+        height,
+        tile_width,
+        tile_height,
+        sigmas,
+        window_frames: cli.window_frames,
+        window_overlap: cli.window_overlap,
+        seed,
+        sparse: !cli.dense_attention,
+        no_audio: cli.no_audio,
+        crf: cli.crf,
+        out: out.clone(),
+    };
+    let paths = Paths {
+        dit: models::resolve(dit_choice(cli), if cli.model == ModelArg::Fast { &models::FAST_DIT } else { &models::DIT })?,
+        text_encoder: models::resolve(cli.text_encoder.clone(), &models::TEXT_ENCODER)?,
+        video_vae: models::resolve(cli.video_vae.clone(), &models::VIDEO_VAE)?,
+        audio_vae: models::resolve(cli.audio_vae.clone(), &models::AUDIO_VAE)?,
+        upscaler: Some(models::resolve(cli.upscaler.clone(), &models::UPSCALER)?),
+    };
+    let swapped = swapped_model_name(cli.model, &paths.dit);
+    let mut record = genmeta::Record::new("loki-reshoot", env!("CARGO_PKG_VERSION"), swapped.as_deref().unwrap_or(cli.model.name()));
+    record
+        .set("model_id", format!("{:?}", cli.model).to_lowercase())
+        .set("dit", paths.dit.file_name().map(|f| f.to_string_lossy().into_owned()))
+        .set("prompt", req.prompt.clone())
+        .set("seed", req.seed)
+        .set("width", req.width)
+        .set("height", req.height)
+        .set("fps", FPS)
+        .set("crf", req.crf)
+        .set(
+            "upscale",
+            serde_json::json!({
+                "source": src.display().to_string(), "from_width": info.width, "from_height": info.height, "size": cli.upscale_size,
+                "sigmas": req.sigmas, "tile": format!("{tile_width}x{tile_height}"), "window_frames": req.window_frames,
+                "window_overlap": req.window_overlap, "prompt_from": prompt_from,
+                // what made the clip in the first place, so the result still says where it came from
+                "source_record": source_record.as_deref().and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok()),
+            }),
+        );
+    record.set("meta", meta);
+    eprintln!("  dit: {}\n  text encoder: {}\n  video vae: {}\n  audio vae: {}", paths.dit.display(), paths.text_encoder.display(), paths.video_vae.display(), paths.audio_vae.display());
+    let dev = worker::device()?;
+    eprintln!("  gpu: {} MB free of {} MB", dev.free_mem()? >> 20, dev.total_mem >> 20);
+    let done = upscale::run(dev, &req, &paths, ff, Some(&record.to_json()))?;
+    if cli.json {
+        let j = serde_json::json!({
+            "output": out.display().to_string(), "width": done.width, "height": done.height, "frames": done.frames, "fps": FPS,
+            "seconds": done.frames as f64 / FPS as f64, "seed": req.seed, "audio": done.audio,
+            "from_width": done.from_width, "from_height": done.from_height, "tiles": done.tiles, "windows": done.windows,
+            "generation": record.to_value(),
+        });
+        worker::out_line(&j.to_string());
+    } else {
+        worker::out_line(&out.display().to_string());
     }
     Ok(())
 }

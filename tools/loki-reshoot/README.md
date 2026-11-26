@@ -123,6 +123,65 @@ Long videos run one pass for now (`--passes 2` falls back with a note). Cost is 
 loki-reshoot -i her.jpg -d 30 -p "<Picture 1> ... walks to the railing" --chunk-prompt "<Picture 1> ... turns to the river"
 ```
 
+## Upscaling a finished video (`--upscale`)
+
+`loki-reshoot --upscale clip.mp4` re-makes a finished video at a larger size, 4K by default, keeping what it shows.
+It is the SyncTile technique ([alaintural/synctile-h3](https://github.com/alaintural/synctile-h3), MIT):
+
+1. the clip is VAE-encoded at its own size (up to ~2K) and the learned latent upscaler enlarges that latent straight
+   to the output size (3840x2160 is a 240 x 135 latent);
+2. the latent is noised a little (`--upscale-sigma 0.45`) from one noise field for the whole picture;
+3. the video model denoises it again in overlapping tiles (`--tile 1472x896`: 3 x 3 at 4K, at least 256 px shared
+   with each neighbour), and the tiles are blended back into one latent after every step with a linear ramp across
+   each overlap, so neighbours agree on the detail they add and no seam shows;
+4. clips longer than `--window-frames` (124) are also cut into overlapping time windows, blended the same way;
+5. the whole latent is decoded once and the clip's own sound is muxed back unchanged.
+
+```
+loki-reshoot --upscale clip.mp4                                  # -> clip_4k.mp4 (fitted into 3840x2160)
+loki-reshoot --upscale clip.mp4 --upscale-size 1080p -o big.mp4  # 4k | 2k | 1080p | WxH
+loki-reshoot --upscale clip.mp4 --model fast --upscale-sigma 0.35
+```
+
+- The prompt is read back from the file's generation record (this tool's own results carry it; reference tags are
+  replaced, since no references are given). `-p` / `-P` override it; any other video gets a neutral prompt.
+- `--model` / `--dit` choose the model that re-draws the detail, `--seed` the noise.
+- Higher `--upscale-sigma` re-draws more and drifts further from the source (faces and fine texture can change);
+  lower keeps closer and adds less. `--upscale-steps` (1) spreads it over more steps, each costing all the tiles again.
+- Cost: one model run per tile and time window, so a 5 s clip at 4K is nine runs of about a 1.3 MP generation step
+  each, plus a 4K decode. Peak VRAM is one tile.
+- A portrait clip gets portrait tiles and a 2160x3840 box. The output is the clip's own frame count at 24 fps.
+
+## Faces and eyes of a finished video (`--refine-regions`)
+
+`loki-reshoot --refine-regions clip.mp4 --regions faces.json -i her.jpg` re-draws square regions of a finished video
+and pastes them back. It is the face / eye pass of SyncTile Studio
+([alaintural/synctile-h3](https://github.com/alaintural/synctile-h3), MIT): a small face covers only a few cells of the
+model's latent and comes out smeared; cropped and enlarged, the same model draws it properly.
+
+1. each region is cropped for its stretch of frames and enlarged to `--region-size` (1024 px);
+2. its latent is noised to a partial-denoise sigma (`--region-denoise 0.2` of a `simple` schedule, sigma ~0.75) and
+   denoised again in `--region-steps` (8), with the `-i` pictures as identity references;
+3. the result is scaled back to the region and pasted over the video through a feathered edge (a 16th of the
+   region), keeping the video's own colour and light: only the detail (what a blur of a 32nd of the region removes)
+   comes from the new picture;
+4. stretches of one face that follow each other share a few frames (`fade_out`) and cross-fade.
+
+The regions file is JSON, in pixels of the video and frames at 24 fps:
+
+```json
+{"regions": [
+  {"kind": "face", "x": 520, "y": 160, "size": 108, "start": 0,   "frames": 124, "fade_out": 8},
+  {"kind": "face", "x": 524, "y": 158, "size": 110, "start": 116, "frames": 124},
+  {"kind": "eyes", "x": 900, "y": 300, "size": 420, "start": 0,   "frames": 124}
+]}
+```
+
+`kind` chooses the built-in prompt (`face` or `eyes`; `-p` replaces it). Finding the faces is the caller's job: the
+media server's Fix Faces task does it with its face detector. Everything outside the regions, and the sound, is the
+video's own, and the output has the video's size and frame count. Higher `--region-denoise` repairs more and drifts
+further (from about 0.35 the eyes start to move). Cost: one 8-step run at 1024x1024 per region.
+
 ## Models
 
 Two diffusion models share one text encoder and the VAEs, chosen with `--model`:

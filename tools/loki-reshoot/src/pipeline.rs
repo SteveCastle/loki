@@ -40,7 +40,7 @@ const BASE_SHORT_EDGE: f64 = 768.0;
 const CANVAS_MAX_PIXELS: f64 = 768.0 * 1344.0;
 const MAX_REF_AUDIO_SECONDS: f64 = 30.0;
 const AUDIO_LATENT_FPS: f64 = 40.0;
-const AUDIO_SHIFT_SCALE: f32 = (sampler::SHIFT_VIDEO / sampler::SHIFT_AUDIO) as f32;
+pub(crate) const AUDIO_SHIFT_SCALE: f32 = (sampler::SHIFT_VIDEO / sampler::SHIFT_AUDIO) as f32;
 
 #[derive(Clone, Debug)]
 pub struct MediaSpec {
@@ -141,7 +141,7 @@ pub fn temporal_shape(length: usize) -> (usize, usize, usize) {
     let audio_t = round_half_even(duration * AUDIO_LATENT_FPS);
     (fc, video_latent_t(fc), audio_t)
 }
-fn round_half_even(x: f64) -> usize {
+pub(crate) fn round_half_even(x: f64) -> usize {
     let r = x.round();
     if (x - x.trunc()).abs() == 0.5 && r % 2.0 != 0.0 {
         (r - 1.0) as usize
@@ -236,16 +236,16 @@ fn load_image(ff: &Ffmpeg, path: &std::path::Path) -> Result<Rgb8> {
 
 /// `record` is the generation record (compact JSON, see `genmeta`) stamped into the output's `comment` tag.
 // Every model goes through the worker's residency cache (a plain load on the command line, dropped after its phase).
-fn load_text_encoder(dev: &Arc<Device>, p: &std::path::Path) -> Result<std::rc::Rc<TextEncoder>> {
+pub(crate) fn load_text_encoder(dev: &Arc<Device>, p: &std::path::Path) -> Result<std::rc::Rc<TextEncoder>> {
     crate::worker::load(&format!("text-encoder {}", p.display()), p, || TextEncoder::load(dev.clone(), p)).context("loading text encoder")
 }
-fn load_video_vae(dev: &Arc<Device>, p: &std::path::Path) -> Result<std::rc::Rc<VideoVae>> {
+pub(crate) fn load_video_vae(dev: &Arc<Device>, p: &std::path::Path) -> Result<std::rc::Rc<VideoVae>> {
     crate::worker::load(&format!("video-vae {}", p.display()), p, || VideoVae::load(dev.clone(), p)).context("loading video VAE")
 }
-fn load_audio_vae(dev: &Arc<Device>, p: &std::path::Path) -> Result<std::rc::Rc<AudioVae>> {
+pub(crate) fn load_audio_vae(dev: &Arc<Device>, p: &std::path::Path) -> Result<std::rc::Rc<AudioVae>> {
     crate::worker::load(&format!("audio-vae {}", p.display()), p, || AudioVae::load(dev.clone(), p)).context("loading audio VAE")
 }
-fn load_dit(dev: &Arc<Device>, p: &std::path::Path, sparse: bool) -> Result<std::rc::Rc<Dit>> {
+pub(crate) fn load_dit(dev: &Arc<Device>, p: &std::path::Path, sparse: bool) -> Result<std::rc::Rc<Dit>> {
     // VSA from the first step by default (as FastH3 is trained); LOKI_VSA_SIGMA=s keeps steps above sigma s dense
     let vsa_sigma = std::env::var("LOKI_VSA_SIGMA").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(f32::INFINITY);
     let sigma = sparse.then_some(vsa_sigma);

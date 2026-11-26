@@ -177,6 +177,58 @@ impl Ffmpeg {
         Ok(out.stdout)
     }
 
+    /// Frames of `path` at 24 fps (what `read_frames` and `decode_video_crop` count in).
+    pub fn count_frames(&self, path: &Path) -> Result<usize> {
+        let out = Command::new(&self.ffmpeg)
+            .args(["-v", "error", "-nostdin", "-nostats", "-progress", "pipe:1", "-i"])
+            .arg(path)
+            .args(["-an", "-vf", &format!("fps={FPS}"), "-f", "null", "-"])
+            .stderr(Stdio::piped())
+            .stdout(Stdio::piped())
+            .output()
+            .context("running ffmpeg")?;
+        ensure!(out.status.success(), "ffmpeg failed reading {}: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim());
+        let text = String::from_utf8_lossy(&out.stdout);
+        let n = text.lines().filter_map(|l| l.strip_prefix("frame=")).filter_map(|v| v.trim().parse::<usize>().ok()).last();
+        n.with_context(|| format!("could not count the frames of {}", path.display()))
+    }
+
+    /// `frames` frames of `path` from frame `start` (at 24 fps, frame-exact), cropped to the square of `s` pixels at
+    /// (x, y) and scaled (Lanczos) to `out` x `out`. Fewer frames come back when the clip ends first.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decode_video_crop(&self, path: &Path, start: usize, frames: usize, x: usize, y: usize, s: usize, out: usize) -> Result<Vec<u8>> {
+        let vf = format!(
+            "fps={FPS},trim=start_frame={start}:end_frame={},setpts=PTS-STARTPTS,crop={s}:{s}:{x}:{y},scale={out}:{out}:flags=lanczos,setsar=1",
+            start + frames
+        );
+        let res = Command::new(&self.ffmpeg)
+            .args(["-v", "error", "-nostdin", "-i"])
+            .arg(path)
+            .args(["-an", "-vf", &vf, "-frames:v", &frames.to_string(), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .stderr(Stdio::piped())
+            .stdout(Stdio::piped())
+            .output()
+            .context("running ffmpeg")?;
+        ensure!(res.status.success(), "ffmpeg failed decoding {}: {}", path.display(), String::from_utf8_lossy(&res.stderr).trim());
+        ensure!(res.stdout.len() % (out * out * 3) == 0, "unexpected ffmpeg output size");
+        Ok(res.stdout)
+    }
+
+    /// Every frame of `path` at 24 fps as RGB24 at `w` x `h`, one at a time (a 4K video never sits in memory whole).
+    pub fn read_frames(&self, path: &Path, w: usize, h: usize) -> Result<FrameReader> {
+        let mut child = Command::new(&self.ffmpeg)
+            .args(["-v", "error", "-nostdin", "-i"])
+            .arg(path)
+            .args(["-an", "-vf", &format!("fps={FPS},scale={w}:{h}:flags=lanczos,setsar=1"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .spawn()
+            .context("starting ffmpeg (decoder)")?;
+        let out = child.stdout.take().context("ffmpeg decoder has no output")?;
+        Ok(FrameReader { child, out: std::io::BufReader::with_capacity(1 << 22, out) })
+    }
+
     /// Decode (a segment of) the audio of `path` to planar stereo f32 at 32 kHz: `[2, n]`. Mono is duplicated.
     /// `pad_to` (samples) zero-pads/truncates to an exact length when given.
     pub fn decode_audio(&self, path: &Path, start: f64, dur: Option<f64>, pad_to: Option<usize>) -> Result<(Vec<f32>, usize)> {
@@ -220,6 +272,34 @@ impl Ffmpeg {
     }
 }
 
+/// The frames of a video, read one by one (`Ffmpeg::read_frames`).
+pub struct FrameReader {
+    child: Child,
+    out: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl FrameReader {
+    /// Fills `frame` with the next frame; false at the end of the video.
+    pub fn next(&mut self, frame: &mut [u8]) -> Result<bool> {
+        use std::io::Read;
+        let mut got = 0;
+        while got < frame.len() {
+            let n = self.out.read(&mut frame[got..]).context("reading frames from ffmpeg")?;
+            if n == 0 {
+                break;
+            }
+            got += n;
+        }
+        ensure!(got == 0 || got == frame.len(), "ffmpeg ended in the middle of a frame");
+        Ok(got == frame.len())
+    }
+    /// Stops the decoder (frames not read are dropped).
+    pub fn finish(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// Streaming mp4 writer: raw RGB24 frames in, H.264 (+ AAC from a wav file) out.
 pub struct VideoWriter {
     child: Child,
@@ -232,14 +312,37 @@ impl VideoWriter {
     /// `comment` is stored as the container's `comment` tag (the generation record, see `genmeta`); it is written into
     /// the `moov` atom, so it is present in the fragmented stream on stdout too.
     pub fn new(ff: &Ffmpeg, out: &Path, w: usize, h: usize, wav: Option<&Path>, crf: u32, comment: Option<&str>) -> Result<VideoWriter> {
+        Self::open(ff, out, w, h, wav, None, crf, comment)
+    }
+
+    /// Like `new`, with the sound of another media file (`source`'s first audio stream) instead of a wav: the stream is
+    /// copied as it is when the mp4 can hold it (AAC and the like in an mp4 / mov source), else re-encoded. The result
+    /// is `frames` frames long: every frame is kept, and sound past the last one is cut.
+    pub fn with_audio_of(ff: &Ffmpeg, out: &Path, w: usize, h: usize, source: Option<&Path>, frames: usize, crf: u32, comment: Option<&str>) -> Result<VideoWriter> {
+        Self::open(ff, out, w, h, source, Some(frames), crf, comment)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open(ff: &Ffmpeg, out: &Path, w: usize, h: usize, audio: Option<&Path>, media_frames: Option<usize>, crf: u32, comment: Option<&str>) -> Result<VideoWriter> {
+        let from_media = media_frames.is_some();
         let mut cmd = Command::new(&ff.ffmpeg);
         cmd.args(["-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{w}x{h}"), "-r", &FPS.to_string(), "-i", "-"]);
-        if let Some(a) = wav {
+        if let Some(a) = audio {
             cmd.arg("-i").arg(a);
         }
+        if audio.is_some() && from_media {
+            // (the source has a picture too: take only its sound)
+            // (-shortest would cut the picture to a sound stream that ends a few frames early)
+            cmd.args(["-map", "0:v:0", "-map", "1:a:0", "-t", &format!("{:.6}", media_frames.unwrap_or(0) as f64 / FPS as f64)]);
+        }
         cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", &crf.to_string(), "-pix_fmt", "yuv420p"]);
-        if wav.is_some() {
-            cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+        if let Some(a) = audio {
+            let ext = a.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            if from_media && matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "m4a") {
+                cmd.args(["-c:a", "copy"]);
+            } else {
+                cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+            }
         }
         if let Some(c) = comment {
             cmd.arg("-metadata").arg(format!("comment={c}"));
