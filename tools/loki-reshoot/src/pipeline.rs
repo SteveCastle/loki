@@ -47,8 +47,11 @@ pub struct MediaSpec {
     pub path: PathBuf,
     pub start: f64,
     pub dur: Option<f64>,
-    /// An audio track on the video's timeline (--audio-track): each chunk hears the part under its own frames.
+    /// On the video's timeline: an audio track (--audio-track) each chunk of which hears the part under its own frames,
+    /// or a motion track (--motion-track) each chunk of which sees the frames under its own.
     pub sync: bool,
+    /// A motion track's framing on the output's shape (--motion-fit); None for everything else.
+    pub fit: Option<Fit>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,10 +306,32 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
         let r = img.resize_lanczos(tw, th);
         images.push(Image { w: tw, h: th, rgb: r.data });
     }
-    let mut videos: Vec<Video> = Vec::new();
+    // the long-video frame each chunk starts at (a track's slices follow it)
+    let starts = chunk_starts(&chunks, req.extend.as_ref().map_or(0, |e| e.context_frames));
+    // each reference video's frames per chunk: one clip for a plain reference, every chunk's own slice for a motion track
+    let mut videos: Vec<Vec<Video>> = Vec::new();
     for v in &req.ref_videos {
         let info = ff.probe(&v.path).with_context(|| format!("reference video {}", v.path.display()))?;
         ensure!(info.has_video && info.width > 0, "{} has no video stream", v.path.display());
+        if v.sync {
+            // a motion track: only its movement is wanted, so it comes in the output's shape (the reference canvas rule
+            // on the first-pass size), frame for frame under each chunk, and without its sound
+            let fit = v.fit.unwrap_or(Fit::Crop);
+            let (mut cw, mut ch) = adapt_canvas(gen_w, gen_h);
+            if gen_w * gen_h < cw * ch {
+                (cw, ch) = (gen_w, gen_h);
+            }
+            let mut slices = Vec::new();
+            for (&fk, &st) in chunks.iter().zip(&starts) {
+                let from = v.start + st as f64 / FPS as f64;
+                let rgb = ff.decode_video_exact(&v.path, from, fk, cw, ch, fit).with_context(|| format!("motion track {}", v.path.display()))?;
+                slices.push(Video { w: cw, h: ch, n: fk, rgb, audio: None });
+            }
+            let sliced = if chunks.len() > 1 { format!(", in {} chunk slices", chunks.len()) } else { String::new() };
+            crate::info!("motion track {}: {}x{} -> {cw}x{ch} ({fit:?}), {:.2} s from {:.2} s{sliced}", v.path.display(), info.width, info.height, frame_count as f64 / FPS as f64, v.start);
+            videos.push(slices);
+            continue;
+        }
         let (mut cw, mut ch) = adapt_canvas(info.width, info.height);
         if info.width * info.height < cw * ch {
             cw = round32(info.width as f64);
@@ -326,11 +351,10 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
             None
         };
         crate::info!("ref video {}: {}x{} -> canvas {cw}x{ch}, {n} frames ({secs:.2} s){}", v.path.display(), info.width, info.height, if audio.is_some() { " + soundtrack" } else { "" });
-        videos.push(Video { w: cw, h: ch, n, rgb, audio });
+        videos.push(vec![Video { w: cw, h: ch, n, rgb, audio }]);
     }
     // each audio reference's waveform per chunk: one for a plain clip, every chunk's own slice for a track
     let mut audios: Vec<Vec<(Vec<f32>, usize)>> = Vec::new();
-    let starts = chunk_starts(&chunks, req.extend.as_ref().map_or(0, |e| e.context_frames));
     for a in &req.ref_audios {
         if a.sync {
             let mut slices = Vec::new();
@@ -360,11 +384,14 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
     print_tags(req, &videos);
 
     // ---- 2. conditioning (text encoder, evicted afterwards) -------------------------------------------------
+    // what the encoder is shown for chunk k (a motion track: that chunk's own slice)
+    let items_for = |k: usize| -> Vec<RefItem> {
     let mut items: Vec<RefItem> = Vec::new();
     for im in &images {
         items.push(RefItem::Image { w: im.w, h: im.h, rgb: im.rgb.clone() });
     }
     for v in &videos {
+        let v = &v[k.min(v.len() - 1)];
         if v.audio.is_some() {
             items.push(RefItem::Audio);
         }
@@ -380,16 +407,30 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
     for _ in &audios {
         items.push(RefItem::Audio);
     }
+    items
+    };
+    // with a motion track every chunk is encoded with its own slice, else each prompt once
+    let per_chunk = videos.iter().any(|v| v.len() > 1);
+    let prompt_of = |k: usize| req.extend.as_ref().map_or(0, |e| e.prompt_index(k));
     let t0 = std::time::Instant::now();
     // a long video's chunk prompts are encoded here too, while the text encoder is loaded
     let prompts: Vec<&str> = std::iter::once(req.prompt.as_str()).chain(req.extend.iter().flat_map(|e| e.prompts.iter().map(|p| p.as_str()))).collect();
     let conds = {
         let te = load_text_encoder(&dev, &paths.text_encoder)?;
         let mut cs = Vec::new();
-        for p in &prompts {
-            let c = te.encode(p, &items).context("text encoding")?;
-            dev.sync()?;
-            cs.push(c);
+        if per_chunk {
+            for k in 0..chunks.len() {
+                let c = te.encode(prompts[prompt_of(k)], &items_for(k)).context("text encoding")?;
+                dev.sync()?;
+                cs.push(c);
+            }
+        } else {
+            let items = items_for(0);
+            for p in &prompts {
+                let c = te.encode(p, &items).context("text encoding")?;
+                dev.sync()?;
+                cs.push(c);
+            }
         }
         crate::info!("text encoder: {} tokens in {:.1}s", cs.iter().map(|c| c.tags.len().to_string()).collect::<Vec<_>>().join(" + "), t0.elapsed().as_secs_f64());
         cs
@@ -408,7 +449,11 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
             let z = vvae.encode(&im.rgb, 1, im.h, im.w).context("encoding reference image")?;
             refs.push(RefBlock { kind: RefKind::Image, latent_t: 1, latent_h: im.h / 16, latent_w: im.w / 16, ref_audio_t: 0, video: Some(z), audio: None });
         }
-        for v in &videos {
+        // a plain clip's latent is shared by every chunk; a motion track's is encoded per chunk
+        let mut per_video: Vec<Vec<RefBlock>> = Vec::new();
+        for slices in &videos {
+            let mut blocks = Vec::new();
+            for v in slices {
             let z = vvae.encode(&v.rgb, v.n, v.h, v.w).context("encoding reference video")?;
             let tl = z.shape[1];
             ensure!(tl == video_latent_t(v.n), "reference video latent frames {tl} != expected {}", video_latent_t(v.n));
@@ -420,7 +465,9 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
                 }
                 None => (None, 0, RefKind::Video),
             };
-            refs.push(RefBlock { kind, latent_t: tl, latent_h: v.h / 16, latent_w: v.w / 16, ref_audio_t: rt, video: Some(z), audio });
+            blocks.push(RefBlock { kind, latent_t: tl, latent_h: v.h / 16, latent_w: v.w / 16, ref_audio_t: rt, video: Some(z), audio });
+            }
+            per_video.push(blocks);
         }
         // a plain clip's latent is shared by every chunk; a track's is encoded per chunk
         let mut per_audio: Vec<Vec<RefBlock>> = Vec::new();
@@ -433,9 +480,10 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
             }
             per_audio.push(blocks);
         }
-        let n_sets = per_audio.iter().map(|b| b.len()).max().unwrap_or(1).max(1);
+        let n_sets = per_video.iter().chain(&per_audio).map(|b| b.len()).max().unwrap_or(1).max(1);
         for k in 0..n_sets {
             let mut set: Vec<RefBlock> = refs.clone();
+            set.extend(per_video.iter().map(|b| b[k.min(b.len() - 1)].clone()));
             set.extend(per_audio.iter().map(|b| b[k.min(b.len() - 1)].clone()));
             chunk_refs.push(set);
         }
@@ -508,7 +556,7 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
         let out = if let Some(ext) = &req.extend {
             let (xv, xa) = sample_chunks(&dev, ext, &chunks, (lh1, lw1), req.seed, &mut |tg_guides, t, at, k, xv, xa| {
                 let refs = &chunk_refs[k.min(chunk_refs.len() - 1)];
-                let tg = Target { cond: &conds[ext.prompt_index(k)], guides: tg_guides, refs, t, h: lh1, w: lw1, at, seed: chunk_seed(req.seed, k) };
+                let tg = Target { cond: &conds[if per_chunk { k } else { ext.prompt_index(k) }], guides: tg_guides, refs, t, h: lh1, w: lw1, at, seed: chunk_seed(req.seed, k) };
                 sample_pass(&tg, xv, xa, &sigmas, first_sampler, k * req.steps)
             })?;
             let (t, at) = (xv.shape[1], xa.shape[2]);
@@ -761,18 +809,18 @@ fn encode_ref_audio(avae: &AudioVae, wav: &[f32], n: usize) -> Result<Tensor> {
     avae.encode(&c, len)
 }
 
-fn print_tags(req: &Request, videos: &[Video]) {
+fn print_tags(req: &Request, videos: &[Vec<Video>]) {
     crate::info!("prompt tags (use them in the prompt to point at a reference):");
     for (i, p) in req.ref_images.iter().enumerate() {
         crate::info!("  <Picture {}>  {}", i + 1, p.display());
     }
     let mut audio_n = 0;
     for (i, v) in req.ref_videos.iter().enumerate() {
-        if videos[i].audio.is_some() {
+        if videos[i][0].audio.is_some() {
             audio_n += 1;
             crate::info!("  <Audio {}>    soundtrack of {}", audio_n, v.path.display());
         }
-        crate::info!("  <Video {}>    {}", i + 1, v.path.display());
+        crate::info!("  <Video {}>    {}{}", i + 1, v.path.display(), if v.sync { " (motion track)" } else { "" });
     }
     for a in &req.ref_audios {
         audio_n += 1;

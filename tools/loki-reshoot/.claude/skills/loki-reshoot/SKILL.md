@@ -66,6 +66,12 @@ ratio, else pad), `crop`, `pad` (black bars; the model keeps them in the video r
   hears exactly the part under its own frames. Say in `retention_analysis` what to take from it, e.g. `<Audio 1>: fully_copy - ...`
   (whole soundtrack) or `partially_copy` (only its music / only its speech). Use `--no-video-audio` with it when reference videos have
   sound, so the track is `<Audio 1>`.
+- A motion track (make a picture do the moves of a clip): `--motion-track FILE[@START]` (`--motion-fit crop|pad|stretch`, default crop
+  to the output's shape). It is `<Video 1>` (before `-v` clips), never brings its sound, and each chunk of a long video sees exactly the
+  frames under its own (held on the last frame past the clip's end). Anchor it in `retention_analysis`, e.g. `<Video 1>:
+  attribute_transfer - only the motion of <Video 1> is used: the subject performs exactly its movements ...; nothing it shows is kept
+  (not its people, clothing, setting, light)`, and describe the picture's subject, not the clip's. Same window rule as the audio track;
+  give both flags the same START when one clip is both the moves and the music.
 - Frame-exact windows for clips that join end to end: N = frames (17k+5 at 24 fps, e.g. 124 for `-d 5`); window k starts at
   START + k*N/24 s. The result's soundtrack is exactly N/24 s long (trimmed to the picture), so consecutive results line up; for a
   sample-exact join of music, mux the track's own audio over each result (`-ss START -t N/24`) instead of the generated sound.

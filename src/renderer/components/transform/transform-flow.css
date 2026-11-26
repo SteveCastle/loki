@@ -2294,3 +2294,61 @@
 .ts-sound-keep-hint {
   color: var(--ts-faint);
 }
+
+/* Direct's motion track: the clip in the output's shape beside its framing, then its filmstrip (motion-track.tsx) */
+.ts-motion-stage {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.ts-motion-frame {
+  position: relative;
+  flex: 0 1 260px;
+  max-height: 220px;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #000;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.ts-motion-frame video {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.ts-motion-time {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+}
+
+.ts-motion-side {
+  flex: 1 1 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ts-motion-strip {
+  height: 64px;
+  cursor: pointer;
+}
+
+.ts-motion-strip[aria-disabled='true'] {
+  cursor: default;
+}
+
+.ts-motion .ts-sound-shade {
+  background: rgba(0, 0, 0, 0.62);
+}

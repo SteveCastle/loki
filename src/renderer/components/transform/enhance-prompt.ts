@@ -11,7 +11,9 @@ import {
   mediaKind,
   referenceTokens,
   reshootChunks,
-  soundTrackPath,
+  trackPaths,
+  tokenKeyPath,
+  motionStart,
   reshootFrames,
   type IntentId,
   type JobRequest,
@@ -32,7 +34,7 @@ export interface EnhanceRequestBody {
   prompt: string;
   model: string;
   task: EnhanceTask;
-  references: Array<{ token: string; kind: string; path?: string; use?: string; start?: number }>;
+  references: Array<{ token: string; kind: string; path?: string; use?: string; start?: number; camera?: boolean }>;
   image?: string;
   imageToken?: string;
   /** The text model's sampling seed: another seed, another rewrite (absent = the engine's default). */
@@ -119,11 +121,21 @@ export function enhanceBody(
 export function withChunks(body: EnhanceRequestBody, intent: IntentId, s: TransformSettings): EnhanceRequestBody {
   const chunks = reshootChunks(reshootFrames(s.duration), s.chunkSeconds);
   if (intent !== 'direct') return body;
-  // the sound track: heard, never seen (a video track gives no frame), with what it drives
+  // the sound track: heard, never seen (a video track gives no frame), with what it drives; the motion track: only
+  // its movement (no frame either)
   const track = s.soundTrack;
-  if (track && body.references.some((r) => r.path === track.path)) {
-    body = { ...body, references: body.references.map((r) => (r.path === track.path ? { token: r.token, kind: 'audio', path: r.path, use: track.use, start: track.start } : r)) };
-  }
+  const motion = s.motionTrack;
+  body = {
+    ...body,
+    references: body.references.map((r) => {
+      const path = r.path ? tokenKeyPath(r.path) : r.path;
+      if (track && path === track.path && r.token.startsWith('<Audio')) return { token: r.token, kind: 'audio', path, use: track.use, start: track.start };
+      if (motion && path === motion.path && r.token.startsWith('<Video')) {
+        return { token: r.token, kind: 'video', path, use: 'motion', start: motionStart(motion, track), camera: !!motion.camera };
+      }
+      return r;
+    }),
+  };
   // one run: its length alone, which the server sizes the dialogue to
   if (chunks.length < 2) return { ...body, chunks };
   return {
@@ -166,7 +178,7 @@ export function withAutoEnhance(
     if (!prompt || !prompt.trim()) return job;
     const paths = jobPaths(job);
     // the tokens as this job's run numbers them (each pinned-references run has its own paths)
-    const tokens = referenceTokens(intent, paths, manual, [], soundTrackPath(intent, s, paths));
+    const tokens = referenceTokens(intent, paths, manual, [], trackPaths(intent, s, paths));
     const seen = new Set<string>();
     const refs: Array<{ token: string; path: string }> = [];
     Object.keys(tokens).forEach((p) => {

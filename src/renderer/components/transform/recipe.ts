@@ -24,6 +24,7 @@ import {
   pinnable,
   settingsFor,
   SOUND_USES,
+  MOTION_FITS,
   suggestTemplateName,
   MAX_DURATION,
   MIN_DURATION,
@@ -84,6 +85,16 @@ function knownSettings(raw: Json): Partial<TransformSettings> {
           use: SOUND_USES.includes(t.use) ? t.use : 'soundtrack',
           start: typeof t.start === 'number' && Number.isFinite(t.start) && t.start >= 0 ? t.start : 0,
           keep: t.keep === true,
+        };
+      }
+    } else if (k === 'motionTrack') {
+      if (v && typeof v === 'object' && typeof (v as any).path === 'string' && (v as any).path) {
+        const t = v as any;
+        out[k] = {
+          path: t.path,
+          start: typeof t.start === 'number' && Number.isFinite(t.start) && t.start >= 0 ? t.start : 0,
+          fit: MOTION_FITS.includes(t.fit) ? t.fit : 'crop',
+          camera: t.camera === true,
         };
       }
     } else if (k === 'chunkParts') {
@@ -229,8 +240,13 @@ function fromReshoot(rec: Json, args: string[]): RebuiltTask | null {
   s.noAudio = rec.audio === false;
   s.keepSoundtrack = !hasArg(args, '--no-video-audio');
   // an audio track (--audio-track): its use is the recipe's, so a record alone says only that it was in sync
-  const track = Array.isArray(rec.inputs) ? rec.inputs.find((i: Json) => i && i.track === true && typeof i.path === 'string') : null;
+  const trackOf = (tag: string) =>
+    Array.isArray(rec.inputs) ? rec.inputs.find((i: Json) => i && i.track === true && typeof i.path === 'string' && String(i.tag || '<Audio').startsWith(tag)) : null;
+  const track = trackOf('<Audio');
   if (id === 'direct' && track) s.soundTrack = { path: track.path, use: 'soundtrack', start: typeof track.start === 'number' ? track.start : 0 };
+  // a motion track (--motion-track): its framing is the recipe's
+  const motion = trackOf('<Video');
+  if (id === 'direct' && motion) s.motionTrack = { path: motion.path, start: typeof motion.start === 'number' ? motion.start : 0, fit: 'crop' };
   if (typeof rec.seed === 'number') s.seed = rec.seed;
   s.pinned = id === 'direct' ? carriedPins(id, inputPaths(rec)) : [];
   if (id === 'direct' && !s.prompt && !s.chunkParts.some(Boolean)) return null;

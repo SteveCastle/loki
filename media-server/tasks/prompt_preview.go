@@ -163,7 +163,7 @@ func previewRetouch(ctx context.Context, p retouchParams, files []string) (Promp
 func previewReshoot(ctx context.Context, p reshootParams, files []string) (PromptPreview, error) {
 	out := PromptPreview{Engine: "loki-reshoot", Runs: 1}
 	images, videos, audios, _ := planReshootInputs(files, p, func(string) {})
-	if len(images)+len(videos)+len(audios) == 0 && p.SoundTrack == "" {
+	if len(images)+len(videos)+len(audios) == 0 && p.SoundTrack == "" && p.MotionTrack == "" {
 		return out, previewErr("needs at least one reference image, video or audio file")
 	}
 	if p.Animate && len(images) == 0 {
@@ -175,8 +175,14 @@ func previewReshoot(ctx context.Context, p reshootParams, files []string) (Promp
 	for i, f := range images {
 		out.References = append(out.References, PromptReference{Token: fmt.Sprintf("<Picture %d>", i+1), Path: f, Kind: "image"})
 	}
+	// a motion track is <Video 1>, before the other clips
+	firstVideo := 1
+	if p.MotionTrack != "" && applyMotionTrack(&p) {
+		out.References = append(out.References, PromptReference{Token: "<Video 1>", Path: p.MotionTrack, Kind: "video"})
+		firstVideo = 2
+	}
 	for i, f := range videos {
-		out.References = append(out.References, PromptReference{Token: fmt.Sprintf("<Video %d>", i+1), Path: f, Kind: "video"})
+		out.References = append(out.References, PromptReference{Token: fmt.Sprintf("<Video %d>", i+firstVideo), Path: f, Kind: "video"})
 	}
 	// a sound track is <Audio 1>, before the other audio clips
 	firstAudio := 1

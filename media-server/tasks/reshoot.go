@@ -124,6 +124,10 @@ var reshootOptions = []TaskOption{
 	{Name: "soundtrack", Label: "Sound Track", Type: "string", Default: "", Description: "An audio file or a video whose sound drives the result's sound, as <Audio 1> (the clips' own soundtracks are then left out); also counted out of the inputs"},
 	{Name: "soundstart", Label: "Sound Track Start (s)", Type: "number", Default: 0.0, Description: "Where in the sound track the video starts; the window is the video's length (each chunk of a long video hears its own part)"},
 	{Name: "soundkeep", Label: "Keep the Track's Sound", Type: "bool", Default: false, Description: "With a synced sound track: the result's sound is the track's own (exactly the window) instead of the generated one, so results made window after window join end to end into the original track"},
+	{Name: "motiontrack", Label: "Motion Track", Type: "string", Default: "", Description: "A video whose movement the result performs, as <Video 1> (only its motion: not its sound, people, setting or look); also counted out of the inputs"},
+	{Name: "motionstart", Label: "Motion Track Start (s)", Type: "number", Default: 0.0, Description: "Where in the motion track the video starts; the window is the video's length (each chunk of a long video follows its own part)"},
+	{Name: "motionfit", Label: "Motion Track Framing", Type: "enum", Choices: motionFits, Default: "crop", Description: "How the motion track fills the output's shape: crop to fill, pad to fit (black bars) or stretch"},
+	{Name: "motioncamera", Label: "Follow the Track's Camera", Type: "bool", Default: false, Description: "Also take the motion track's camera move (else the camera follows the prompt)"},
 	{Name: "sounduse", Label: "Sound Track Use", Type: "enum", Choices: soundUses, Default: soundUseSoundtrack, Description: "soundtrack = its music, voices and sounds, in sync; music = its music in sync, new voices and sounds; dialogue = its speech lip-synced, new music and sounds; voice = its voice timbre only, new words"},
 }
 
@@ -163,6 +167,12 @@ type reshootParams struct {
 	// SoundKeep puts the track's own sound (exactly the window) on the result
 	// instead of the generated one (keepTrackSound), for synced uses.
 	SoundKeep bool
+	// MotionTrack, MotionStart, MotionFit and MotionCamera: the motion track
+	// (reshoot_motion.go).
+	MotionTrack  string
+	MotionStart  float64
+	MotionFit    string
+	MotionCamera bool
 	// NoLibrary keeps a finished result out of the library (scratch work).
 	NoLibrary bool
 	// Meta is the caller's recipe (JSON object) for the generation record;
@@ -191,6 +201,10 @@ func reshootParamsFromOptions(opts map[string]any) reshootParams {
 		SoundStart:   math.Max(0, optFloat(opts, "soundstart")),
 		SoundUse:     strings.ToLower(strings.TrimSpace(optString(opts, "sounduse"))),
 		SoundKeep:    optBool(opts, "soundkeep"),
+		MotionTrack:  strings.TrimSpace(optString(opts, "motiontrack")),
+		MotionStart:  math.Max(0, optFloat(opts, "motionstart")),
+		MotionFit:    strings.ToLower(strings.TrimSpace(optString(opts, "motionfit"))),
+		MotionCamera: optBool(opts, "motioncamera"),
 		NoLibrary:    optBool(opts, "nolibrary"),
 		Meta:         strings.TrimSpace(optString(opts, "meta")),
 	}
@@ -382,6 +396,7 @@ func buildReshootArgs(p reshootParams, images, videos, audios []string, output, 
 	for _, f := range imgs {
 		args = append(args, "-i", f)
 	}
+	args = append(args, motionTrackArgs(p)...)
 	for _, f := range videos {
 		args = append(args, "-v", f)
 	}
@@ -407,13 +422,18 @@ func planReshootInputs(paths []string, p reshootParams, logf func(string)) (imag
 		}
 		all = append(all, f)
 	}
-	// the sound track is no reference of its own kind: a video track gives only its sound
+	// the tracks are no references of their own kind: a sound track gives only its sound, a motion track only its motion
 	refs := all
-	if p.SoundTrack != "" {
-		track := strings.ToLower(filepath.Clean(absPath(p.SoundTrack)))
+	tracks := map[string]bool{}
+	for _, t := range []string{p.SoundTrack, p.MotionTrack} {
+		if t != "" {
+			tracks[strings.ToLower(filepath.Clean(absPath(t)))] = true
+		}
+	}
+	if len(tracks) > 0 {
 		refs = nil
 		for _, f := range all {
-			if strings.ToLower(filepath.Clean(f)) != track {
+			if !tracks[strings.ToLower(filepath.Clean(f))] {
 				refs = append(refs, f)
 			}
 		}
@@ -427,6 +447,10 @@ func planReshootInputs(paths []string, p reshootParams, logf func(string)) (imag
 	if p.SoundTrack != "" && len(audios) >= reshootMaxAudios {
 		dropped = append(dropped, audios[reshootMaxAudios-1:]...)
 		audios = audios[:reshootMaxAudios-1]
+	}
+	if p.MotionTrack != "" && len(videos) >= reshootMaxVideos {
+		dropped = append(dropped, videos[reshootMaxVideos-1:]...)
+		videos = videos[:reshootMaxVideos-1]
 	}
 	for _, d := range dropped {
 		logf(fmt.Sprintf("dropping %s (limit: %d images, %d videos, %d audio clips)", filepath.Base(d), reshootMaxImages, reshootMaxVideos, reshootMaxAudios))
@@ -491,6 +515,15 @@ func reshootTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 		}
 		q.PushJobStdout(j.ID, tag+": "+soundTrackNote(p))
 	}
+	if p.MotionTrack != "" {
+		if !applyMotionTrack(&p) {
+			return fail("motion track not found: "+p.MotionTrack, nil)
+		}
+		if !aiToolHelpHas(ctx, bin, "--motion-track") {
+			return fail("this loki-reshoot is too old to follow a motion track; update it (Dependencies page, or your own build on PATH)", nil)
+		}
+		q.PushJobStdout(j.ID, tag+": "+motionTrackNote(p))
+	}
 	if p.Passes == 2 {
 		if aiToolHelpHas(ctx, bin, "--passes") {
 			q.PushJobStdout(j.ID, tag+": two passes (low-resolution pass, latent upscale, refine)")
@@ -510,7 +543,7 @@ func reshootTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 
 	images, videos, audios, all := planReshootInputs(res.Paths, p, func(msg string) { q.PushJobStdout(j.ID, tag+": "+msg) })
 
-	if len(images)+len(videos)+len(audios) == 0 && p.SoundTrack == "" {
+	if len(images)+len(videos)+len(audios) == 0 && p.SoundTrack == "" && p.MotionTrack == "" {
 		return fail("needs at least one reference image, video or audio file", nil)
 	}
 	if p.Animate && len(images) == 0 {
@@ -521,7 +554,7 @@ func reshootTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 	}
 
 	// The output is named after the first kept reference, in input order.
-	kept := map[string]bool{p.SoundTrack: p.SoundTrack != ""}
+	kept := map[string]bool{p.SoundTrack: p.SoundTrack != "", p.MotionTrack: p.MotionTrack != ""}
 	for _, l := range [][]string{images, videos, audios} {
 		for _, f := range l {
 			kept[f] = true

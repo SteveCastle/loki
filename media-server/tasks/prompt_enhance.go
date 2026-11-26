@@ -43,6 +43,8 @@ type EnhanceReference struct {
 	Use string `json:"use,omitempty"`
 	// Start is where a sound track's window starts (seconds into the file).
 	Start float64 `json:"start,omitempty"`
+	// Camera is a motion track's camera use (motioncamera).
+	Camera bool `json:"camera,omitempty"`
 	// Tempo is the window's BPM (sound_tempo.go), found before the rewrite; 0 = none.
 	Tempo float64 `json:"-"`
 }
@@ -191,10 +193,15 @@ func enhanceSystemPrompt(req EnhanceRequest, guide string) string {
 	if line, ok := enhanceTaskLines[req.Task]; ok {
 		b.WriteString("\nTask: " + line + "\n")
 	}
-	var track *EnhanceReference
+	var track, motion *EnhanceReference
 	if len(req.References) > 0 {
 		b.WriteString("\nThe model is given these inputs, and the prompt refers to them by these exact tokens:\n")
 		for _, r := range req.References {
+			if r.Use == "motion" {
+				fmt.Fprintf(&b, "- %s (video), the video's motion track. Give it exactly this line in retention_analysis: %s\n", r.Token, motionRoleLine(r.Camera))
+				motion = &r
+				continue
+			}
 			if r.Use != "" {
 				// the line the run adds anyway, so the rewrite plans the picture and dialogue around it
 				fmt.Fprintf(&b, "- %s (%s), the video's sound track. Give it exactly this line in retention_analysis: %s\n", r.Token, r.Kind, soundRoleLine(r.Use))
@@ -208,6 +215,9 @@ func enhanceSystemPrompt(req EnhanceRequest, guide string) string {
 	}
 	if track != nil {
 		b.WriteString(soundTrackGuidance(*track))
+	}
+	if motion != nil {
+		b.WriteString(motionGuidance(*motion))
 	}
 	if imgs := enhanceImages(req); len(imgs) > 0 {
 		if len(imgs) == 1 {
@@ -388,7 +398,7 @@ func enhancePrompt(ctx context.Context, req EnhanceRequest, logf func(string)) (
 	// the sound track's tempo (on a copy: the caller's references are its own)
 	req.References = append([]EnhanceReference(nil), req.References...)
 	for i, r := range req.References {
-		if r.Use == "" || !soundSynced(r.Use) || r.Path == "" {
+		if r.Use == "" || r.Use == "motion" || !soundSynced(r.Use) || r.Path == "" {
 			continue
 		}
 		dur := 15.0

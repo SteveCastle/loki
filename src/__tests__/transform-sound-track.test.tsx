@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { TransformFlowView } from '../renderer/components/transform/flow-view';
 import {
@@ -119,7 +119,8 @@ describe('sound track: the Direct step', () => {
     const sources = screen.getByRole('radiogroup', { name: 'Sound track source' });
     expect(sources).toHaveTextContent('song.mp3');
     expect(sources).toHaveTextContent('interview.mp4');
-    fireEvent.click(screen.getByRole('radio', { name: /interview\.mp4/ }));
+    // (the clip is offered as a motion track too)
+    fireEvent.click(within(sources).getByRole('radio', { name: /interview\.mp4/ }));
     const s = state();
     // a clip keeps its whole soundtrack (a music video as often as people talking)
     expect(s.soundTrack).toEqual({ path: CLIP, use: 'soundtrack', start: 0, keep: true });
@@ -135,7 +136,7 @@ describe('sound track: the Direct step', () => {
     expect(state().soundTrack.keep).toBe(false);
     fireEvent.click(screen.getByRole('radio', { name: /^Voice/ }));
     expect(screen.queryByRole('checkbox', { name: /track’s own sound/ })).toBeNull();
-    fireEvent.click(screen.getByRole('radio', { name: 'None' }));
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Sound track source' })).getByRole('radio', { name: 'None' }));
     expect(state().soundTrack).toBeNull();
     expect(state().prompt).toBe('She dances to <Audio 1> like <Video 1>.');
   });

@@ -87,7 +87,7 @@ enum FitArg {
     after_help = concat!(
         "REFERENCE TAGS
   In the prompt, point at references by tag, in the order given on the command line:
-  <Picture 1>.. (--ref-image), <Video 1>.. (--ref-video), <Audio 1>.. (soundtracks of the reference videos first, then --audio-track, then --ref-audio).
+  <Picture 1>.. (--ref-image), <Video 1>.. (--motion-track first, then --ref-video), <Audio 1>.. (soundtracks of the reference videos first, then --audio-track, then --ref-audio).
   The tags are printed at start-up.
 
 LIMITS
@@ -197,6 +197,14 @@ struct Cli {
     /// so music stays on the beat and speech stays lip-synced all the way through.
     #[arg(long = "audio-track")]
     audio_track: Vec<String>,
+    /// Reference video on the video's own timeline, FILE[@START] (repeatable; counted among the 3 videos, before
+    /// --ref-video): only its motion is used (never its sound), and each chunk of a long video sees the frames under its
+    /// own, so movement stays in step all the way through. Framed on the output's shape, see --motion-fit.
+    #[arg(long = "motion-track")]
+    motion_track: Vec<String>,
+    /// How a motion track fills the output's shape: crop (default, fill it), pad (fit it, black bars) or stretch.
+    #[arg(long = "motion-fit", value_enum, default_value = "crop")]
+    motion_fit: FitArg,
     /// Do not use the soundtracks of the reference videos.
     #[arg(long)]
     no_video_audio: bool,
@@ -308,12 +316,12 @@ fn parse_media(s: &str) -> Result<MediaSpec> {
         let start = it.next().and_then(|a| a.trim().parse::<f64>().ok());
         let dur = it.next().map(|b| b.trim().parse::<f64>());
         match (start, dur) {
-            (Some(st), None) => return Ok(MediaSpec { path: PathBuf::from(path), start: st, dur: None, sync: false }),
-            (Some(st), Some(Ok(d))) => return Ok(MediaSpec { path: PathBuf::from(path), start: st, dur: Some(d), sync: false }),
+            (Some(st), None) => return Ok(MediaSpec { path: PathBuf::from(path), start: st, dur: None, sync: false, fit: None }),
+            (Some(st), Some(Ok(d))) => return Ok(MediaSpec { path: PathBuf::from(path), start: st, dur: Some(d), sync: false, fit: None }),
             _ => {}
         }
     }
-    Ok(MediaSpec { path: PathBuf::from(s), start: 0.0, dur: None, sync: false })
+    Ok(MediaSpec { path: PathBuf::from(s), start: 0.0, dur: None, sync: false, fit: None })
 }
 
 fn parse_size(s: &str) -> Result<(usize, usize)> {
@@ -411,7 +419,21 @@ fn run(argv: Vec<String>) -> Result<()> {
         }
     }
     let ff = Ffmpeg::discover(cli.ffmpeg.as_deref())?;
-    let ref_videos: Vec<MediaSpec> = cli.ref_video.iter().map(|s| parse_media(s)).collect::<Result<_>>()?;
+    // motion tracks first: they are <Video N> before the plain reference clips
+    let mut ref_videos: Vec<MediaSpec> = Vec::new();
+    for s in &cli.motion_track {
+        let m = parse_media(s)?;
+        ensure!(m.dur.is_none(), "--motion-track takes FILE[@START]: it runs as long as the video ({s})");
+        let fit = match cli.motion_fit {
+            FitArg::Pad => Fit::Pad,
+            FitArg::Stretch => Fit::Stretch,
+            _ => Fit::Crop,
+        };
+        ref_videos.push(MediaSpec { sync: true, fit: Some(fit), ..m });
+    }
+    for s in &cli.ref_video {
+        ref_videos.push(parse_media(s)?);
+    }
     // tracks first: they are <Audio N> before the plain reference clips
     let mut ref_audios: Vec<MediaSpec> = Vec::new();
     for s in &cli.audio_track {
@@ -662,7 +684,9 @@ fn generation_record(cli: &Cli, req: &Request, dit: &Path, frame_count: usize, f
         if let Some(d) = m.dur {
             v["duration"] = d.into();
         }
-        if req.video_audio && ff.probe(&m.path).map(|i| i.has_audio).unwrap_or(false) {
+        if m.sync {
+            v["track"] = true.into();
+        } else if req.video_audio && ff.probe(&m.path).map(|i| i.has_audio).unwrap_or(false) {
             audio_n += 1;
             v["audio_tag"] = format!("<Audio {audio_n}>").into();
         }
@@ -748,7 +772,7 @@ fn resolve_stdin(cli: &mut Cli) -> Result<Option<PathBuf>> {
     let strip = |s: &str| -> bool { s == "-" || s.starts_with("-@") };
     uses += cli.ref_image.iter().filter(|p| is_dash(p)).count() + cli.animate.iter().filter(|p| is_dash(p)).count();
     uses += cli.ref_video.iter().filter(|s| strip(s)).count() + cli.ref_audio.iter().filter(|s| strip(s)).count();
-    uses += cli.audio_track.iter().filter(|s| strip(s)).count();
+    uses += cli.audio_track.iter().filter(|s| strip(s)).count() + cli.motion_track.iter().filter(|s| strip(s)).count();
     uses += cli.prompt_file.iter().filter(|p| is_dash(p)).count();
     ensure!(uses <= 1, "stdin (`-`) can carry only one input per run");
     if uses == 0 {
@@ -770,7 +794,7 @@ fn resolve_stdin(cli: &mut Cli) -> Result<Option<PathBuf>> {
             *p = tmp.clone();
         }
     }
-    for s in cli.ref_video.iter_mut().chain(cli.ref_audio.iter_mut()).chain(cli.audio_track.iter_mut()) {
+    for s in cli.ref_video.iter_mut().chain(cli.ref_audio.iter_mut()).chain(cli.audio_track.iter_mut()).chain(cli.motion_track.iter_mut()) {
         if s == "-" {
             *s = tmp.display().to_string();
         } else if let Some(rest) = s.strip_prefix("-@") {

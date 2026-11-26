@@ -105,37 +105,9 @@ func soundTrackGuidance(r EnhanceReference) string {
 	return b.String()
 }
 
-// withSoundRole adds the track's role line to a prompt: at the end of its
-// retention_analysis section when it has one, else after it. A prompt that
-// already gives <Audio 1> a line of its own is left alone.
+// withSoundRole adds the track's role line to a prompt (withRoleLine).
 func withSoundRole(prompt, use string) string {
-	if strings.TrimSpace(prompt) == "" {
-		return prompt
-	}
-	lines := strings.Split(prompt, "\n")
-	for _, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "<Audio 1>:") || strings.HasPrefix(strings.TrimSpace(l), "<Audio 1> (") {
-			return prompt
-		}
-	}
-	role := soundRoleLine(use)
-	for i, l := range lines {
-		if !strings.EqualFold(strings.TrimSpace(l), "retention_analysis:") {
-			continue
-		}
-		// the section runs to the next header (a line ending in a colon) or a blank line after its entries
-		end := i + 1
-		for end < len(lines) {
-			t := strings.TrimSpace(lines[end])
-			if t == "" || (strings.HasSuffix(t, ":") && !strings.Contains(t, " ")) {
-				break
-			}
-			end++
-		}
-		out := append(append(append([]string{}, lines[:end]...), role), lines[end:]...)
-		return strings.Join(out, "\n")
-	}
-	return strings.TrimRight(prompt, "\n") + "\n\n" + role
+	return withRoleLine(prompt, "<Audio 1>", soundRoleLine(use))
 }
 
 // applySoundTrack readies p's track: an absolute path, a known use, and its

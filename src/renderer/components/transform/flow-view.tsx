@@ -39,7 +39,12 @@ import {
   reshootChunks,
   remapTokens,
   soundTrackOf,
-  soundTrackPath,
+  motionTrackOf,
+  motionStart,
+  trackPaths,
+  tokenKeyPath,
+  type TrackArg,
+  type MotionTrack,
   soundWindowSeconds,
   withPins,
   type SoundTrack,
@@ -77,6 +82,7 @@ import { enhanceBody, enhanceTarget, randomEnhanceSeed, withChunks, type Enhance
 import { dreamPromptGuide, dreamRecipeOf, effectiveDreamModel, type DreamCatalog } from '../dream/dream-models';
 import { Segmented, type SegOption } from './segmented';
 import SoundTrackEditor, { fmtTime } from './sound-track';
+import MotionTrackEditor, { useImageAspect } from './motion-track';
 import './transform-flow.css';
 
 // ---------------------------------------------------------------------------
@@ -634,15 +640,15 @@ function ReferenceChips({
 }
 
 /** Token chips for the selection (deduplicated: a per-image batch shows its one <image1>). */
-function refItems(intent: IntentId, paths: string[], manual: boolean, pinned: string[] = [], sound: string | null = null): RefItem[] {
-  const tokens = referenceTokens(intent, paths, manual, pinned, sound);
+function refItems(intent: IntentId, paths: string[], manual: boolean, pinned: string[] = [], tracks: TrackArg = null): RefItem[] {
+  const tokens = referenceTokens(intent, paths, manual, pinned, tracks);
   const seen = new Set<string>();
   const out: RefItem[] = [];
   Object.keys(tokens).forEach((p) => {
     const t = tokens[p];
     if (!t.startsWith('<') || seen.has(t)) return;
     seen.add(t);
-    out.push({ token: t, path: p });
+    out.push({ token: t, path: tokenKeyPath(p) });
   });
   return out;
 }
@@ -1384,28 +1390,38 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
   const directInputs = def.id === 'direct' ? withPins(def.id, paths, s.pinned) : [];
   const soundCandidates = directInputs.filter((p) => mediaKind(p) === 'audio' || mediaKind(p) === 'video');
   const track = soundTrackOf(def.id, s, directInputs);
-  const soundPath = track?.path ?? null;
-  const setSoundTrack = (next: SoundTrack | null) => {
-    const after = next && directInputs.includes(next.path) ? next.path : null;
-    if (after === soundPath) {
-      onSettings({ soundTrack: next });
+  const motionCandidates = directInputs.filter((p) => mediaKind(p) === 'video');
+  const motion = motionTrackOf(def.id, s, directInputs);
+  const tracks = trackPaths(def.id, s, directInputs);
+  // choosing a track renumbers the audio (it becomes <Audio 1>) or the clips (<Video 1>): the prompt's tokens follow
+  // their files
+  const setTracks = (patch: Partial<Pick<TransformSettings, 'soundTrack' | 'motionTrack'>>) => {
+    const after = trackPaths(def.id, { ...s, ...patch }, directInputs);
+    if (after.sound === tracks.sound && after.motion === tracks.motion) {
+      onSettings(patch);
       return;
     }
-    // choosing a track renumbers the audio (it becomes <Audio 1>): the prompt's tokens follow their files
-    const remap = (t: string) => remapTokens(t, def.id, paths, paths, s.pinned, s.pinned, [soundPath, after]);
+    const remap = (t: string) => remapTokens(t, def.id, paths, paths, s.pinned, s.pinned, [tracks, after]);
     onSettings({
-      soundTrack: next,
+      ...patch,
       prompt: remap(s.prompt),
       chunkParts: s.chunkParts.map(remap),
       manualPrompt: s.manualPrompt === null ? null : remap(s.manualPrompt),
     });
   };
-  const roles = referenceTokens(def.id, paths, manual, s.pinned, soundPath);
+  const setSoundTrack = (next: SoundTrack | null) => setTracks({ soundTrack: next });
+  const setMotionTrack = (next: MotionTrack | null) => setTracks({ motionTrack: next });
+  // the output's shape: a custom size, else the first picture's (what the engine sizes the video to)
+  const custom = s.sizeMode === 'custom' ? parseSize(s.customSize) : null;
+  const firstPicture = directInputs.find((p) => mediaKind(p) === 'image') ?? null;
+  const pictureAspect = useImageAspect(def.id === 'direct' && firstPicture ? props.thumbUrl(firstPicture) : null);
+  const outputAspect = custom ? custom[0] / custom[1] : pictureAspect;
+  const roles = referenceTokens(def.id, paths, manual, s.pinned, tracks);
   // The selection, then pins that are not part of it.
   const shown = usesSelection(def.id) ? [...(Object.keys(roles).length ? paths.filter((p) => p in roles) : paths), ...pins.filter((p) => !paths.includes(p))] : [];
   const stills = inputs.images.length;
   const shared = usesReferences(def.id, inputs) || !!groups;
-  const refs = refItems(def.id, paths, manual, s.pinned, soundPath);
+  const refs = refItems(def.id, paths, manual, s.pinned, tracks);
   // What may be pinned: Edit pins images, Direct anything it takes.
   const canPin = (p: string) => pinnable(def.id) && (def.id === 'edit' ? mediaKind(p) === 'image' : mediaKind(p) !== 'other');
   const examples = shared && def.referenceExamples ? def.referenceExamples : def.examples;
@@ -1812,6 +1828,32 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
           </Field>
         )}
 
+        {def.id === 'direct' && (
+          <Field
+            label="Motion track"
+            hint={
+              motion
+                ? `moves like ${fmtTime(motionStart(motion, track))} → ${fmtTime(motionStart(motion, track) + soundWindowSeconds(s, 'soundtrack'))}`
+                : motionCandidates.length
+                  ? 'optional · the picture performs the movement of a clip'
+                  : 'add a clip to the inputs to copy its movement'
+            }
+          >
+            {motionCandidates.length > 0 ? (
+              <MotionTrackEditor
+                candidates={motionCandidates}
+                track={motion}
+                windowSeconds={soundWindowSeconds(s, 'soundtrack')}
+                chunks={chunks}
+                aspect={outputAspect}
+                linkedStart={motion && track && track.path === motion.path ? track.start : null}
+                mediaUrl={props.thumbUrl}
+                onChange={setMotionTrack}
+              />
+            ) : null}
+          </Field>
+        )}
+
         {isRetouch && (
           <Field label="Model">
             <Segmented<RetouchModel> label="Model" value={s.retouchModel} options={RETOUCH_MODEL_OPTIONS} onChange={(v) => onSettings({ retouchModel: v })} />
@@ -2081,7 +2123,7 @@ function PromptPanel(props: FlowViewProps & { def: ReturnType<typeof intentById>
 
   const data = preview?.status === 'ok' ? preview.data : undefined;
   const engine = engineName(def.engine);
-  const local = refItems(def.id, paths, true, s.pinned, soundTrackPath(def.id, s, withPins(def.id, paths, s.pinned)));
+  const local = refItems(def.id, paths, true, s.pinned, trackPaths(def.id, s, withPins(def.id, paths, s.pinned)));
   // The engine's list when we have it (it is what the run will use); with a manual prompt the photo of Bring to
   // life is a plain <Picture 1> either way.
   const refs: RefItem[] = data && data.references.length ? data.references.map((r) => ({ token: r.token, path: r.path })) : local;
@@ -2192,9 +2234,9 @@ function ReviewView(props: FlowViewProps & { def: ReturnType<typeof intentById> 
   const plan = planFor(def.id, s, paths, source);
   const eta = estimateSeconds(plan);
   const manual = s.manualPrompt !== null;
-  const soundPath = soundTrackPath(def.id, s, withPins(def.id, paths, s.pinned));
-  const roles = referenceTokens(def.id, paths, manual, s.pinned, soundPath);
-  const shown = !usesSelection(def.id) ? [] : Object.keys(roles).length ? Object.keys(roles) : paths;
+  const tracks = trackPaths(def.id, s, withPins(def.id, paths, s.pinned));
+  const roles = referenceTokens(def.id, paths, manual, s.pinned, tracks);
+  const shown = !usesSelection(def.id) ? [] : Object.keys(roles).length ? Object.keys(roles).filter((k) => tokenKeyPath(k) === k) : paths;
   const total = eta * plan.outputs;
   const groups = runGroups(def.id, paths, s.pinned);
   const pins = activePins(def.id, s.pinned).length;
@@ -2365,8 +2407,8 @@ function DoneView(props: FlowViewProps) {
 // ---------------------------------------------------------------------------
 
 /** A token in the prompt that names none of the inputs (the model would see the bare text). */
-function unknownTokenProblem(prompt: string, id: IntentId, paths: string[], manual: boolean, pinned: string[] = [], sound: string | null = null): string | null {
-  const tokens = Object.values(referenceTokens(id, paths, manual, pinned, sound));
+function unknownTokenProblem(prompt: string, id: IntentId, paths: string[], manual: boolean, pinned: string[] = [], tracks: TrackArg = null): string | null {
+  const tokens = Object.values(referenceTokens(id, paths, manual, pinned, tracks));
   const { unknown } = tokenIssues(prompt, tokens);
   if (unknown.length === 0) return null;
   return `${unknown.join(', ')} ${unknown.length > 1 ? 'match' : 'matches'} none of the selected files`;
@@ -2387,7 +2429,7 @@ export function validateShape(id: IntentId, s: TransformSettings, paths: string[
       return 'Describe what should change';
     }
     if (promptIsVerbatim(id)) {
-      const bad = unknownTokenProblem(s.prompt, id, paths, false, s.pinned, soundTrackPath(id, s, withPins(id, paths, s.pinned)));
+      const bad = unknownTokenProblem(s.prompt, id, paths, false, s.pinned, trackPaths(id, s, withPins(id, paths, s.pinned)));
       if (bad) return bad;
     }
   }
@@ -2403,7 +2445,7 @@ export function validateForRun(id: IntentId, s: TransformSettings, paths: string
   if (shape) return shape;
   if (s.manualPrompt !== null) {
     if (!s.manualPrompt.trim()) return 'Write the prompt, or reset it to the generated one';
-    return unknownTokenProblem(s.manualPrompt, id, paths, true, s.pinned, soundTrackPath(id, s, withPins(id, paths, s.pinned)));
+    return unknownTokenProblem(s.manualPrompt, id, paths, true, s.pinned, trackPaths(id, s, withPins(id, paths, s.pinned)));
   }
   return null;
 }

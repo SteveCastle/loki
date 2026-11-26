@@ -11,7 +11,8 @@ import {
   mediaKind,
   pinnable,
   remapTokens,
-  soundTrackPath,
+  trackPaths,
+  type TrackArg,
   withPins,
   settingsFor,
   type IntentId,
@@ -229,9 +230,9 @@ function FlowSession({ req }: { req: NonNullable<ReturnType<typeof useFlowReques
       if (intent) {
         setSettings((prev) => {
           // a sound track that is no longer among the inputs gives up <Audio 1>
-          const sound: [string | null, string | null] = [
-            soundTrackPath(intent, prev, withPins(intent, paths, prev.pinned)),
-            soundTrackPath(intent, prev, withPins(intent, next, prev.pinned)),
+          const sound: [TrackArg, TrackArg] = [
+            trackPaths(intent, prev, withPins(intent, paths, prev.pinned)),
+            trackPaths(intent, prev, withPins(intent, next, prev.pinned)),
           ];
           const remap = (t: string) => remapTokens(t, intent, paths, next, prev.pinned, prev.pinned, sound);
           return {
@@ -253,9 +254,9 @@ function FlowSession({ req }: { req: NonNullable<ReturnType<typeof useFlowReques
       if (!intent) return;
       setSettings((prev) => {
         const next = on ? [...prev.pinned.filter((x) => x !== p), p] : prev.pinned.filter((x) => x !== p);
-        const sound: [string | null, string | null] = [
-          soundTrackPath(intent, prev, withPins(intent, paths, prev.pinned)),
-          soundTrackPath(intent, prev, withPins(intent, paths, next)),
+        const sound: [TrackArg, TrackArg] = [
+          trackPaths(intent, prev, withPins(intent, paths, prev.pinned)),
+          trackPaths(intent, prev, withPins(intent, paths, next)),
         ];
         const remap = (t: string) => remapTokens(t, intent, paths, paths, prev.pinned, next, sound);
         return {

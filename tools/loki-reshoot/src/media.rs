@@ -154,6 +154,29 @@ impl Ffmpeg {
         Ok((out.stdout, n))
     }
 
+    /// Exactly `frames` frames of `path` from `start` at 24 fps on a `w`x`h` canvas, cropped to fill it, padded (black)
+    /// to fit it or stretched; past the end of the clip its last frame is held.
+    pub fn decode_video_exact(&self, path: &Path, start: f64, frames: usize, w: usize, h: usize, fit: crate::fit::Fit) -> Result<Vec<u8>> {
+        use crate::fit::Fit;
+        let shape = match fit {
+            Fit::Crop => format!("scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}"),
+            Fit::Pad => format!("scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"),
+            Fit::Stretch => format!("scale={w}:{h}:flags=lanczos"),
+        };
+        let mut cmd = Command::new(&self.ffmpeg);
+        cmd.args(["-v", "error", "-nostdin"]);
+        if start > 0.0 {
+            cmd.args(["-ss", &format!("{start}")]);
+        }
+        cmd.arg("-i").arg(path);
+        cmd.args(["-an", "-vf", &format!("fps={FPS},{shape},setsar=1,tpad=stop_mode=clone:stop=-1"), "-frames:v", &frames.to_string(), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+        let out = cmd.stderr(Stdio::piped()).stdout(Stdio::piped()).output().context("running ffmpeg")?;
+        ensure!(out.status.success(), "ffmpeg failed decoding {}: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim());
+        ensure!(!out.stdout.is_empty(), "{} has no frames from {start:.2} s", path.display());
+        ensure!(out.stdout.len() == frames * w * h * 3, "{}: got {} of {frames} frames", path.display(), out.stdout.len() / (w * h * 3));
+        Ok(out.stdout)
+    }
+
     /// Decode (a segment of) the audio of `path` to planar stereo f32 at 32 kHz: `[2, n]`. Mono is duplicated.
     /// `pad_to` (samples) zero-pads/truncates to an exact length when given.
     pub fn decode_audio(&self, path: &Path, start: f64, dur: Option<f64>, pad_to: Option<usize>) -> Result<(Vec<f32>, usize)> {

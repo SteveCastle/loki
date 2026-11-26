@@ -85,6 +85,23 @@ export interface SoundTrack {
    */
   keep?: boolean;
 }
+/** How a motion track fills the output's shape: crop to fill it, pad to fit it (black bars) or stretch. */
+export type MotionFit = 'crop' | 'pad' | 'stretch';
+export const MOTION_FITS: MotionFit[] = ['crop', 'pad', 'stretch'];
+/**
+ * Direct's motion track (media-server tasks/reshoot_motion.go): a video among the inputs whose movement the result
+ * performs, as <Video 1>. Only its motion is used (not its sound, people or look); each chunk of a long video follows
+ * the frames under its own. Its window is the video's length on the 24 fps grid; a file that is also the sound track
+ * shares the sound track's window, so moves and music stay together.
+ */
+export interface MotionTrack {
+  path: string;
+  /** Where in the clip the video starts, in seconds (on the 24 fps frame grid). */
+  start: number;
+  fit: MotionFit;
+  /** Also take its camera move (else the camera follows the prompt). */
+  camera?: boolean;
+}
 export type SizeMode = 'same' | 'scale' | 'custom';
 export type Shake = 'none' | 'subtle' | 'handheld';
 export type WallpaperTarget = 'desktop' | 'phone';
@@ -199,6 +216,8 @@ export interface TransformSettings {
    * seconds for the video's length; null = none. See SoundTrack.
    */
   soundTrack: SoundTrack | null;
+  /** Direct: a video among the inputs whose movement the result performs (<Video 1>); null = none. See MotionTrack. */
+  motionTrack: MotionTrack | null;
   noAudio: boolean;
   keepSoundtrack: boolean;
   /** What the picture should not have (Generate, Reimagine; the turbo quality ignores it). */
@@ -279,6 +298,7 @@ export const BASE_SETTINGS: TransformSettings = {
   chunkParts: [],
   chunkSeconds: 0,
   soundTrack: null,
+  motionTrack: null,
   dreamLoras: [],
   noAudio: false,
   keepSoundtrack: true,
@@ -614,23 +634,26 @@ export function usesSelection(id: IntentId): boolean {
 /**
  * The reference token the model knows each input by: <image1>… for retouch, <Picture 1>/<Video 1>/<Audio 1> for
  * reshoot. Inputs a prompt cannot refer to map to '' (a preset's batch) or a plain label ('photo').
- * `manual` = the prompt is hand-written, so every input the model sees gets its token. `sound` is Direct's sound track
- * (soundTrackPath): it is <Audio 1> and no reference of its own kind (a video track gives only its sound).
+ * `manual` = the prompt is hand-written, so every input the model sees gets its token. `tracks` are Direct's tracks
+ * (trackPaths; a bare path = the sound track): the sound track is <Audio 1>, the motion track <Video 1>, and neither
+ * is a reference of its own kind. A file that is both has its <Audio 1> under the key path + TRACK_SOUND_KEY.
  */
 export function referenceTokens(
   id: IntentId | null,
   paths: string[],
   manual = false,
   pinned: string[] = [],
-  sound: string | null = null
+  tracks: TrackArg = null
 ): Record<string, string> {
+  const sound = typeof tracks === 'string' ? tracks : tracks?.sound ?? null;
+  const motionPath = typeof tracks === 'string' ? null : tracks?.motion ?? null;
   const out: Record<string, string> = {};
   if (!id) return out;
   const groups = runGroups(id, paths, pinned);
   if (groups) {
     // Every run's target has the same token (it is first in its own run); the pins' come from the first run.
     groups.forEach((g, i) => {
-      const t = referenceTokens(id, g, manual, [], sound);
+      const t = referenceTokens(id, g, manual, [], tracks);
       if (i === 0) Object.assign(out, t);
       else out[g[0]] = t[g[0]];
     });
@@ -658,15 +681,17 @@ export function referenceTokens(
     return out;
   }
   const track = id === 'direct' && sound && paths.includes(sound) ? sound : null;
+  const motion = id === 'direct' && motionPath && inputs.videos.includes(motionPath) ? motionPath : null;
   inputs.images.forEach((p, i) => {
     // Animate runs once per photo: each is that run's <Picture 1>.
     if (id === 'alive') out[p] = manual ? '<Picture 1>' : 'photo';
     else out[p] = `<Picture ${i + 1}>`;
   });
-  inputs.videos.filter((p) => p !== track).forEach((p, i) => {
-    out[p] = `<Video ${i + 1}>`;
+  if (motion) out[motion] = '<Video 1>';
+  inputs.videos.filter((p) => p !== track && p !== motion).forEach((p, i) => {
+    out[p] = `<Video ${i + (motion ? 2 : 1)}>`;
   });
-  if (track) out[track] = '<Audio 1>';
+  if (track) out[track === motion ? track + TRACK_SOUND_KEY : track] = '<Audio 1>';
   inputs.audios.filter((p) => p !== track).forEach((p, i) => {
     out[p] = `<Audio ${i + (track ? 2 : 1)}>`;
   });
@@ -686,8 +711,8 @@ export function remapTokens(
   after: string[],
   pinsBefore: string[] = [],
   pinsAfter: string[] = pinsBefore,
-  /** Direct's sound track before and after (choosing one renumbers the audio). */
-  sound: [string | null, string | null] = [null, null]
+  /** Direct's tracks before and after (choosing one renumbers the audio or the videos). */
+  sound: [TrackArg, TrackArg] = [null, null]
 ): string {
   if (!text) return text;
   const was = referenceTokens(id, before, true, pinsBefore, sound[0]);
@@ -799,9 +824,36 @@ export function withPins(id: IntentId, paths: string[], pinned: string[]): strin
   return [...paths, ...activePins(id, pinned).filter((p) => !paths.includes(p))];
 }
 
-/** soundTrackOf's path (what referenceTokens takes). */
+/** soundTrackOf's path. */
 export function soundTrackPath(id: IntentId | null, s: TransformSettings, paths: string[]): string | null {
   return soundTrackOf(id, s, paths)?.path ?? null;
+}
+
+/** Direct's motion track when it is one of the inputs (a video), else null. */
+export function motionTrackOf(id: IntentId | null, s: TransformSettings, paths: string[]): MotionTrack | null {
+  const t = s.motionTrack;
+  if (id !== 'direct' || !t || !paths.includes(t.path) || mediaKind(t.path) !== 'video') return null;
+  return t;
+}
+
+/** Direct's track paths, what referenceTokens takes. */
+export interface Tracks {
+  sound: string | null;
+  motion: string | null;
+}
+export type TrackArg = Tracks | string | null;
+/** A token map's key for the sound of a file that is also the motion track (one file, two tokens). */
+export const TRACK_SOUND_KEY = '#sound';
+/** The file a token map's key stands for. */
+export const tokenKeyPath = (key: string) => (key.endsWith(TRACK_SOUND_KEY) ? key.slice(0, -TRACK_SOUND_KEY.length) : key);
+
+export function trackPaths(id: IntentId | null, s: TransformSettings, paths: string[]): Tracks {
+  return { sound: soundTrackPath(id, s, paths), motion: motionTrackOf(id, s, paths)?.path ?? null };
+}
+
+/** Where the motion window starts: the sound track's start when the same file is both (moves and music together). */
+export function motionStart(t: MotionTrack, sound: SoundTrack | null): number {
+  return toFrame(sound && sound.path === t.path ? sound.start : t.start);
 }
 
 /** Snap seconds to the 24 fps frame grid. */
@@ -1413,6 +1465,7 @@ export function buildJobs(
   // (the track stays among the inputs: the server takes it out of the references and runs it as <Audio 1>)
   const all = [...inputs.images, ...inputs.videos, ...inputs.audios];
   const track = soundTrackOf(id, s, all);
+  const motion = motionTrackOf(id, s, all);
   // a long video: each chunk's whole prompt (the shared part + its own), chunk 1's as the prompt
   const chunks = reshootChunks(reshootFrames(s.duration), s.chunkSeconds);
   const prompts = chunks.length > 1 ? chunkedPrompts(manual ?? s.prompt, s.chunkParts, chunks.length) : [manual ?? s.prompt.trim()];
@@ -1425,6 +1478,12 @@ export function buildJobs(
       put(f, 'soundstart', toFrame(track.start));
       put(f, 'sounduse', track.use);
       put(f, 'soundkeep', track.use !== 'voice' && !!track.keep);
+    }
+    if (motion) {
+      put(f, 'motiontrack', motion.path);
+      put(f, 'motionstart', motionStart(motion, track));
+      put(f, 'motionfit', motion.fit);
+      put(f, 'motioncamera', !!motion.camera);
     }
     common(f, seed);
     stamp(f, all);
