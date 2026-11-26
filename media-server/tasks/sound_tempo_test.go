@@ -80,3 +80,20 @@ func TestSoundTrackGuidance(t *testing.T) {
 		t.Error("a voice reference is not synced")
 	}
 }
+
+// a sound track's file is never shown to the text model, even when the same
+// video is named again as a picture reference, and the rewrite is told so
+func TestSoundTrackIsNeverSeen(t *testing.T) {
+	req := EnhanceRequest{Model: "h3-video", Task: "video", References: []EnhanceReference{
+		{Token: "<Picture 1>", Kind: "image", Path: `X:\a.jpg`},
+		{Token: "<Audio 1>", Kind: "audio", Path: `X:\clip.mp4`, Use: soundUseSoundtrack},
+		{Token: "<Video 1>", Kind: "video", Path: `x:\CLIP.mp4`},
+	}}
+	imgs := enhanceImages(req)
+	if len(imgs) != 1 || imgs[0].path != `X:\a.jpg` {
+		t.Errorf("images shown: %+v", imgs)
+	}
+	if sys := enhanceSystemPrompt(req, "guide"); !strings.Contains(sys, "<Audio 1> is sound only, even when its file is a video") {
+		t.Error("the rewrite is not told the track is sound only")
+	}
+}

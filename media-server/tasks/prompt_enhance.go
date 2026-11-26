@@ -144,8 +144,15 @@ type enhanceImage struct {
 func enhanceImages(req EnhanceRequest) []enhanceImage {
 	var out []enhanceImage
 	seen := map[string]bool{}
+	// a sound track is heard, never seen: no frame of its file, whatever else names it
+	heard := map[string]bool{}
+	for _, r := range req.References {
+		if r.Use != "" || r.Kind == "audio" {
+			heard[strings.ToLower(r.Path)] = true
+		}
+	}
 	add := func(p, token, kind string) {
-		if p == "" || len(out) >= enhanceMaxImages {
+		if p == "" || len(out) >= enhanceMaxImages || heard[strings.ToLower(p)] {
 			return
 		}
 		k := strings.ToLower(p)
@@ -191,6 +198,7 @@ func enhanceSystemPrompt(req EnhanceRequest, guide string) string {
 			if r.Use != "" {
 				// the line the run adds anyway, so the rewrite plans the picture and dialogue around it
 				fmt.Fprintf(&b, "- %s (%s), the video's sound track. Give it exactly this line in retention_analysis: %s\n", r.Token, r.Kind, soundRoleLine(r.Use))
+				fmt.Fprintf(&b, "  %s is sound only, even when its file is a video: the video model never sees its picture and neither do you, so never describe or borrow anything visual from it (setting, people, clothing, light, framing, props, camera work). Everything seen comes from the picture references and the user's words; where the user's text describes a setting or look that none of the picture references shows and the user did not clearly ask for, follow the picture references.\n", r.Token)
 				track = &r
 				continue
 			}
