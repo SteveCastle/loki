@@ -18453,14 +18453,52 @@ paths:
         - HTML Pages
       operationId: jobsPage
       summary: Job list page.
+      description: >-
+        Shows 50 jobs per page, newest first, filtered on the server. With `fragment=1` it answers the
+        same page as JSON: the rows' HTML (`rows`) plus `page`, `pages`, `pageSize`, `total`, `matched`
+        and `types` (every job's command with its count).
       x-access: admin
+      parameters:
+        - name: q
+          in: query
+          description: Words that must all appear in the job's id, command, arguments or input (decoded `--query64` included), any case.
+          schema:
+            type: string
+        - name: type
+          in: query
+          description: Comma-separated commands to show (or hide, with `typeMode=hide`).
+          schema:
+            type: string
+        - name: typeMode
+          in: query
+          description: '`hide` hides the listed types instead of showing only them.'
+          schema:
+            type: string
+        - name: state
+          in: query
+          description: '`active` (pending, running, paused) or a job state number.'
+          schema:
+            type: string
+        - name: page
+          in: query
+          description: 1-based page; past the end shows the last page.
+          schema:
+            type: integer
+        - name: fragment
+          in: query
+          description: '`1` answers JSON instead of the page.'
+          schema:
+            type: string
       responses:
         '200':
-          description: HTML page.
+          description: HTML page, or JSON with `fragment=1`.
           content:
             text/html:
               schema:
                 type: string
+            application/json:
+              schema:
+                type: object
         '302':
           description: Browser without a session. Redirects to `/login` (or `/setup`).
         '405':

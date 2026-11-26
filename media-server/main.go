@@ -303,7 +303,6 @@ func ensureIndexes(db *sql.DB) error {
 // Web-handler helpers
 // -----------------------------------------------------------------------------
 
-type ListTemplateData struct{ Jobs []jobqueue.Job }
 type DetailTemplateData struct{ Job *jobqueue.Job }
 
 type Command struct {
@@ -352,19 +351,6 @@ func homeHandler(deps *Dependencies) http.HandlerFunc {
 
 		// GET – render quick jobs launcher
 		if err := renderer.Templates().ExecuteTemplate(w, "home", nil); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
-	}
-}
-
-func jobsHandler(deps *Dependencies) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "Use GET", http.StatusMethodNotAllowed)
-			return
-		}
-		data := ListTemplateData{Jobs: deps.Queue.GetJobs()}
-		if err := renderer.Templates().ExecuteTemplate(w, "jobs", data); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 	}

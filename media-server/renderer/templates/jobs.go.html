@@ -394,6 +394,28 @@
         display: none;
       }
 
+      .jobs-pager {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: var(--space-3);
+        padding: var(--space-3) var(--space-4);
+        border-top: 1px solid var(--border-subtle);
+        font-size: var(--text-xs);
+        color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
+      }
+      .jobs-pager[hidden] {
+        display: none;
+      }
+      .jobs-pager button {
+        font-size: var(--text-xs);
+        padding: var(--space-1) var(--space-3);
+      }
+      #jobs.loading {
+        opacity: 0.6;
+      }
+
       .jobs-no-match {
         padding: var(--space-5);
         text-align: center;
@@ -512,7 +534,7 @@
         </div>
         <div id="jobs" class="table-body">
           {{range .Jobs}} {{template "jobRow" .}} {{end}}
-          {{if not .Jobs}}
+          {{if not .Total}}
           <div id="jobs-empty" class="jobs-empty">
             <div class="empty-icon" aria-hidden="true">⚙️</div>
             <div class="empty-title">No jobs yet</div>
@@ -526,10 +548,17 @@
           {{end}}
         </div>
         <div id="jobs-no-match" class="jobs-no-match" hidden>No jobs match these filters.</div>
+        <nav class="jobs-pager" id="jobsPager" aria-label="Job pages" hidden>
+          <button type="button" class="btn--ghost" id="jobsFirst" title="Newest jobs">« Newest</button>
+          <button type="button" class="btn--ghost" id="jobsPrev">‹ Newer</button>
+          <span id="jobsPageInfo"></span>
+          <button type="button" class="btn--ghost" id="jobsNext">Older ›</button>
+        </nav>
       </div>
     </div>
 
     <script>
+      window.jobsPageData = {{ json . }};
       document.addEventListener('DOMContentLoaded', function () {
         const form = document.getElementById('createForm');
         if (!form) return;
@@ -676,40 +705,27 @@
             };
             es.addEventListener('create', (event) => {
               onActivity();
-              const newJob = JSON.parse(event.data);
-              const node = htmlToNode(newJob.html);
-              const jobsElement = document.getElementById('jobs');
-              if (jobsElement && node) {
-                // First job arriving — clear the empty-state placeholder.
-                const emptyState = document.getElementById('jobs-empty');
-                if (emptyState) emptyState.remove();
-                jobsElement.insertBefore(node, jobsElement.firstChild);
-                jobsFilterChanged();
-              }
+              // the page (and its counts) come from the server: fetch it again, once per burst
+              jobsRefreshSoon();
             });
             es.addEventListener('update', (event) => {
               onActivity();
               const modifiedJob = JSON.parse(event.data);
-              const node = htmlToNode(modifiedJob.html);
               const jobElement = document.getElementById(modifiedJob.job.id);
-              if (jobElement && node) {
-                jobElement.replaceWith(node);
-              } else if (node) {
-                // If it's not in the table, insert it at the top
-                const jobsElement = document.getElementById('jobs');
-                if (jobsElement) {
-                  jobsElement.insertBefore(node, jobsElement.firstChild);
-                }
-              }
-              if (node) jobsFilterChanged();
+              // only rows on this page are updated in place (a job on another page shows when that page loads)
+              if (!jobElement) return;
+              const node = htmlToNode(modifiedJob.html);
+              const was = jobElement.dataset.state;
+              jobElement.replaceWith(node);
+              // a state filter may no longer hold for it
+              if (jobsFilter.state && node.dataset.state !== was) jobsRefreshSoon();
             });
             es.addEventListener('delete', (event) => {
               onActivity();
               const message = JSON.parse(event.data);
               const jobElement = document.getElementById(message.job?.id);
               if (jobElement) jobElement.remove();
-              maybeRestoreEmptyState();
-              jobsFilterChanged();
+              jobsRefreshSoon();
             });
             es.addEventListener('progress', (event) => {
               onActivity();
@@ -878,9 +894,8 @@
           .then((response) => response.json())
           .then((result) => {
             console.log('Server responded:', result);
-            // SSE delete events handle the DOM, but if there were no
-            // running jobs left the empty state should reappear.
-            maybeRestoreEmptyState();
+            // SSE delete events refresh the page; once more for good measure
+            jobsRefreshSoon();
           })
           .catch((err) => {
             console.error('Error:', err);
@@ -890,29 +905,6 @@
             button.disabled = false;
             button.textContent = 'Clear All';
           });
-      }
-
-      // Re-inject the empty-state placeholder when the table goes back to
-      // zero rows (last job cleared / removed). Keeps the layout from
-      // collapsing into a blank card after a "Clear All".
-      function maybeRestoreEmptyState() {
-        const jobsElement = document.getElementById('jobs');
-        if (!jobsElement) return;
-        if (jobsElement.querySelector('.jobs-row')) return;
-        if (jobsElement.querySelector('#jobs-empty')) return;
-        const empty = document.createElement('div');
-        empty.id = 'jobs-empty';
-        empty.className = 'jobs-empty';
-        empty.innerHTML =
-          '<div class="empty-icon" aria-hidden="true">⚙️</div>' +
-          '<div class="empty-title">No jobs yet</div>' +
-          '<div class="empty-body">' +
-          'Type a command into the box above and press ' +
-          '<kbd>Enter</kbd> to queue your first job. Anything you start — ' +
-          'transcodes, auto-tag runs, transcriptions — will stream its ' +
-          'progress here.' +
-          '</div>';
-        jobsElement.appendChild(empty);
       }
 
       // Live elapsed time for running jobs: every [data-run-start] (epoch ms
@@ -939,39 +931,54 @@
       tickElapsed();
       setInterval(tickElapsed, 1000);
 
-      // ---- filters: search (every word must appear in the row's command, arguments, input or id, raw or as shown),
-      // job types and state. Applied in the page, also to rows the stream adds or replaces; kept in the URL
-      // (?q=&type=a,b&typeMode=hide&state=) so a reload or a shared link keeps them. The checked types are shown
-      // (typeMode show) or hidden (hide); none checked = every type.
-      const jobsFilter = { q: '', types: [], typeMode: 'show', state: '' };
-      const ACTIVE_STATES = ['0', '1', '5'];
+      // ---- filters and pages: search (every word must appear in the job's command, arguments, input or id),
+      // job types and state, run by the server (GET /jobs?fragment=1), which answers one page of the matching
+      // jobs, newest first, with the counts. Kept in the URL (?q=&type=a,b&typeMode=hide&state=&page=) so a
+      // reload or a shared link keeps them. The checked types are shown (typeMode show) or hidden (hide); none
+      // checked = every type. The stream's new and removed jobs fetch the page again (once per burst).
+      const jobsFilter = { q: '', types: [], typeMode: 'show', state: '', page: 1 };
+      let jobsData = window.jobsPageData || { page: 1, pages: 1, total: 0, matched: 0, types: [] };
 
-      function typeFiltering() {
-        return jobsFilter.types.length > 0;
+      function filtering() {
+        return !!(jobsFilter.q || jobsFilter.types.length || jobsFilter.state);
       }
 
-      function rowMatches(row, words) {
-        if (typeFiltering() && jobsFilter.types.includes(row.dataset.command || '') !== (jobsFilter.typeMode === 'show')) return false;
-        if (jobsFilter.state === 'active') {
-          if (!ACTIVE_STATES.includes(row.dataset.state)) return false;
-        } else if (jobsFilter.state && row.dataset.state !== jobsFilter.state) {
-          return false;
+      function jobsParams() {
+        return {
+          q: jobsFilter.q,
+          type: jobsFilter.types.join(','),
+          typeMode: jobsFilter.types.length && jobsFilter.typeMode === 'hide' ? 'hide' : '',
+          state: jobsFilter.state,
+          page: jobsFilter.page > 1 ? String(jobsFilter.page) : '',
+        };
+      }
+
+      function saveFilterToURL() {
+        const u = new URL(location.href);
+        for (const [k, v] of Object.entries(jobsParams())) {
+          if (v) u.searchParams.set(k, v);
+          else u.searchParams.delete(k);
         }
-        if (!words.length) return true;
-        const hay = ((row.dataset.search || '') + ' ' + row.textContent).toLowerCase();
-        return words.every((w) => hay.includes(w));
+        history.replaceState(null, '', u);
       }
 
-      // the type list: every command in the table (with its count), plus checked ones no row has any more.
-      // Rebuilt only when the set of types changes, so a checkbox keeps focus while the stream updates counts.
-      function refreshTypeOptions(rows) {
+      const EMPTY_HTML =
+        '<div id="jobs-empty" class="jobs-empty">' +
+        '<div class="empty-icon" aria-hidden="true">⚙️</div>' +
+        '<div class="empty-title">No jobs yet</div>' +
+        '<div class="empty-body">' +
+        'Type a command into the box above and press ' +
+        '<kbd>Enter</kbd> to queue your first job. Anything you start — ' +
+        'transcodes, auto-tag runs, transcriptions — will stream its ' +
+        'progress here.' +
+        '</div></div>';
+
+      // the type list: every command among the jobs (with its count), plus checked ones no job has any more.
+      // Rebuilt only when the set of types changes, so a checkbox keeps focus while the counts change.
+      function refreshTypeOptions() {
         const list = document.getElementById('jobsTypesList');
         if (!list) return;
-        const counts = new Map();
-        rows.forEach((r) => {
-          const c = r.dataset.command || '';
-          if (c) counts.set(c, (counts.get(c) || 0) + 1);
-        });
+        const counts = new Map((jobsData.types || []).map((t) => [t.name, t.count]));
         jobsFilter.types.forEach((t) => {
           if (!counts.has(t)) counts.set(t, 0);
         });
@@ -1012,48 +1019,90 @@
         btn.title = t.length ? `${jobsFilter.typeMode === 'hide' ? 'Hiding' : 'Showing'}: ${t.join(', ')}` : 'Filter by job type';
       }
 
-      function filterJobs() {
-        const rows = [...document.querySelectorAll('#jobs .jobs-row')];
-        refreshTypeOptions(rows);
-        const words = jobsFilter.q.toLowerCase().split(/\s+/).filter(Boolean);
-        let shown = 0;
-        rows.forEach((row) => {
-          const ok = rowMatches(row, words);
-          row.classList.toggle('filtered-out', !ok);
-          if (ok) shown++;
-        });
-        const filtering = !!(jobsFilter.q || typeFiltering() || jobsFilter.state);
+      // the counts, the pager and the empty / no-match notes, from jobsData
+      function renderJobsMeta() {
+        refreshTypeOptions();
+        const d = jobsData;
+        const on = filtering();
         const count = document.getElementById('jobsCount');
-        if (count) count.textContent = rows.length ? (filtering ? `Showing ${shown} of ${rows.length}` : `${rows.length} jobs`) : '';
+        if (count) count.textContent = d.total ? (on ? `${d.matched} of ${d.total} jobs` : `${d.total} jobs`) : '';
         const clear = document.getElementById('jobsFilterClear');
-        if (clear) clear.hidden = !filtering;
+        if (clear) clear.hidden = !on;
         const none = document.getElementById('jobs-no-match');
-        if (none) none.hidden = !(filtering && rows.length && shown === 0);
-      }
-
-      // stream bursts (a big batch queueing) re-filter once per frame
-      let filterFrame = 0;
-      function jobsFilterChanged() {
-        if (filterFrame) return;
-        filterFrame = requestAnimationFrame(() => {
-          filterFrame = 0;
-          filterJobs();
-        });
-      }
-
-      function saveFilterToURL() {
-        const u = new URL(location.href);
-        const params = {
-          q: jobsFilter.q,
-          type: jobsFilter.types.join(','),
-          typeMode: jobsFilter.types.length && jobsFilter.typeMode === 'hide' ? 'hide' : '',
-          state: jobsFilter.state,
-        };
-        for (const [k, v] of Object.entries(params)) {
-          if (v) u.searchParams.set(k, v);
-          else u.searchParams.delete(k);
+        if (none) none.hidden = !(d.total && !d.matched);
+        const pager = document.getElementById('jobsPager');
+        if (pager) {
+          pager.hidden = d.pages <= 1;
+          const from = (d.page - 1) * d.pageSize + 1;
+          const to = Math.min(d.page * d.pageSize, d.matched);
+          document.getElementById('jobsPageInfo').textContent = `${from}–${to} of ${d.matched} · page ${d.page} of ${d.pages}`;
+          document.getElementById('jobsFirst').disabled = d.page <= 1;
+          document.getElementById('jobsPrev').disabled = d.page <= 1;
+          document.getElementById('jobsNext').disabled = d.page >= d.pages;
         }
-        history.replaceState(null, '', u);
+      }
+
+      // fetch the current page; a newer request wins over one still in flight
+      let jobsLoad = null;
+      function loadJobsPage({ scroll = false } = {}) {
+        if (jobsLoad) jobsLoad.abort();
+        const ctl = new AbortController();
+        jobsLoad = ctl;
+        const params = new URLSearchParams({ fragment: '1' });
+        for (const [k, v] of Object.entries(jobsParams())) if (v) params.set(k, v);
+        const list = document.getElementById('jobs');
+        const timer = setTimeout(() => ctl.abort(), 20000);
+        list.classList.add('loading');
+        return fetch(`/jobs?${params}`, { signal: ctl.signal, cache: 'no-store' })
+          .then((r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.json();
+          })
+          .then((d) => {
+            if (jobsLoad !== ctl) return;
+            jobsData = d;
+            // a page past the end (jobs removed) shows the last one
+            if (d.page !== jobsFilter.page) {
+              jobsFilter.page = d.page;
+              saveFilterToURL();
+            }
+            list.innerHTML = d.total ? d.rows : EMPTY_HTML;
+            tickElapsed();
+            renderJobsMeta();
+            if (scroll) document.querySelector('.jobs-table')?.scrollIntoView({ block: 'start' });
+          })
+          .catch((err) => {
+            if (err.name !== 'AbortError') console.error('Loading jobs failed', err);
+          })
+          .finally(() => {
+            clearTimeout(timer);
+            if (jobsLoad === ctl) {
+              jobsLoad = null;
+              list.classList.remove('loading');
+            }
+          });
+      }
+
+      let refreshTimer = 0;
+      function jobsRefreshSoon() {
+        if (refreshTimer) return;
+        refreshTimer = setTimeout(() => {
+          refreshTimer = 0;
+          loadJobsPage();
+        }, 400);
+      }
+
+      // a filter changed: back to the first page
+      function filterJobs() {
+        jobsFilter.page = 1;
+        saveFilterToURL();
+        loadJobsPage();
+      }
+
+      function goToPage(n) {
+        jobsFilter.page = Math.max(1, Math.min(n, jobsData.pages || 1));
+        saveFilterToURL();
+        loadJobsPage({ scroll: true });
       }
 
       document.addEventListener('DOMContentLoaded', function () {
@@ -1062,6 +1111,7 @@
         jobsFilter.types = (params.get('type') || '').split(',').map((t) => t.trim()).filter(Boolean);
         jobsFilter.typeMode = params.get('typeMode') === 'hide' ? 'hide' : 'show';
         jobsFilter.state = params.get('state') || '';
+        jobsFilter.page = jobsData.page || 1;
         const search = document.getElementById('jobsSearch');
         const state = document.getElementById('jobsState');
         const typesBox = document.getElementById('jobsTypes');
@@ -1073,10 +1123,11 @@
         search.addEventListener('input', () => {
           clearTimeout(typing);
           typing = setTimeout(() => {
-            jobsFilter.q = search.value.trim();
-            saveFilterToURL();
+            const q = search.value.trim();
+            if (q === jobsFilter.q) return;
+            jobsFilter.q = q;
             filterJobs();
-          }, 120);
+          }, 250);
         });
         // Esc in the box clears the search first
         search.addEventListener('keydown', (e) => {
@@ -1087,7 +1138,7 @@
           }
         });
         const typesChanged = () => {
-          saveFilterToURL();
+          refreshTypeOptions();
           filterJobs();
         };
         const placeTypes = () => {
@@ -1144,7 +1195,6 @@
         });
         state.addEventListener('change', () => {
           jobsFilter.state = state.value;
-          saveFilterToURL();
           filterJobs();
         });
         document.getElementById('jobsFilterClear').addEventListener('click', () => {
@@ -1153,11 +1203,14 @@
           jobsFilter.typeMode = 'show';
           search.value = '';
           state.value = '';
-          saveFilterToURL();
           filterJobs();
           search.focus();
         });
-        filterJobs();
+        document.getElementById('jobsFirst').addEventListener('click', () => goToPage(1));
+        document.getElementById('jobsPrev').addEventListener('click', () => goToPage(jobsFilter.page - 1));
+        document.getElementById('jobsNext').addEventListener('click', () => goToPage(jobsFilter.page + 1));
+        // the server already rendered this page (filtered by the URL)
+        renderJobsMeta();
       });
 
       function htmlToNode(html) {

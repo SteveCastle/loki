@@ -4,7 +4,6 @@
   id="{{ .ID }}"
   data-command="{{ .Command }}"
   data-state="{{ printf "%d" .State }}"
-  data-search="{{ .ID }} {{ .Command }} {{ range .Arguments }}{{ . }} {{ end }}{{ .Input }}"
 >
   <div class="jobs-cell state" data-label="State">
     <span class="job-status {{.State}}"></span>
@@ -27,8 +26,8 @@
       {{ end }}
     </div>
   </div>
-  <div class="jobs-cell arguments" data-label="Arguments">{{ .Arguments }}</div>
-  <div class="jobs-cell input" data-label="Input">{{ template "jobInput" (jobInputView .Input) }}</div>
+  <div class="jobs-cell arguments" data-label="Arguments">{{ argsBrief .Arguments }}</div>
+  <div class="jobs-cell input" data-label="Input">{{ template "jobInput" (jobInputBrief .Input) }}</div>
   <div class="jobs-cell created" data-label="Time">
     <div class="job-times">
       <span title="Queued">{{ formatTime .CreatedAt }}</span>

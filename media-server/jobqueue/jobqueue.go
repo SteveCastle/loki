@@ -1336,10 +1336,11 @@ func (q *Queue) CompleteJob(id string) error {
 func (q *Queue) GetJobs() []Job {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	length := len(q.Jobs)
-	jobs := make([]Job, 0, length)
-	for i := length - 1; i >= 0; i-- {
-		jobs = append(jobs, *q.Jobs[q.JobOrder[i]])
+	jobs := make([]Job, 0, len(q.JobOrder))
+	for i := len(q.JobOrder) - 1; i >= 0; i-- {
+		if job, ok := q.Jobs[q.JobOrder[i]]; ok {
+			jobs = append(jobs, *job)
+		}
 	}
 	return jobs
 }

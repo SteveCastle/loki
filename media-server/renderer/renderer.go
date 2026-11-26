@@ -100,12 +100,14 @@ func progressPct(done, total int) int {
 func initTemplates() *template.Template {
 	tmpl, err := template.New("").
 		Funcs(template.FuncMap{
-			"formatTime":   formatTime,
-			"htmlAttr":     htmlAttr,
-			"json":         jsonFunc,
-			"jobInputView": jobInputView,
-			"progressPct":  progressPct,
-			"runDuration":  runDuration,
+			"formatTime":    formatTime,
+			"htmlAttr":      htmlAttr,
+			"json":          jsonFunc,
+			"jobInputView":  jobInputView,
+			"jobInputBrief": jobInputBrief,
+			"argsBrief":     argsBrief,
+			"progressPct":   progressPct,
+			"runDuration":   runDuration,
 		}).
 		ParseFS(templatesFS, templateGlob)
 	if err != nil {

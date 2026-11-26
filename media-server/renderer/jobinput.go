@@ -21,6 +21,7 @@ type JobInputView struct {
 	Query  string
 	Prefix string
 	Paths  []string
+	More   int // paths left out of a list row (jobInputBrief)
 	Raw    string
 }
 
@@ -111,4 +112,53 @@ func looksLikePath(s string) bool {
 	default:
 		return false
 	}
+}
+
+// A job row in the list shows at most this much of a job's input and
+// arguments (an ingest of thousands of paths, a run's --meta recipe); the
+// job's own page shows all of it.
+const (
+	briefPaths = 5
+	briefRunes = 400
+	briefArg   = 120
+)
+
+// jobInputBrief is jobInputView cut down for a list row: the first few
+// paths (More counts the rest) and long text shortened.
+func jobInputBrief(input string) JobInputView {
+	v := jobInputView(input)
+	if len(v.Paths) > briefPaths {
+		v.More = len(v.Paths) - briefPaths
+		v.Paths = v.Paths[:briefPaths]
+	}
+	v.Query = clip(v.Query, briefRunes)
+	v.Prefix = clip(v.Prefix, briefRunes)
+	v.Raw = clip(v.Raw, briefRunes)
+	return v
+}
+
+// argsBrief is a job's arguments as one line, each long one shortened.
+func argsBrief(args []string) string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		out[i] = clip(a, briefArg)
+	}
+	return strings.Join(out, " ")
+}
+
+func clip(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:n]) + "…"
+}
+
+// JobInputSearchText is what a search of the jobs list matches a job's input
+// against: the raw input plus its decoded --query64 query.
+func JobInputSearchText(input string) string {
+	if q, _, ok := decodeQuery64(strings.TrimSpace(input)); ok {
+		return input + " " + q
+	}
+	return input
 }
