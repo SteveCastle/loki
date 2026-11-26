@@ -15,7 +15,7 @@ import (
 )
 
 var moveOptions = []TaskOption{
-	{Name: "target", Label: "Target Directory", Type: "string", Required: true, Description: "Destination directory to move files into"},
+	{Name: "target", Label: "Target Directory", Type: "string", Path: PathFolder, Required: true, Description: "Destination directory to move files into"},
 	{Name: "prefix", Label: "Path Prefix", Type: "string", Description: "Common prefix to strip when computing relative paths"},
 }
 

@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -126,5 +129,164 @@ func TestWorkflowsAPI_DetailGetAndUpdate(t *testing.T) {
 	}
 	if updated.Name != "renamed" {
 		t.Fatalf("update name = %q, want renamed", updated.Name)
+	}
+}
+
+// A graph workflow through the HTTP handlers: saved, read back, run with the
+// files of its input, and refused when its wiring is wrong.
+func TestWorkflowsAPI_Graph(t *testing.T) {
+	deps := newWorkflowTestDeps(t)
+	do := func(h http.HandlerFunc, method, target, id, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if id != "" {
+			req.SetPathValue("id", id)
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr
+	}
+	graph := `{"nodes":[
+		{"id":"in","type":"input","label":"Clip","kind":"video"},
+		{"id":"only","type":"filter","exts":["mp4"]},
+		{"id":"a","type":"task","command":"ffmpeg-grayscale"},
+		{"id":"b","type":"task","command":"hash"}],
+	 "edges":[
+		{"from":"in","to":"only","toPort":"input"},
+		{"from":"only","to":"a","toPort":"input"},
+		{"from":"a","fromPort":"output","to":"b","toPort":"input"}]}`
+
+	rr := do(workflowCreateHandler(deps), http.MethodPost, "/workflows/create", "", `{"name":"g1","graph":`+graph+`}`)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create = %d: %s", rr.Code, rr.Body.String())
+	}
+	var saved struct {
+		ID     string `json:"id"`
+		Format string `json:"format"`
+		Graph  struct {
+			Version int              `json:"version"`
+			Nodes   []map[string]any `json:"nodes"`
+			Edges   []map[string]any `json:"edges"`
+		} `json:"graph"`
+		DAG    []any `json:"dag"`
+		Inputs []struct {
+			ID, Label, Kind string
+		} `json:"inputs"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Format != "graph" || saved.Graph.Version != 2 || len(saved.Graph.Nodes) != 4 || len(saved.Graph.Edges) != 3 || saved.DAG == nil || len(saved.DAG) != 0 {
+		t.Errorf("saved = %+v", saved)
+	}
+	if len(saved.Inputs) != 1 || saved.Inputs[0].Label != "Clip" || saved.Inputs[0].Kind != "video" {
+		t.Errorf("inputs = %+v", saved.Inputs)
+	}
+
+	// the same name again is the caller's mistake, not the server's
+	if rr := do(workflowCreateHandler(deps), http.MethodPost, "/workflows/create", "", `{"name":"g1","graph":`+graph+`}`); rr.Code != http.StatusConflict {
+		t.Errorf("duplicate name = %d, want 409", rr.Code)
+	}
+	// a graph that cannot run is not saved
+	bad := `{"name":"g2","graph":{"nodes":[{"id":"t","type":"text"},{"id":"a","type":"task","command":"hash"}],"edges":[{"from":"t","to":"a","toPort":"input"}]}}`
+	if rr := do(workflowCreateHandler(deps), http.MethodPost, "/workflows/create", "", bad); rr.Code != http.StatusBadRequest {
+		t.Errorf("invalid graph = %d, want 400: %s", rr.Code, rr.Body.String())
+	}
+
+	rr = do(workflowRunHandler(deps), http.MethodPost, "/workflows/"+saved.ID+"/run", saved.ID, `{"inputs":{"Clip":"C:\\v\\a.mp4\nC:\\v\\b.mov"}}`)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("run = %d: %s", rr.Code, rr.Body.String())
+	}
+	var run struct {
+		IDs   []string          `json:"ids"`
+		Nodes map[string]string `json:"nodes"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &run); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.IDs) != 2 || run.Nodes["a"] == "" || run.Nodes["b"] == "" || run.Nodes["only"] != "" {
+		t.Fatalf("run = %+v (a filter is not a job)", run)
+	}
+	first, _ := deps.Queue.ClaimJob()
+	if first == nil || first.ID != run.Nodes["a"] || first.Input != `C:\v\a.mp4` {
+		t.Errorf("first job = %+v, want grayscale on the .mp4 only", first)
+	}
+	if first != nil && deps.Queue.OutputIsFinal(first.ID) != true {
+		t.Error("a library task reads the result: it is kept")
+	}
+
+	// the editor's Run on an unsaved graph
+	rr = do(workflowHandler(deps), http.MethodPost, "/workflow", "", `{"graph":`+graph+`,"input":"C:\\v\\c.mp4"}`)
+	if rr.Code != http.StatusCreated || !strings.Contains(rr.Body.String(), `"nodes"`) {
+		t.Errorf("ad-hoc graph run = %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// the catalogue the editor draws nodes from
+	rr = do(tasksHandler(deps), http.MethodGet, "/tasks", "", "")
+	var cat struct {
+		Tasks []struct {
+			ID      string `json:"id"`
+			Inputs  []struct{ Name, Type string }
+			Outputs []struct{ Name, Type string }
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &cat); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, task := range cat.Tasks {
+		if task.ID == "prompt-enhance" {
+			found = true
+			if len(task.Outputs) != 2 || task.Outputs[0].Type != "text" || task.Outputs[1].Name != "chunkprompts" {
+				t.Errorf("prompt-enhance outputs = %+v", task.Outputs)
+			}
+		}
+	}
+	if !found {
+		t.Error("/tasks does not list prompt-enhance")
+	}
+}
+
+func TestWorkflowBrowse(t *testing.T) {
+	deps := newWorkflowTestDeps(t)
+	dir := t.TempDir()
+	for _, n := range []string{"b.mp4", "a.png", ".hidden", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.Mkdir(filepath.Join(dir, "sub"), 0o755)
+	get := func(path string) (int, browseResponse) {
+		req := httptest.NewRequest(http.MethodGet, "/api/workflows/browse?path="+url.QueryEscape(path), nil)
+		rr := httptest.NewRecorder()
+		workflowBrowseHandler(deps).ServeHTTP(rr, req)
+		var out browseResponse
+		_ = json.Unmarshal(rr.Body.Bytes(), &out)
+		return rr.Code, out
+	}
+	code, res := get(dir)
+	if code != http.StatusOK || res.Parent == nil {
+		t.Fatalf("browse = %d %+v", code, res)
+	}
+	var names []string
+	for _, e := range res.Entries {
+		names = append(names, e.Name+":"+e.Kind)
+	}
+	// folders first, hidden files left out, kinds by extension
+	if got := strings.Join(names, " "); got != "sub: a.png:image b.mp4:video notes.txt:" {
+		t.Errorf("entries = %q", got)
+	}
+	// a file's path opens the folder it is in
+	if _, res := get(filepath.Join(dir, "a.png")); res.Path != dir {
+		t.Errorf("a file path listed %q", res.Path)
+	}
+	if code, _ := get("relative/path"); code != http.StatusBadRequest {
+		t.Errorf("relative path = %d", code)
+	}
+	if code, _ := get(filepath.Join(dir, "missing")); code != http.StatusNotFound {
+		t.Errorf("missing folder = %d", code)
+	}
+	if code, res := get(""); code != http.StatusOK || res.Path != "" || len(res.Entries) == 0 {
+		t.Errorf("places = %d %+v", code, res)
 	}
 }

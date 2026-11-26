@@ -42,7 +42,7 @@ import (
 // can reach.
 
 var dedupeOptions = []TaskOption{
-	{Name: "target", Label: "Target Directory", Type: "string",
+	{Name: "target", Label: "Target Directory", Type: "string", Path: PathFolder,
 		Description: "Directory to scan for exact duplicate files. Omit to pass a search query (--query/--query64) or a newline-separated path list instead"},
 	{Name: "recursive", Label: "Recursive", Type: "bool",
 		Description: "Directory mode only: scan subdirectories too. Duplicates are matched across the whole tree"},

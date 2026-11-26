@@ -41,7 +41,7 @@ var trainLoraOptions = []TaskOption{
 	{Name: "model", Label: "Base model", Type: "string", Description: "MOSS-Image checkpoint to train against (default Kromoss)"},
 	{Name: "flip", Label: "Mirror images", Type: "bool", Default: false, Description: "Also train on mirrored images (not for text or asymmetric subjects)"},
 	{Name: "saveevery", Label: "Checkpoint every", Type: "number", Default: 0.0, Description: "Steps between checkpoints and previews (0 = 250)"},
-	{Name: "out", Label: "Runs folder", Type: "string", Description: "Folder the run folder goes in (default: the server's data folder/loras)"},
+	{Name: "out", Label: "Runs folder", Type: "string", Path: PathFolder, Description: "Folder the run folder goes in (default: the server's data folder/loras)"},
 	{Name: "resume", Label: "Resume", Type: "string", Description: "Continue a run (its name or folder, or a checkpoint folder) instead of starting one; the images are the run's"},
 }
 

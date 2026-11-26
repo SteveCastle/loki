@@ -901,12 +901,261 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TaskOption'
+          description: Option schema. Always present (possibly empty).
+        category:
+          type: string
           description: >-
-            Option schema. Always present (possibly empty) on Windows; absent on macOS and Linux
-            builds.
+            Group in the workflow editor's palette: `Generate`, `FFmpeg`, `Library`, `Files`,
+            `Other`, or `Internal` (steps other features queue for themselves; not offered).
+        inputs:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskPort'
+          description: >-
+            The task's input connectors in a workflow graph. The port named `input` fills the job's
+            input (its file list); every other port fills the option of the same name. Besides
+            these, every option accepts a connection of its own kind, and every task has an `after`
+            port that only orders two tasks.
+        outputs:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskPort'
+          description: >-
+            The task's output connectors: at most one file output, named `output` (the job's
+            `output_files`), and any number of `text` outputs (the job's `output_values`). Every
+            option is also an output, `opt:<name>`: the value the node sets it to.
+        library:
+          type: boolean
+          description: >-
+            The task works on library items by path, so a result wired into it is kept as a
+            finished file. Omitted when false.
       required:
         - id
         - name
+        - category
+        - options
+        - inputs
+        - outputs
+    TaskPort:
+      type: object
+      description: One connector of a task in a workflow graph.
+      properties:
+        name:
+          type: string
+          description: Port name, used as an edge's `fromPort` / `toPort`.
+        label:
+          type: string
+          description: Display name.
+        type:
+          type: string
+          enum:
+            - image
+            - video
+            - audio
+            - media
+            - file
+            - folder
+            - text
+            - number
+            - bool
+            - choice
+            - any
+          description: >-
+            What the port carries. `media` is an image, a video or an audio file. `file` is a file
+            of no particular kind: as an input it takes any file, as an output it only goes where
+            any file is taken (a filter node narrows it). `folder` is a directory path. `number`,
+            `bool` and `choice` are option values, fixed when the workflow is queued: they take a
+            text node (checked then) or another node's option of the same type, never a job's
+            result. `any` is the raw input of steps other features queue for themselves.
+        accepts:
+          type: array
+          items:
+            type: string
+          description: >-
+            Inputs only: the types taken when that is not what `type` implies (a sound track is
+            `audio` but also takes `video`; an ingest takes files, folders and text). Omitted when
+            empty.
+        multi:
+          type: boolean
+          description: >-
+            Inputs only: takes a list, and several connections (read top to bottom by the source
+            nodes' positions). A port that is not `multi` takes one connection carrying one value:
+            wiring a list into it is refused (a `pick` node makes one of a list). Omitted when
+            false.
+        count:
+          type: string
+          enum:
+            - ''
+            - many
+            - each
+          description: >-
+            Outputs only: how many values it carries. Empty: one. `many`: a list. `each`: one per
+            item of the task's main input, so a list exactly when the main input is given a list
+            (or several connections). Omitted when empty.
+        countOption:
+          type: string
+          description: >-
+            Outputs only: a number option that makes the output a list when set above 1. Omitted
+            when empty.
+        choices:
+          type: array
+          items:
+            type: string
+          description: '`choice` ports: the values. Omitted otherwise.'
+        description:
+          type: string
+          description: Help text. Omitted when empty.
+      required:
+        - name
+        - label
+        - type
+    WorkflowGraph:
+      type: object
+      description: >
+        A workflow as a graph: nodes joined port to port. Running it queues one job per `task`
+        node. An edge from another task hands over that job's output files (kept only when their
+        kind fits the input) or one of its text results; an edge from a source node hands over a
+        fixed value.
+      properties:
+        version:
+          type: integer
+          description: Format version; the server writes `2`.
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkflowGraphNode'
+        edges:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkflowGraphEdge'
+      required:
+        - nodes
+        - edges
+    WorkflowGraphNode:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Node id, unique within the graph.
+        type:
+          type: string
+          enum:
+            - task
+            - input
+            - text
+            - query
+            - filter
+            - pick
+          description: >-
+            `task`: a registered task (one job). `input`: files or folders given in the node or at
+            run time. `text`: a text to wire into an option. `query`: every library item matching a
+            search. `filter`: passes on the files wired into it that match its kinds or extensions.
+            `pick`: passes on one file of the list wired into it. A filter and a pick are not jobs:
+            the connections through them are filtered.
+        command:
+          type: string
+          description: '`task`: the task id (see `GET /tasks`).'
+        options:
+          type: object
+          additionalProperties: true
+          description: >-
+            `task`: option values by name. Only values that differ from the defaults need to be
+            present. An option with a connection wired into it takes that value instead. Every
+            option is an input port (its name) and an output port (`opt:<name>`), typed by the
+            option: `number`, `bool`, `choice` (its choices), `folder` or a file type for an option
+            with `path`, `text` otherwise.
+        args:
+          type: array
+          items:
+            type: string
+          description: '`task`: raw extra arguments appended as they are.'
+        save:
+          type: string
+          enum:
+            - ''
+            - keep
+            - temp
+          description: >-
+            `task`: where the result goes. `keep`: a finished file beside its source, added to the
+            library. `temp`: an intermediate in the workflow's temp folder, removed when the
+            workflow ends. Empty: kept when nothing takes the files further or a library task reads
+            them, temporary otherwise. It is a `choice` port too (`save`, values `auto`, `keep`,
+            `temp`), so a connection can set it.
+        kind:
+          type: string
+          enum:
+            - ''
+            - image
+            - video
+            - audio
+            - file
+            - folder
+          description: >-
+            `input`: what it holds; empty for any media, `file` for any file, `folder` for a
+            directory. Paths given to the node must be of that kind.
+        many:
+          type: boolean
+          description: >-
+            `input`: true when it holds a list, false when it holds one file or folder (which fits
+            inputs that take one). Left out (graphs saved before it existed), it is read off the
+            node: one path is one, several are a list, none is a list unless it feeds an input that
+            takes one.
+        index:
+          type: integer
+          description: >-
+            `pick`: which file of the list: 1 the first, 2 the second, -1 the last, -2 the one
+            before it. 0 reads as 1. Nothing is passed when the list is shorter.
+        label:
+          type: string
+          description: '`input`: its name, by which a run can give it files.'
+        value:
+          type: string
+          description: >-
+            `input`: file paths, one per line (empty: given at run time). `text`: the text.
+            `query`: the search query.
+        kinds:
+          type: array
+          items:
+            type: string
+          description: '`filter`: media kinds that pass (`image`, `video`, `audio`).'
+        exts:
+          type: array
+          items:
+            type: string
+          description: >-
+            `filter`: extensions that pass, with or without the dot. A file passes when its kind or
+            its extension is listed; a filter listing neither passes everything.
+        x:
+          type: number
+          description: Editor canvas position.
+        'y':
+          type: number
+          description: Editor canvas position.
+      required:
+        - id
+        - type
+    WorkflowGraphEdge:
+      type: object
+      properties:
+        from:
+          type: string
+          description: Source node id.
+        fromPort:
+          type: string
+          description: >-
+            The source's output: `output` (its files), the name of one of its text outputs, or
+            `opt:<name>` for the value one of its options is set to. Empty: its first output.
+        to:
+          type: string
+          description: Target node id (a `task` or a `filter`).
+        toPort:
+          type: string
+          description: >-
+            The target's input: `input` (its file list), an option name, or `after` (run after the
+            source; nothing is passed). Empty: `input`.
+      required:
+        - from
+        - to
     TaskOption:
       type: object
       description: >-
@@ -938,6 +1187,22 @@ components:
 
             - `string`, `enum`, `multi-enum`: the following token (unless it starts with `--`) or
             the `=` value, as a string.
+        path:
+          type: string
+          enum:
+            - folder
+            - file
+            - files
+          description: >-
+            A `string` option that names something on disk: a folder, one file, or files one per
+            line. In a workflow graph its port has that type instead of `text`. Omitted otherwise.
+        kinds:
+          type: array
+          items:
+            type: string
+          description: >-
+            With `path` `file` or `files`: the media kinds taken (`image`, `video`, `audio`); empty
+            for any file. Omitted when empty.
         choices:
           type: array
           items:
@@ -1020,15 +1285,47 @@ components:
         name:
           type: string
           description: Unique workflow name.
+        format:
+          type: string
+          enum:
+            - graph
+            - dag
+          description: How the workflow is stored. `dag` is the old task-list format.
+        graph:
+          $ref: '#/components/schemas/WorkflowGraph'
+          description: >-
+            The workflow as a graph. Always present: an old-format workflow is returned converted
+            (every dependency becomes a connection into the task's `input`, and its root tasks are
+            fed by one media input).
         dag:
           type: array
           items:
             $ref: '#/components/schemas/WorkflowTask'
-          description: The DAG nodes.
+          description: The stored task list of an old-format workflow; empty for a graph.
+        inputs:
+          type: array
+          description: The media inputs a run can be given files for (those with none of their own).
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                description: Node id.
+              label:
+                type: string
+              kind:
+                type: string
+            required:
+              - id
+              - label
+              - kind
       required:
         - id
         - name
+        - format
+        - graph
         - dag
+        - inputs
     SavedWorkflowInput:
       type: object
       description: Body of `POST /workflows/create` and `PUT /workflows/{id}`.
@@ -1036,15 +1333,18 @@ components:
         name:
           type: string
           description: Workflow name; must be unique.
+        graph:
+          $ref: '#/components/schemas/WorkflowGraph'
+          description: >-
+            The workflow. It is validated before it is saved: known tasks, existing ports of
+            compatible types, one connection on single inputs, no loops.
         dag:
           type: array
           items:
             $ref: '#/components/schemas/WorkflowTask'
           description: >-
-            Non-empty DAG. Every node needs a non-empty, unique `id` and a `command`; every
-            dependency must name a node in this DAG.
-      required:
-        - dag
+            Instead of `graph`, the old format: a non-empty task list. Every node needs a
+            non-empty, unique `id` and a `command`; every dependency must name a node in it.
     WorkflowRunResponse:
       type: object
       properties:
@@ -1055,10 +1355,30 @@ components:
           items:
             type: string
           description: >-
-            The created job ids, in node order. `null` when the DAG was empty (`POST /workflow`
-            only).
+            The created job ids, upstream first. `null` when an old-format task list was empty
+            (`POST /workflow` only).
+        nodes:
+          type: object
+          additionalProperties:
+            type: string
+          description: 'A graph run only: node id to job id, for every `task` node.'
       required:
         - ids
+    WorkflowRunInputs:
+      type: object
+      description: The files a graph run is given.
+      properties:
+        input:
+          type: string
+          description: >-
+            File paths, one per line (or a `--query64=<base64>` flag), for every media input node
+            that has no files of its own; each node keeps the files of its kind. For an old-format
+            workflow, the input injected into its root tasks.
+        inputs:
+          type: object
+          additionalProperties:
+            type: string
+          description: Files for single media inputs, by node id or label (paths one per line).
     StreamConnectedEvent:
       type: object
       description: Data of the unnamed message sent once when a `/stream` connection opens.
@@ -6337,8 +6657,13 @@ paths:
       tags:
         - Workflows
       operationId: runAdHocWorkflow
-      summary: Run a DAG once without saving it.
+      summary: Run a workflow once without saving it.
       description: >
+        With `graph` (and optionally `input` / `inputs`, see `WorkflowRunInputs`): validates the
+        graph and queues one job per task node; a graph that cannot run answers 400 with the reason.
+        The response's `nodes` maps node ids to job ids.
+
+        With `tasks` (the old format):
         Queues one job per node, in array order, all sharing a new workflow id. Unlike saved
         workflows, the DAG is **not validated** and node ids are used **as the job ids** verbatim (a
         node with an empty `id` gets a generated UUID, but then nothing can depend on it). Node ids
@@ -6353,9 +6678,19 @@ paths:
             schema:
               type: object
               properties:
+                graph:
+                  $ref: '#/components/schemas/WorkflowGraph'
+                input:
+                  type: string
+                  description: With `graph`; see `WorkflowRunInputs`.
+                inputs:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  description: With `graph`; see `WorkflowRunInputs`.
                 tasks:
                   type: array
-                  description: The DAG nodes.
+                  description: Instead of `graph`, the old format's task list.
                   items:
                     $ref: '#/components/schemas/WorkflowTask'
             example:
@@ -6379,7 +6714,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/WorkflowRunResponse'
         '400':
-          description: Body is not valid JSON (`bad json`).
+          description: Body is not valid JSON (`bad json`), or the graph cannot run (the reason).
           content:
             text/plain:
               schema:
@@ -6400,6 +6735,155 @@ paths:
           description: >-
             A node id already exists as a job (`job with given ID already exists`), or a broadcast
             failed.
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/workflows/browse:
+    get:
+      tags:
+        - Workflows
+      operationId: browseWorkflowFiles
+      summary: List a folder of this machine (the workflow editor's file picker).
+      description: >
+        Lists one folder: its subfolders first, then its files with their media kind. Hidden
+        entries (names starting with `.` or `$`) are left out and a listing stops at 5000 entries
+        (`truncated`). With no `path`, lists the places browsing starts from: the library's local
+        roots, the home folder and the drives. A file's path lists the folder it is in.
+      x-access: admin
+      parameters:
+        - name: path
+          in: query
+          required: false
+          description: Absolute folder (or file) path. Empty for the starting places.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The listing.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path:
+                    type: string
+                    description: The folder listed; empty for the starting places.
+                  parent:
+                    type:
+                      - string
+                      - 'null'
+                    description: The folder above; `null` at the top of a drive and for the places.
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        path:
+                          type: string
+                          description: Absolute path.
+                        isDir:
+                          type: boolean
+                        kind:
+                          type: string
+                          description: 'A file''s kind: `image`, `video`, `audio`. Omitted for anything else.'
+                        size:
+                          type: integer
+                          description: A file's size in bytes. Omitted when 0.
+                        note:
+                          type: string
+                          description: 'What a starting place is: `Library`, `Home`, `Drive`, `Root`.'
+                      required:
+                        - name
+                        - path
+                        - isDir
+                  truncated:
+                    type: boolean
+                    description: The folder holds more entries than are listed. Omitted when false.
+                required:
+                  - path
+                  - parent
+                  - entries
+        '400':
+          description: The path is not absolute.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401':
+          description: Missing or invalid credential (API-style request).
+          content:
+            text/plain:
+              schema:
+                type: string
+        '404':
+          description: The folder cannot be opened.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '405':
+          description: Method other than GET (`Use GET`).
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/workflows/probe:
+    get:
+      tags:
+        - Workflows
+      operationId: probeWorkflowFile
+      summary: How long a media file is (the workflow editor's Audio Window node).
+      x-access: admin
+      parameters:
+        - name: path
+          in: query
+          required: true
+          description: Absolute file path.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The file's length.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path:
+                    type: string
+                  kind:
+                    type: string
+                    description: '`image`, `video`, `audio`, or empty.'
+                  duration:
+                    type: number
+                    description: Seconds; 0 when it cannot be read.
+                required:
+                  - path
+                  - kind
+                  - duration
+        '400':
+          description: The path is missing or not absolute.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401':
+          description: Missing or invalid credential (API-style request).
+          content:
+            text/plain:
+              schema:
+                type: string
+        '404':
+          description: No such file.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '405':
+          description: Method other than GET (`Use GET`).
           content:
             text/plain:
               schema:
@@ -6620,7 +7104,12 @@ paths:
       operationId: runSavedWorkflow
       summary: Instantiate a saved workflow as jobs.
       description: >
-        Loads the template, gives every node a fresh UUID (dependencies are remapped to match), and
+        A graph is compiled with the run's files (`input` for every media input without files of
+        its own, `inputs` for single ones) and queued as one job per task node; the response's
+        `nodes` maps node ids to job ids.
+
+        An old-format workflow runs as before: the server
+        loads the template, gives every node a fresh UUID (dependencies are remapped to match), and
         queues one job per node in DAG order under a new workflow id. When `input` is non-empty it
         is injected into every root node (a node with no dependencies): appended after a space to
         the node's own `input`, or used as-is when the node's input is empty. Node `pos_x` / `pos_y`
@@ -6641,11 +7130,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                input:
-                  type: string
-                  description: Runtime input for the root nodes.
+              $ref: '#/components/schemas/WorkflowRunInputs'
             example:
               input: D:/photos/2024
       responses:

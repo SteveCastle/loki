@@ -155,3 +155,38 @@ func TestWorkflowListOldServer404Hint(t *testing.T) {
 		t.Errorf("stderr = %s", errOut.String())
 	}
 }
+
+func TestReadWorkflowFormats(t *testing.T) {
+	graph := `{"version":2,"nodes":[{"id":"a","type":"task","command":"hash"}],"edges":[]}`
+	for name, content := range map[string]string{
+		"bare graph":    graph,
+		"wrapped graph": `{"id":"x","name":"n","format":"graph","dag":[],"graph":` + graph + `}`,
+	} {
+		g, dag, err := readWorkflow("-", strings.NewReader(content))
+		if err != nil || dag != nil || g == nil || len(g["nodes"].([]any)) != 1 {
+			t.Errorf("%s: graph=%v dag=%v err=%v", name, g, dag, err)
+		}
+	}
+	// the old format still reads as a task list, also as GET returns it
+	for name, content := range map[string]string{
+		"array":   `[{"id":"a","command":"wait"}]`,
+		"old get": `{"id":"x","format":"dag","dag":[{"id":"a","command":"wait"}],"graph":{"nodes":null}}`,
+	} {
+		g, dag, err := readWorkflow("-", strings.NewReader(content))
+		if err != nil || g != nil || len(dag) != 1 {
+			t.Errorf("%s: graph=%v dag=%v err=%v", name, g, dag, err)
+		}
+	}
+
+	f := inputFlags{}
+	if err := f.Set("Image=C:/a.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Set("Image=C:/b.jpg")
+	if f["Image"] != "C:/a.jpg\nC:/b.jpg" {
+		t.Errorf("repeated --set = %q", f["Image"])
+	}
+	if err := f.Set("no-equals"); err == nil {
+		t.Error("--set without NAME= was accepted")
+	}
+}

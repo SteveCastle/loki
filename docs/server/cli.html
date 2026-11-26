@@ -585,12 +585,32 @@
         <table class="ref-table">
           <tr><th>Command</th><th>Endpoint</th><th>Description</th></tr>
           <tr><td class="ref-key"><code>workflow list</code></td><td class="ref-meta" data-label="Endpoint"><code>GET <span class="tok">/workflows</span></code></td><td class="ref-desc">Saved workflows.</td></tr>
-          <tr><td class="ref-key"><code>workflow get &lt;id&gt;</code></td><td class="ref-meta" data-label="Endpoint"><code>GET <span class="tok">/workflows/{id}</span></code></td><td class="ref-desc">One saved workflow with its DAG.</td></tr>
-          <tr><td class="ref-key"><code>workflow create <span class="tok">--name</span> N <span class="tok">--dag</span> <span class="tok">FILE|-</span></code></td><td class="ref-meta" data-label="Endpoint"><code>POST <span class="tok">/workflows/create</span></code></td><td class="ref-desc">Save a workflow. See <a href="#dag-format">DAG Format</a>.</td></tr>
-          <tr><td class="ref-key"><code>workflow update &lt;id&gt; <span class="tok">[--name N]</span> <span class="tok">[--dag FILE|-]</span></code></td><td class="ref-meta" data-label="Endpoint"><code>PUT <span class="tok">/workflows/{id}</span></code></td><td class="ref-desc">Replace the name, the DAG, or both. Omitted fields keep their current value.</td></tr>
+          <tr><td class="ref-key"><code>workflow get &lt;id&gt;</code></td><td class="ref-meta" data-label="Endpoint"><code>GET <span class="tok">/workflows/{id}</span></code></td><td class="ref-desc">One saved workflow: its <code>graph</code>, and the files a run can be given (<code>inputs</code>).</td></tr>
+          <tr><td class="ref-key"><code>workflow create <span class="tok">--name</span> N <span class="tok">--dag</span> <span class="tok">FILE|-</span></code></td><td class="ref-meta" data-label="Endpoint"><code>POST <span class="tok">/workflows/create</span></code></td><td class="ref-desc">Save a workflow from a graph file (or the old task list). See <a href="#dag-format">Workflow Format</a>.</td></tr>
+          <tr><td class="ref-key"><code>workflow update &lt;id&gt; <span class="tok">[--name N]</span> <span class="tok">[--dag FILE|-]</span></code></td><td class="ref-meta" data-label="Endpoint"><code>PUT <span class="tok">/workflows/{id}</span></code></td><td class="ref-desc">Replace the name, the workflow, or both. Omitted fields keep their current value.</td></tr>
           <tr><td class="ref-key"><code>workflow delete &lt;id&gt; <span class="tok">--yes</span></code></td><td class="ref-meta" data-label="Endpoint"><code>DELETE <span class="tok">/workflows/{id}</span></code></td><td class="ref-desc">Delete a saved workflow.</td></tr>
-          <tr><td class="ref-key"><code>workflow run &lt;id&gt; <span class="tok">[--input S]</span> <span class="tok">[--wait]</span> <span class="tok">[--timeout D]</span></code></td><td class="ref-meta" data-label="Endpoint"><code>POST <span class="tok">/workflows/{id}/run</span></code></td><td class="ref-desc">Instantiate the DAG as jobs. <code><span class="tok">--input</span></code> is injected into the root tasks. Prints <code>{ids}</code>, or with <code><span class="tok">--wait</span></code>, the final job objects. <code><span class="tok">--timeout</span></code> is per job.</td></tr>
-          <tr><td class="ref-key"><code>workflow <span class="tok">run-adhoc</span> <span class="tok">--dag</span> <span class="tok">FILE|-</span> <span class="tok">[--wait]</span> <span class="tok">[--timeout D]</span></code></td><td class="ref-meta" data-label="Endpoint"><code>POST <span class="tok">/workflow</span></code></td><td class="ref-desc">Run a DAG without saving it.</td></tr>
+          <tr><td class="ref-key"><code>workflow run &lt;id&gt; <span class="tok">[--input S]</span> <span class="tok">[--set NAME=PATH]</span> <span class="tok">[--wait]</span> <span class="tok">[--timeout D]</span></code></td><td class="ref-meta" data-label="Endpoint"><code>POST <span class="tok">/workflows/{id}/run</span></code></td><td class="ref-desc">Queue the workflow's jobs. <code><span class="tok">--input</span></code> (paths, one per line) goes to every media input that has no files of its own; <code><span class="tok">--set</span></code> gives one input its files by name or node id, and can be repeated. Prints <code>{ids}</code>, or with <code><span class="tok">--wait</span></code>, the final job objects. <code><span class="tok">--timeout</span></code> is per job.</td></tr>
+          <tr><td class="ref-key"><code>workflow <span class="tok">run-adhoc</span> <span class="tok">--dag</span> <span class="tok">FILE|-</span> <span class="tok">[--input S]</span> <span class="tok">[--set NAME=PATH]</span> <span class="tok">[--wait]</span> <span class="tok">[--timeout D]</span></code></td><td class="ref-meta" data-label="Endpoint"><code>POST <span class="tok">/workflow</span></code></td><td class="ref-desc">Run a workflow file without saving it. <code><span class="tok">--input</span></code> and <code><span class="tok">--set</span></code> give a graph's media inputs their files.</td></tr>
+        </table>
+
+        <h3 id="cmd-graph">graph</h3>
+        <p>Build and change a workflow graph step by step instead of uploading a whole file. Each command fetches the saved
+        workflow, makes one change and saves it back; the server checks every connection (what it carries, one file versus a
+        list, a drop-down's choices), so a step that does not fit fails right there with the reason. Nodes are named by id;
+        a connection end is <code>node</code> or <code>node.port</code> (an option's value as an output is
+        <code>node.opt:NAME</code>). <code>task show &lt;id&gt;</code> lists a task's inputs, outputs and options.</p>
+        <table class="ref-table">
+          <tr><th>Command</th><th>Endpoint</th><th>Description</th></tr>
+          <tr><td class="ref-key"><code>graph new <span class="tok">--name</span> N</code></td><td class="ref-meta" data-label="Endpoint"><code>POST <span class="tok">/workflows/create</span></code></td><td class="ref-desc">Start an empty graph. Prints its id.</td></tr>
+          <tr><td class="ref-key"><code>graph show &lt;workflow&gt;</code></td><td class="ref-meta" data-label="Endpoint"><code>GET <span class="tok">/workflows/{id}</span></code></td><td class="ref-desc">An outline: each node with what is set on it, and the connections as <code>from.port -&gt; to.port</code>.</td></tr>
+          <tr><td class="ref-key"><code>graph add &lt;workflow&gt; &lt;task|input|text|query|filter|pick&gt; <span class="tok">[--id ID]</span> <span class="tok">[--set NAME=VALUE]</span> <span class="tok">[--label L]</span> <span class="tok">[--value V]</span> <span class="tok">[--kind K]</span> <span class="tok">[--many B]</span> <span class="tok">[--kinds K,..]</span> <span class="tok">[--exts E,..]</span> <span class="tok">[--index N]</span> <span class="tok">[--save S]</span> <span class="tok">[--at X,Y]</span></code></td><td class="ref-meta" data-label="Endpoint"><code>GET + PUT <span class="tok">/workflows/{id}</span></code></td><td class="ref-desc">Add a node: a task by its id, or a source node. <code>--set</code> sets a task option (checked against the task: an unknown name or a value that is not one of the choices is an error that lists the right ones). Prints the node id (the task or type, numbered when taken, unless <code>--id</code> names it).</td></tr>
+          <tr><td class="ref-key"><code>graph set &lt;workflow&gt; &lt;node&gt; <span class="tok">[--set NAME=VALUE]</span> <span class="tok">[--label L]</span> <span class="tok">[--value V]</span> <span class="tok">[--kind K]</span> <span class="tok">[--many B]</span> <span class="tok">[--kinds K,..]</span> <span class="tok">[--exts E,..]</span> <span class="tok">[--index N]</span> <span class="tok">[--save S]</span> <span class="tok">[--at X,Y]</span> <span class="tok">[--unset NAME]</span></code></td><td class="ref-meta" data-label="Endpoint"><code>GET + PUT <span class="tok">/workflows/{id}</span></code></td><td class="ref-desc">Change a node: task options (<code>--set</code>, <code>--unset</code> back to the default), a text or query node's <code>--value</code>, an input node's <code>--label</code> / <code>--kind</code> / <code>--many</code> / paths (<code>--value</code>), a filter's <code>--kinds</code> / <code>--exts</code>, a pick's <code>--index</code>, a task's result (<code>--save</code> keep, temp or auto), its place (<code>--at</code>).</td></tr>
+          <tr><td class="ref-key"><code>graph rm &lt;workflow&gt; &lt;node&gt;...</code></td><td class="ref-meta" data-label="Endpoint"><code>GET + PUT <span class="tok">/workflows/{id}</span></code></td><td class="ref-desc">Remove nodes and every connection to or from them.</td></tr>
+          <tr><td class="ref-key"><code>graph connect &lt;workflow&gt; &lt;from&gt;[.port] &lt;to&gt;[.port]</code></td><td class="ref-meta" data-label="Endpoint"><code>GET + PUT <span class="tok">/workflows/{id}</span></code></td><td class="ref-desc">Connect an output to an input. Without a port: the node's file output, and the main input.</td></tr>
+          <tr><td class="ref-key"><code>graph disconnect &lt;workflow&gt; &lt;from&gt;[.port] &lt;to&gt;[.port]</code></td><td class="ref-meta" data-label="Endpoint"><code>GET + PUT <span class="tok">/workflows/{id}</span></code></td><td class="ref-desc">Remove a connection (an end without a port matches any connection between the two nodes).</td></tr>
+          <tr><td class="ref-key"><code>graph layout &lt;workflow&gt;</code></td><td class="ref-meta" data-label="Endpoint"><code>GET + PUT <span class="tok">/workflows/{id}</span></code></td><td class="ref-desc">Arrange the nodes left to right along the wiring.</td></tr>
+          <tr><td class="ref-key"><code>graph check &lt;workflow&gt; <span class="tok">[--input S]</span> <span class="tok">[--set NAME=PATH]</span></code></td><td class="ref-meta" data-label="Endpoint"><code>POST <span class="tok">/workflows/{id}/run?dry=1</span></code></td><td class="ref-desc">A dry run: the jobs a run would queue, each with its arguments, where every input comes from (another node's files or text, or a fixed value), what it waits for, and whether its result is kept. Nothing is queued. What would stop a run is the error.</td></tr>
+          <tr><td class="ref-key"><code>graph url &lt;workflow&gt;</code></td><td class="ref-meta" data-label="Endpoint"><code>GET <span class="tok">/workflows/{id}</span></code></td><td class="ref-desc">The address that opens the workflow in the node editor.</td></tr>
         </table>
 
         <h3 id="cmd-media">media</h3>
@@ -929,11 +949,32 @@
       </section>
 
       <section id="dag-format">
-        <h2>Workflow DAG Format</h2>
+        <h2>Workflow Format</h2>
         <p>
-          <code>workflow create</code>, <code>workflow update</code>, and
-          <code>workflow run-adhoc</code> read a JSON array of task nodes. Each
-          node has the following fields:
+          A workflow is a graph: <code>{"nodes": [...], "edges": [...]}</code>,
+          as the server's Workflows page builds it and
+          <code>workflow get</code> returns it under <code>graph</code>. Nodes
+          are tasks (<code>{"id", "type": "task", "command", "options"}</code>)
+          and their sources (<code>input</code>, <code>text</code>,
+          <code>query</code>, <code>filter</code>); an edge joins one node's
+          output to another's input
+          (<code>{"from", "fromPort", "to", "toPort"}</code>). The
+          <a href="api.html">API reference</a> describes every field
+          (<code>WorkflowGraph</code>), and <code>GET /tasks</code> lists each
+          task's inputs and outputs.
+        </p>
+        <div class="code-block">
+          <code>{"nodes": [</code><br>
+          <code>   {"id": "img", "type": "input", "label": "Image", "kind": "image"},</code><br>
+          <code>   {"id": "wall", "type": "task", "command": "retouch", "options": {"preset": "4kify"}},</code><br>
+          <code>   {"id": "index", "type": "task", "command": "embed"}],</code><br>
+          <code> "edges": [</code><br>
+          <code>   {"from": "img", "to": "wall", "toPort": "input"},</code><br>
+          <code>   {"from": "wall", "fromPort": "output", "to": "index", "toPort": "input"}]}</code>
+        </div>
+        <p>
+          The old format is still read and still runs: a JSON array of task
+          nodes with dependency lists. Each node has the following fields:
         </p>
         <table class="ref-table">
           <tr><th>Field</th><th>Type</th><th>Description</th></tr>
@@ -953,9 +994,10 @@
           <code>]</code>
         </div>
         <p>
-          A file whose top-level value is an object with a <code>dag</code> key is
-          also accepted, so the output of <code>workflow get</code> can be fed
-          back to <code>workflow create</code>.
+          A file whose top-level value is an object with a <code>graph</code>
+          (or, for the old format, a <code>dag</code>) key is also accepted, so
+          the output of <code>workflow get</code> can be fed back to
+          <code>workflow create</code>.
         </p>
       </section>
 

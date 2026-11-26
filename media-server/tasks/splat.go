@@ -174,7 +174,7 @@ func splatTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 		return jobqueue.ErrPaused
 	}
 
-	terminal := !q.HasDependents(j.ID)
+	terminal := q.OutputIsFinal(j.ID)
 	outputDir, derr := aiOutputDir(j, terminal, first)
 	if derr != nil {
 		return fail("failed to create temp dir: "+derr.Error(), derr)

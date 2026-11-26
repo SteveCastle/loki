@@ -444,7 +444,9 @@ func aiOutputDir(j *jobqueue.Job, terminal bool, abs string) (string, error) {
 		}
 		return dir, nil
 	}
-	return filepath.Dir(abs), nil
+	// A finished file goes beside the original, also when its source is an
+	// earlier step's temp file.
+	return stripLokiTemp(abs), nil
 }
 
 func absPath(p string) string {
@@ -582,13 +584,14 @@ func runRetouchJob(j *jobqueue.Job, q *jobqueue.Queue, tag string, p retouchPara
 	_ = q.SetJobProgress(j.ID, 0, totalUnits)
 
 	// Every job is a workflow, so "in a workflow" can't mean "a save step
-	// follows". When nothing downstream consumes this job's output (a plain
-	// context-menu run, or the last step of a chain), write the finished file
+	// follows". When this job's output is final (nothing downstream consumes
+	// it: a plain context-menu run, the last step of a chain; or a graph node
+	// set to keep its result), write the finished file
 	// beside the original and, like the save step, announce it so clients can
 	// offer the new files on the job's completion toast. The announcement
 	// fires once at the end (also on a partial run) so a batch is one notice,
 	// not one per image. With a later step, output stays in .loki-temp for it.
-	terminal := !q.HasDependents(j.ID)
+	terminal := q.OutputIsFinal(j.ID)
 	var created []string
 	defer func() {
 		if terminal && !p.NoLibrary {

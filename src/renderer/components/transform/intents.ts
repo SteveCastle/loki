@@ -246,6 +246,17 @@ export interface TransformSettings {
    */
   autoEnhance: boolean;
   /**
+   * Video runs: "Upscale to 4K": the server queues an upscale of each finished video as a job of its own (the reshoot
+   * task's `upscale` option; loki-reshoot --upscale). The video itself is kept, the 4K one lands beside it.
+   */
+  upscale4k: boolean;
+  /**
+   * Video runs: "Fix faces": the server queues a face and eye pass of each finished video as a job of its own (the
+   * reshoot task's `fixfaces` option; loki-reshoot --refine-regions), after the 4K upscale when that is on too. Small
+   * faces are re-drawn enlarged with the first picture as the identity reference. The video itself is kept.
+   */
+  fixFaces: boolean;
+  /**
    * Generate / Reimagine: LoRAs applied to the model (GET /api/loras), each FILE:SCALE. Sent only to a model that
    * takes LoRAs (MOSS-Image: its Turbo is a LoRA); kept when another model is picked so switching back restores them.
    */
@@ -312,6 +323,8 @@ export const BASE_SETTINGS: TransformSettings = {
   dreamDistilled: false,
   dreamSteps: 0,
   autoEnhance: false,
+  upscale4k: false,
+  fixFaces: false,
 };
 
 const ALL_INTENTS: IntentDef[] = [
@@ -523,6 +536,8 @@ export function runSummary(id: IntentId, s: TransformSettings): string {
     if (loras.length) parts.push(loras.length === 1 ? `LoRA ${loras[0].name || 'x1'}` : `${loras.length} LoRAs`);
   } else parts.push(engine === 'reshoot' && s.reshootModel === 'fast' ? 'fast model' : qualityLabel(engine, s.quality));
   if (engine === 'reshoot') parts.push(s.reshootPasses === 1 ? 'one pass' : 'two-pass');
+  if (engine === 'reshoot' && s.upscale4k) parts.push('then 4K');
+  if (engine === 'reshoot' && s.fixFaces) parts.push('then faces');
   if (s.variations > 1) parts.push(`${s.variations} variations`);
   if (s.seedMode === 'fixed') parts.push(`seed ${s.seed}`);
   const refs = pinnable(id) ? (s.pinned || []).length : 0;
@@ -1440,6 +1455,9 @@ export function buildJobs(
     if (s.refSize === 'max') put(f, 'refsize', 'max');
     put(f, 'noaudio', s.noAudio);
     put(f, 'novideoaudio', !s.keepSoundtrack);
+    // a second job after each video, queued by the server when the video is done
+    if (s.upscale4k) put(f, 'upscale', '4k');
+    put(f, 'fixfaces', s.fixFaces);
   };
   if (id === 'alive') {
     inputs.images.slice(0, 12).forEach((img) => {

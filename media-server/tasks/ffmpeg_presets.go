@@ -437,6 +437,8 @@ var ffmpegThumbSheetOptions = []TaskOption{
 }
 
 func ffmpegThumbSheetTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
+	var created []string
+	defer func() { broadcastMediaCreated(j.ID, created) }()
 	opts := ParseOptions(j, ffmpegThumbSheetOptions)
 	cols, _ := opts["columns"].(float64)
 	if cols <= 0 {
@@ -506,7 +508,9 @@ func ffmpegThumbSheetTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) er
 		name := strings.TrimSuffix(base, ext)
 
 		outputDir := dir
-		if j.WorkflowID != "" {
+		if j.Final == jobqueue.FinalKeep {
+			outputDir = stripLokiTemp(abs)
+		} else if j.WorkflowID != "" {
 			originalDir := stripLokiTemp(abs)
 			outputDir = filepath.Join(originalDir, ".loki-temp", j.ID)
 			if err := os.MkdirAll(outputDir, 0755); err != nil {
@@ -517,6 +521,11 @@ func ffmpegThumbSheetTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) er
 		}
 
 		output := filepath.Join(outputDir, name+"_thumbsheet."+format)
+		if j.Final == jobqueue.FinalKeep {
+			if _, err := os.Stat(output); err == nil {
+				output = resolveConflict(output)
+			}
+		}
 		vf := fmt.Sprintf("fps=1,scale=%d:-1,tile=%dx%d", int(width), int(cols), int(rows))
 		finalArgs := []string{"-i", abs, "-vf", vf, "-frames:v", "1", output}
 
@@ -551,6 +560,9 @@ func ffmpegThumbSheetTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) er
 		_ = cmd.Wait()
 		<-doneErr
 
+		if err := graphOutputDone(j, q, "thumbsheet", output, &created); err != nil {
+			return err
+		}
 		q.PushJobStdout(j.ID, "thumbsheet: completed for "+base)
 		q.RegisterOutputFile(j.ID, output, abs)
 	}

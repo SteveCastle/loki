@@ -33,7 +33,7 @@ import (
 // rolls the filesystem move back rather than leaving the pair inconsistent.
 
 var splitDirOptions = []TaskOption{
-	{Name: "target", Label: "Target Directory", Type: "string", Required: true,
+	{Name: "target", Label: "Target Directory", Type: "string", Path: PathFolder, Required: true,
 		Description: "Directory whose files will be split into subfolders"},
 	{Name: "mode", Label: "Organize By", Type: "enum", Choices: []string{"alpha", "date"}, Default: "alpha",
 		Description: "alpha: bucket by the first character of the filename. date: bucket by file modification time"},

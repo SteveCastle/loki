@@ -43,6 +43,7 @@ func jobAPIHandler(deps *Dependencies) http.HandlerFunc {
 			"progress_done":  job.ProgressDone,
 			"progress_total": job.ProgressTotal,
 			"output_files":   job.OutputFiles,
+			"output_values":  job.OutputValues,
 			"created_at":     job.CreatedAt,
 			"started_at":     job.StartedAt,
 			"completed_at":   job.CompletedAt,

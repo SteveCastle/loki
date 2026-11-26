@@ -20,7 +20,7 @@ import (
 var cleanupOptions = []TaskOption{
 	{Name: "dry-run", Label: "Dry Run", Type: "bool",
 		Description: "Report what would be removed without deleting anything"},
-	{Name: "dir", Label: "Scope Directory", Type: "string",
+	{Name: "dir", Label: "Scope Directory", Type: "string", Path: PathFolder,
 		Description: "Only check media under this directory (recursive). Leave empty for the whole library."},
 	{Name: "max-missing-percent", Label: "Max Missing %", Type: "number", Default: media.DefaultCleanupMaxMissingPercent,
 		Description: "Per-volume guard: when more than this share of a volume's items are missing, the volume is skipped and reported instead of purged (a disconnected, moved, or renamed drive looks exactly like mass deletion). 100 disables the guard."},

@@ -47,6 +47,29 @@ describe('Enhance first (withAutoEnhance)', () => {
     expect(b[0].enhance?.seed).toBe(1234);
   });
 
+  it('works together with Upscale to 4K: the rewritten run still asks for the upscale', async () => {
+    const s = direct({ autoEnhance: true, upscale4k: true, variations: 1 });
+    const jobs = withAutoEnhance(buildJobs('direct', s, [IMG]).jobs, 'direct', s);
+    expect(jobs[0].enhance).toMatchObject({ prompt: '<Picture 1> waves at the camera', model: 'h3-video' });
+    expect(jobs[0].fields.upscale).toBe('4k');
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ jobId: 'enh-1' }) });
+    (global as any).fetch = fetchMock;
+    await submitJobs(jobs, { mediaServerBase: 'http://server', authToken: null });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://server/api/transform/enhance-prompt');
+    const body = JSON.parse(init.body);
+    // the run the server queues after the rewrite carries the option; the rewrite request itself does not
+    expect(body.then.fields.upscale).toBe('4k');
+    expect(body.upscale).toBeUndefined();
+    // and each box alone leaves the other's part out
+    const only4k = direct({ upscale4k: true, variations: 1 });
+    const plain = withAutoEnhance(buildJobs('direct', only4k, [IMG]).jobs, 'direct', only4k);
+    expect(plain[0].enhance).toBeUndefined();
+    expect(plain[0].fields.upscale).toBe('4k');
+    const onlyEnhance = direct({ autoEnhance: true, variations: 1 });
+    expect(withAutoEnhance(buildJobs('direct', onlyEnhance, [IMG]).jobs, 'direct', onlyEnhance)[0].fields.upscale).toBeUndefined();
+  });
+
   it('skips intents whose prompt has no guide', () => {
     const s = settingsFor('upscale', { autoEnhance: true });
     const { jobs } = buildJobs('upscale', s, [IMG]);

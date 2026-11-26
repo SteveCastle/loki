@@ -2380,24 +2380,50 @@ function ReviewView(props: FlowViewProps & { def: ReturnType<typeof intentById> 
         </div>
         <p className="ts-note">Uses the local GPU engine <code>{engineName(def.engine)}</code>. Nothing leaves your machine.</p>
         <div className="ts-footer">
+          {/* what happens around each run, on a row of its own so the Queue button keeps its width */}
+          {enhanceFor || def.engine === 'reshoot' ? (
+            <div className="ts-footer-options">
+            {enhanceFor ? (
+              <label
+                className="ts-enhance-first"
+                title={`Rewrite the prompt for ${enhanceFor.label} with the text model before each run, then run it with the rewrite. ${
+                  s.seedMode === 'fixed' ? 'The fixed seed gives the same rewrite every time.' : 'Each run gets its own random rewrite.'
+                }`}
+              >
+                <input type="checkbox" checked={s.autoEnhance} disabled={busy} onChange={(e) => props.onSettings({ autoEnhance: e.target.checked })} />
+                <GlyphSparkle /> Enhance first
+              </label>
+            ) : null}
+            {def.engine === 'reshoot' ? (
+              <label
+                className="ts-enhance-first"
+                title="When each video is done, queue a second job that re-makes it at 4K (fitted into 3840×2160): the video model re-draws the fine detail tile by tile. The video itself is kept; the 4K one lands beside it. Takes a few more minutes per 5 seconds of video."
+              >
+                <input type="checkbox" checked={s.upscale4k} disabled={busy} onChange={(e) => props.onSettings({ upscale4k: e.target.checked })} />
+                Upscale to 4K
+              </label>
+            ) : null}
+            {def.engine === 'reshoot' ? (
+              <label
+                className="ts-enhance-first"
+                title={`When each video is done${
+                  s.upscale4k ? ' and upscaled' : ''
+                }, queue a job that finds the faces and re-draws each one enlarged, with the first picture as the reference so it stays the same person; large faces get their eyes re-drawn instead. Fixes small faces that came out smeared. The video itself is kept; the fixed one lands beside it. About a minute per face per 5 seconds on screen.`}
+              >
+                <input type="checkbox" checked={s.fixFaces} disabled={busy} onChange={(e) => props.onSettings({ fixFaces: e.target.checked })} />
+                Fix faces
+              </label>
+            ) : null}
+            </div>
+          ) : null}
           <button type="button" className="ts-btn ghost" onClick={() => props.onPhase('shape')} disabled={busy}>
             ← Adjust
           </button>
           <button type="button" className="ts-btn primary big" onClick={props.onRun} disabled={busy || !!problem} title={problem || undefined} autoFocus>
             {busy ? 'Queuing…' : `Queue ${plan.jobCount > 1 ? `${plan.jobCount} jobs` : 'it'}`}
-            <kbd>Ctrl ⏎</kbd>
+            {/* (the longer label takes the hint's room beside Adjust; Ctrl+Enter works either way) */}
+            {plan.jobCount > 1 ? null : <kbd>Ctrl ⏎</kbd>}
           </button>
-          {enhanceFor ? (
-            <label
-              className="ts-enhance-first"
-              title={`Rewrite the prompt for ${enhanceFor.label} with the text model before each run, then run it with the rewrite. ${
-                s.seedMode === 'fixed' ? 'The fixed seed gives the same rewrite every time.' : 'Each run gets its own random rewrite.'
-              }`}
-            >
-              <input type="checkbox" checked={s.autoEnhance} disabled={busy} onChange={(e) => props.onSettings({ autoEnhance: e.target.checked })} />
-              <GlyphSparkle /> Enhance first
-            </label>
-          ) : null}
           {problem ? <span className="ts-footer-note">{problem}</span> : null}
         </div>
       </aside>

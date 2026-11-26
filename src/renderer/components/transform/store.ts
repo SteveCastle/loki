@@ -82,6 +82,8 @@ const REMEMBER_KEYS: Array<keyof TransformSettings> = [
   'aspect',
   'strength',
   'autoEnhance',
+  'upscale4k',
+  'fixFaces',
 ];
 
 export function loadRemembered(id: IntentId): Partial<TransformSettings> {

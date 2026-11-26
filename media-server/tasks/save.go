@@ -16,7 +16,7 @@ import (
 var saveOptions = []TaskOption{
 	{Name: "mode", Label: "Save Mode", Type: "enum", Choices: []string{"replace", "alongside", "folder"}, Default: "alongside", Description: "replace: overwrite original file, alongside: save next to original with suffix, folder: save to a specific directory"},
 	{Name: "suffix", Label: "Filename Suffix", Type: "string", Default: "_output", Description: "Suffix added before extension (alongside mode). e.g. _edited produces video_edited.mp4"},
-	{Name: "folder", Label: "Output Folder", Type: "string", Description: "Destination folder (folder mode only)"},
+	{Name: "folder", Label: "Output Folder", Type: "string", Path: PathFolder, Description: "Destination folder (folder mode only)"},
 }
 
 func saveTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {

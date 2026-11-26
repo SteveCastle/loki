@@ -77,13 +77,13 @@ import (
 var thumbnailCleanupOptions = []TaskOption{
 	{Name: "dry-run", Label: "Dry Run", Type: "bool",
 		Description: "Report which thumbnails would be deleted without removing anything"},
-	{Name: "dir", Label: "Scope Directory", Type: "string",
+	{Name: "dir", Label: "Scope Directory", Type: "string", Path: PathFolder,
 		Description: "Only consider thumbnails of files under this directory (recursive): files on disk plus paths other tables still reference. Leave empty to sweep the whole cache."},
 	{Name: "db", Label: "Additional Libraries", Type: "string",
 		Description: "Other library databases that share this thumbnail cache, ';'-separated. Their thumbnails are kept too."},
 	{Name: "discover", Label: "Discover Sibling Libraries", Type: "bool", Default: true,
 		Description: "Treat every SQLite database in the configured database's folder as a library sharing the cache (they do: the cache lives next to the database)"},
-	{Name: "manifest", Label: "Manifest File", Type: "string",
+	{Name: "manifest", Label: "Manifest File", Type: "string", Path: PathFile,
 		Description: "Write a TSV of every cache file and the libraries that need it to this path"},
 }
 

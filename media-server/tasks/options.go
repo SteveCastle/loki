@@ -16,7 +16,21 @@ type TaskOption struct {
 	Default     any      `json:"default,omitempty"`
 	Required    bool     `json:"required,omitempty"`
 	Description string   `json:"description,omitempty"`
+	// Path marks a string option that names something on disk: PathFolder,
+	// PathFile or PathFiles (one path per line). The workflow editor gives it
+	// a Browse button and a connector of that type instead of a text one.
+	Path string `json:"path,omitempty"`
+	// Kinds are the media kinds a PathFile / PathFiles option takes (image,
+	// video, audio); empty = any file.
+	Kinds []string `json:"kinds,omitempty"`
 }
+
+// TaskOption.Path values.
+const (
+	PathFolder = "folder"
+	PathFile   = "file"
+	PathFiles  = "files"
+)
 
 // ParseOptions extracts typed option values from a job's Arguments slice,
 // falling back to each option's default when the flag is absent.

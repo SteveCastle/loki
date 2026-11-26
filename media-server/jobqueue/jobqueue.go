@@ -172,6 +172,17 @@ type Job struct {
 	SourceFiles []string `json:"source_files"` // Parallel to OutputFiles: the original source for each output
 	WorkflowID  string   `json:"workflow_id"`  // Non-empty when job is part of a workflow
 
+	// Graph workflows (see bindings.go). Bindings route upstream outputs and
+	// fixed values into this job's input and options at claim time; when set
+	// they replace the legacy "append every dependency's outputs to the input".
+	// Final says where the result goes: FinalKeep, FinalTemp, or "" for the
+	// legacy rule (final when nothing depends on the job).
+	Bindings []InputBinding `json:"bindings,omitempty"`
+	Final    string         `json:"final,omitempty"`
+	// OutputValues are the job's named text results (a written prompt, a
+	// description): what its text output ports carry to the next node.
+	OutputValues map[string]string `json:"output_values,omitempty"`
+
 	// Item-level progress. Total is set once the job's input/query resolves to
 	// a concrete item list; Done advances as items finish (including skips).
 	// Both survive restarts so a resumed job renders where it left off.
@@ -249,6 +260,16 @@ type WorkflowTask struct {
 	Dependencies []string `json:"dependencies"` // IDs of other tasks in this workflow
 	PosX         float64  `json:"pos_x,omitempty"`
 	PosY         float64  `json:"pos_y,omitempty"`
+	// Set by the graph compiler (see InputBinding and Job.Final).
+	Bindings []InputBinding `json:"bindings,omitempty"`
+	Final    string         `json:"final,omitempty"`
+}
+
+// jobGraph is the jobs.graph column: a graph job's routing.
+type jobGraph struct {
+	Bindings []InputBinding    `json:"bindings,omitempty"`
+	Final    string            `json:"final,omitempty"`
+	Values   map[string]string `json:"values,omitempty"`
 }
 
 type Workflow struct {
@@ -367,6 +388,8 @@ func (q *Queue) createJobsTable() error {
 	// Run start (first claim). NULL on rows written before it existed; the
 	// loader falls back to claimed_at for those (no backfill UPDATE needed).
 	_, _ = q.Db.Exec("ALTER TABLE jobs ADD COLUMN started_at DATETIME")
+	// Graph workflow routing: JSON {"bindings":[...],"final":"keep|temp"}; NULL for ordinary jobs.
+	_, _ = q.Db.Exec("ALTER TABLE jobs ADD COLUMN graph TEXT")
 
 	return nil
 }
@@ -384,6 +407,11 @@ func (q *Queue) saveJobToDB(job *Job) error {
 	outputFilesJSON, _ := json.Marshal(job.OutputFiles)
 	sourceFilesJSON, _ := json.Marshal(job.SourceFiles)
 	resourcesJSON, _ := json.Marshal(job.Resources)
+	var graphJSON any
+	if len(job.Bindings) > 0 || job.Final != "" || len(job.OutputValues) > 0 {
+		b, _ := json.Marshal(jobGraph{Bindings: job.Bindings, Final: job.Final, Values: job.OutputValues})
+		graphJSON = string(b)
+	}
 
 	// Find position in job order
 	position := -1
@@ -399,8 +427,8 @@ func (q *Queue) saveJobToDB(job *Job) error {
 		id, command, arguments, input, original_input, host, stdout, dependencies, state,
 		created_at, claimed_at, completed_at, errored_at, job_order_position,
 		output_files, source_files, workflow_id, progress_done, progress_total, resources,
-		interrupt_count, started_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		interrupt_count, started_at, graph
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	_, err := q.Db.Exec(query,
 		job.ID,
@@ -425,6 +453,7 @@ func (q *Queue) saveJobToDB(job *Job) error {
 		string(resourcesJSON),
 		job.InterruptCount,
 		job.StartedAt,
+		graphJSON,
 	)
 	if err == nil {
 		q.noteSavedLocked(job.ID)
@@ -444,7 +473,7 @@ func (q *Queue) loadJobsFromDB() error {
 		   created_at, claimed_at, completed_at, errored_at, job_order_position,
 		   COALESCE(output_files, '[]'), COALESCE(source_files, '[]'), COALESCE(workflow_id, ''),
 		   COALESCE(progress_done, 0), COALESCE(progress_total, 0), COALESCE(resources, ''),
-		   COALESCE(interrupt_count, 0), started_at
+		   COALESCE(interrupt_count, 0), started_at, COALESCE(graph, '')
 	FROM jobs
 	ORDER BY job_order_position`
 
@@ -459,7 +488,7 @@ func (q *Queue) loadJobsFromDB() error {
 
 	for rows.Next() {
 		var job Job
-		var argumentsJSON, stdoutJSON, dependenciesJSON, outputFilesJSON, sourceFilesJSON, resourcesJSON string
+		var argumentsJSON, stdoutJSON, dependenciesJSON, outputFilesJSON, sourceFilesJSON, resourcesJSON, graphJSON string
 		var state int
 		var position int
 		var startedAt sql.NullTime
@@ -487,6 +516,7 @@ func (q *Queue) loadJobsFromDB() error {
 			&resourcesJSON,
 			&job.InterruptCount,
 			&startedAt,
+			&graphJSON,
 		)
 		if err != nil {
 			log.Printf("Error scanning job row: %v", err)
@@ -511,6 +541,12 @@ func (q *Queue) loadJobsFromDB() error {
 		}
 		if err := json.Unmarshal([]byte(resourcesJSON), &job.Resources); err != nil {
 			job.Resources = nil
+		}
+		if graphJSON != "" {
+			var g jobGraph
+			if err := json.Unmarshal([]byte(graphJSON), &g); err == nil {
+				job.Bindings, job.Final, job.OutputValues = g.Bindings, g.Final, g.Values
+			}
 		}
 
 		job.State = JobState(state)
@@ -703,6 +739,8 @@ func (q *Queue) AddWorkflow(w Workflow) ([]string, error) {
 		q.mu.Lock()
 		if job, ok := q.Jobs[id]; ok {
 			job.WorkflowID = workflowID
+			job.Bindings = task.Bindings
+			job.Final = task.Final
 			if err := q.saveJobToDB(job); err != nil {
 				log.Printf("Failed to save workflow ID to database: %v", err)
 			}
@@ -733,6 +771,7 @@ func (q *Queue) CopyJob(id string) (string, error) {
 	newJob.Stdout = []string{}
 	newJob.OutputFiles = []string{}
 	newJob.SourceFiles = []string{}
+	newJob.OutputValues = nil
 	newJob.State = StatePending
 	newJob.ProgressDone = 0
 	newJob.ProgressTotal = 0
@@ -804,25 +843,31 @@ func (q *Queue) ClaimJob() (*Job, error) {
 			job.markStarted(time.Now())
 			q.incRunningLocked(job)
 
-			// Construct effective input from OriginalInput and parent outputs
-			var inputBuilder strings.Builder
-			inputBuilder.WriteString(job.OriginalInput)
-			for _, depID := range job.Dependencies {
-				if depJob, ok := q.Jobs[depID]; ok {
-					// Prefer OutputFiles; fall back to Stdout for legacy tasks
-					source := depJob.OutputFiles
-					if len(source) == 0 {
-						source = depJob.Stdout
-					}
-					for _, line := range source {
-						if inputBuilder.Len() > 0 {
-							inputBuilder.WriteString("\n")
+			if len(job.Bindings) > 0 || job.Final != "" {
+				// A graph job: each input and bound option gets exactly the
+				// sources wired to it.
+				q.resolveBindingsLocked(job)
+			} else {
+				// Construct effective input from OriginalInput and parent outputs
+				var inputBuilder strings.Builder
+				inputBuilder.WriteString(job.OriginalInput)
+				for _, depID := range job.Dependencies {
+					if depJob, ok := q.Jobs[depID]; ok {
+						// Prefer OutputFiles; fall back to Stdout for legacy tasks
+						source := depJob.OutputFiles
+						if len(source) == 0 {
+							source = depJob.Stdout
 						}
-						inputBuilder.WriteString(line)
+						for _, line := range source {
+							if inputBuilder.Len() > 0 {
+								inputBuilder.WriteString("\n")
+							}
+							inputBuilder.WriteString(line)
+						}
 					}
 				}
+				job.Input = inputBuilder.String()
 			}
-			job.Input = inputBuilder.String()
 
 			// Save to database
 			if err := q.saveJobToDB(job); err != nil {
@@ -899,6 +944,7 @@ func (q *Queue) ErrorJob(id string) error {
 	if job.WorkflowID != "" {
 		q.cancelWorkflowDependentsLocked(id, job.WorkflowID)
 	}
+	q.workflowSettledLocked(job)
 
 	return nil
 }
@@ -975,6 +1021,7 @@ func (q *Queue) CancelJob(id string) error {
 	if err := q.saveJobToDB(job); err != nil {
 		log.Printf("Failed to save job cancellation to database: %v", err)
 	}
+	q.workflowSettledLocked(job)
 
 	err := serializeListUpdate("update", job)
 	if err != nil {
@@ -1323,6 +1370,7 @@ func (q *Queue) CompleteJob(id string) error {
 	if err := q.saveJobToDB(job); err != nil {
 		log.Printf("Failed to save job completion to database: %v", err)
 	}
+	q.workflowSettledLocked(job)
 
 	err := serializeListUpdate("update", job)
 	if err != nil {
@@ -1357,6 +1405,12 @@ func (q *Queue) JobSnapshot(id string, tail int) (Job, []string, bool) {
 	}
 	snap := *job
 	snap.OutputFiles = append([]string(nil), job.OutputFiles...)
+	if job.OutputValues != nil {
+		snap.OutputValues = make(map[string]string, len(job.OutputValues))
+		for k, v := range job.OutputValues {
+			snap.OutputValues[k] = v
+		}
+	}
 	lines := job.Stdout
 	if tail >= 0 && len(lines) > tail {
 		lines = lines[len(lines)-tail:]

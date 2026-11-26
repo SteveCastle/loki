@@ -42,6 +42,8 @@ func runFFmpegOnFiles(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex, buildA
 		return nil
 	}
 	_ = q.SetJobProgress(j.ID, 0, len(files))
+	var created []string
+	defer func() { broadcastMediaCreated(j.ID, created) }()
 
 	for done, src := range files {
 		select {
@@ -69,7 +71,16 @@ func runFFmpegOnFiles(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex, buildA
 		// Strip any existing .loki-temp from dir so chained jobs
 		// stay at the same depth instead of nesting.
 		outputDir := dir
-		if j.WorkflowID != "" {
+		if j.Final != "" {
+			// a graph node: beside the original when its result is kept, else its temp folder
+			d, err := graphOutputDir(j, abs)
+			if err != nil {
+				q.PushJobStdout(j.ID, "ffmpeg: failed to create temp dir: "+err.Error())
+				q.ErrorJob(j.ID)
+				return err
+			}
+			outputDir = d
+		} else if j.WorkflowID != "" {
 			originalDir := stripLokiTemp(abs)
 			outputDir = filepath.Join(originalDir, ".loki-temp", j.ID)
 			if err := os.MkdirAll(outputDir, 0755); err != nil {
@@ -80,6 +91,17 @@ func runFFmpegOnFiles(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex, buildA
 		}
 
 		args, outputPath := buildArgs(abs, outputDir, name, ext)
+		if j.Final == jobqueue.FinalKeep {
+			if _, err := os.Stat(outputPath); err == nil {
+				free := resolveConflict(outputPath)
+				for i := range args {
+					if args[i] == outputPath {
+						args[i] = free
+					}
+				}
+				outputPath = free
+			}
+		}
 
 		// Prepend -i <input>
 		finalArgs := append([]string{"-i", abs}, args...)
@@ -125,12 +147,41 @@ func runFFmpegOnFiles(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex, buildA
 		_ = cmd.Wait()
 		<-doneErr
 
+		if err := graphOutputDone(j, q, "ffmpeg", outputPath, &created); err != nil {
+			return err
+		}
 		q.PushJobStdout(j.ID, "ffmpeg: completed for "+base)
 		q.RegisterOutputFile(j.ID, outputPath, abs)
 		_ = q.SetJobProgress(j.ID, done+1, len(files))
 	}
 
 	q.CompleteJob(j.ID)
+	return nil
+}
+
+// graphOutputDone settles one output of a graph job (Job.Final set; any other
+// job is left as it always was). ffmpeg's exit status is not checked by these
+// tasks, so the file itself is the proof: a missing one fails the job rather
+// than handing a path that does not exist to the next node. A kept result is
+// added to the library and collected in created for the completion notice.
+func graphOutputDone(j *jobqueue.Job, q *jobqueue.Queue, tag, output string, created *[]string) error {
+	if j.Final == "" {
+		return nil
+	}
+	info, err := os.Stat(output)
+	if err != nil || info.Size() == 0 {
+		q.PushJobStdout(j.ID, tag+": no output produced: "+filepath.Base(output))
+		q.ErrorJob(j.ID)
+		return fmt.Errorf("%s: no output produced: %s", tag, output)
+	}
+	if j.Final == jobqueue.FinalKeep && q.Db != nil {
+		if err := insertMediaRecord(q.Db, output, info.Size()); err != nil {
+			q.PushJobStdout(j.ID, tag+": failed to add to library: "+err.Error())
+		}
+	}
+	if j.Final == jobqueue.FinalKeep {
+		*created = append(*created, output)
+	}
 	return nil
 }
 
@@ -162,6 +213,8 @@ func ffmpegTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 		return nil
 	}
 	_ = q.SetJobProgress(j.ID, 0, len(files))
+	var created []string
+	defer func() { broadcastMediaCreated(j.ID, created) }()
 
 	for idx, src := range files {
 		select {
@@ -190,7 +243,10 @@ func ffmpegTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 		// Strip any existing .loki-temp from dir so chained jobs
 		// stay at the same depth instead of nesting.
 		outputDir := dir
-		if j.WorkflowID != "" {
+		if j.Final == jobqueue.FinalKeep {
+			// a graph node keeping its result: beside the original
+			outputDir = stripLokiTemp(abs)
+		} else if j.WorkflowID != "" {
 			originalDir := stripLokiTemp(abs)
 			outputDir = filepath.Join(originalDir, ".loki-temp", j.ID)
 			if err := os.MkdirAll(outputDir, 0755); err != nil {
@@ -284,6 +340,9 @@ func ffmpegTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 		_ = cmd.Wait()
 		<-doneErr
 
+		if err := graphOutputDone(j, q, "ffmpeg", outputPath, &created); err != nil {
+			return err
+		}
 		q.PushJobStdout(j.ID, "ffmpeg: completed for "+base)
 		q.RegisterOutputFile(j.ID, outputPath, abs)
 		_ = q.SetJobProgress(j.ID, idx+1, len(files))

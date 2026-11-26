@@ -390,6 +390,28 @@ describe('the fast video model (FastH3 Omni)', () => {
     expect(runSummary('alive', { ...settingsFor('alive'), describe: 'a dog', reshootPasses: 1 })).toContain('one pass');
   });
 
+  it('Upscale to 4K asks the server for a second job after each video; image runs never do', () => {
+    expect(settingsFor('direct').upscale4k).toBe(false);
+    expect(buildJobs('direct', { ...settingsFor('direct'), prompt: 'x' }, [IMG], fixed).jobs[0].fields.upscale).toBeUndefined();
+    const up = buildJobs('alive', { ...settingsFor('alive'), describe: 'x', upscale4k: true }, [IMG, IMG2], fixed);
+    expect(up.jobs.map((j) => j.fields.upscale)).toEqual(['4k', '4k']);
+    expect(buildJobs('restore', { ...settingsFor('restore'), upscale4k: true }, [IMG], fixed).jobs[0].fields.upscale).toBeUndefined();
+    expect(runSummary('alive', { ...settingsFor('alive'), describe: 'a dog', upscale4k: true })).toContain('then 4K');
+    expect(runSummary('alive', { ...settingsFor('alive'), describe: 'a dog' })).not.toContain('4K');
+  });
+
+  it('Fix faces asks the server for a face pass after each video, alone or with the upscale', () => {
+    expect(settingsFor('direct').fixFaces).toBe(false);
+    expect(buildJobs('direct', { ...settingsFor('direct'), prompt: 'x' }, [IMG], fixed).jobs[0].fields.fixfaces).toBeUndefined();
+    const faces = buildJobs('direct', { ...settingsFor('direct'), prompt: 'x', fixFaces: true }, [IMG], fixed).jobs[0].fields;
+    expect(faces.fixfaces).toBe('1');
+    expect(faces.upscale).toBeUndefined();
+    const both = buildJobs('alive', { ...settingsFor('alive'), describe: 'x', fixFaces: true, upscale4k: true }, [IMG], fixed).jobs[0].fields;
+    expect([both.fixfaces, both.upscale]).toEqual(['1', '4k']);
+    expect(buildJobs('restore', { ...settingsFor('restore'), fixFaces: true }, [IMG], fixed).jobs[0].fields.fixfaces).toBeUndefined();
+    expect(runSummary('alive', { ...settingsFor('alive'), describe: 'a dog', fixFaces: true, upscale4k: true })).toMatch(/then 4K.*then faces/);
+  });
+
   it('the model never touches image runs', () => {
     expect(stepsForSettings('retouch', { quality: 'balanced', reshootModel: 'fast' })).toBe(25);
     const f = buildJobs('restore', { ...settingsFor('restore'), reshootModel: 'fast' }, [IMG], fixed).jobs[0].fields;

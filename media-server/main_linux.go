@@ -18,7 +18,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -1024,38 +1023,7 @@ func swipeManifestHandler() http.HandlerFunc {
 // Tasks handler â€“ lists all registered tasks/commands
 // -----------------------------------------------------------------------------
 
-// TaskInfo represents a task for the API response
-type TaskInfo struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-}
 
-func tasksHandler(deps *Dependencies) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "Use GET", http.StatusMethodNotAllowed)
-			return
-		}
-
-		taskMap := tasks.GetTasks()
-		taskList := make([]TaskInfo, 0, len(taskMap))
-
-		for _, t := range taskMap {
-			taskList = append(taskList, TaskInfo{
-				ID:   t.ID,
-				Name: t.Name,
-			})
-		}
-
-		// Sort by ID for consistent ordering
-		sort.Slice(taskList, func(i, j int) bool {
-			return taskList[i].ID < taskList[j].ID
-		})
-
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"tasks": taskList})
-	}
-}
 
 func editorHandler(deps *Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -1069,38 +1037,7 @@ func editorHandler(deps *Dependencies) http.HandlerFunc {
 	}
 }
 
-type WorkflowRequest struct {
-	Tasks []jobqueue.WorkflowTask `json:"tasks"`
-}
 
-func workflowHandler(deps *Dependencies) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "Use POST", http.StatusMethodNotAllowed)
-			return
-		}
-
-		var req WorkflowRequest
-		if err := readJSONBody(r, &req); err != nil {
-			http.Error(w, "bad json", http.StatusBadRequest)
-			return
-		}
-
-		workflow := jobqueue.Workflow{
-			Tasks: req.Tasks,
-		}
-
-		ids, err := deps.Queue.AddWorkflow(workflow)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"ids": ids})
-	}
-}
 
 // -----------------------------------------------------------------------------
 // Stats page handler
@@ -2485,6 +2422,8 @@ func main() {
 	mux.HandleFunc("/workflows/create", renderer.ApplyMiddlewares(workflowCreateHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/workflows/{id}", renderer.ApplyMiddlewares(workflowDetailHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/workflows/{id}/run", renderer.ApplyMiddlewares(workflowRunHandler(deps), renderer.RoleAdmin))
+	mux.HandleFunc("/api/workflows/browse", renderer.ApplyMiddlewares(workflowBrowseHandler(deps), renderer.RoleAdmin))
+	mux.HandleFunc("/api/workflows/probe", renderer.ApplyMiddlewares(workflowProbeHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/api/db/query", renderer.ApplyMiddlewares(dbQueryHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/api/config", renderer.ApplyMiddlewares(configGetAPIHandler(deps), renderer.RoleAdmin))
 

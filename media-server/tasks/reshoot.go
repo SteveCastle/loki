@@ -119,8 +119,10 @@ var reshootOptions = []TaskOption{
 	{Name: "noaudio", Label: "No Audio", Type: "bool", Default: false, Description: "Do not generate/mux audio"},
 	{Name: "novideoaudio", Label: "Ignore Video Soundtracks", Type: "bool", Default: false, Description: "Do not use the soundtracks of reference videos"},
 	{Name: "meta", Label: "Recipe (JSON)", Type: "string", Default: "", Description: "A JSON object stamped verbatim into the result's generation record as `meta` (the Transform flow's intent + settings, to rebuild a saved task from a result); dropped for engines too old to take it"},
+	{Name: "upscale", Label: "Upscale When Done", Type: "enum", Choices: append([]string{"off"}, upscaleSizes...), Default: "off", Description: "Queue an upscale of the finished video as a job of its own (the Upscale task): 4k, 2k or 1080p. The video itself is kept; the larger one lands beside it"},
+	{Name: "fixfaces", Label: "Fix Faces When Done", Type: "bool", Default: false, Description: "Queue a face and eye pass of the finished video as a job of its own (the Fix Faces task), after the upscale when there is one: small faces are re-drawn enlarged, with the first picture as the reference"},
 	{Name: "nolibrary", Label: "Keep Out of Library", Type: "bool", Default: false, Description: "Scratch output (the Scene editor's layers): write the result beside the input but don't add it to the library or jump the viewer to it"},
-	{Name: "refs", Label: "Extra References", Type: "string", Default: "", Description: "Extra reference images/videos/audio, one absolute path per line"},
+	{Name: "refs", Label: "Extra References", Type: "string", Path: PathFiles, Kinds: []string{PortImage, PortVideo, PortAudio}, Default: "", Description: "Extra reference images/videos/audio, one absolute path per line"},
 	{Name: "soundtrack", Label: "Sound Track", Type: "string", Default: "", Description: "An audio file or a video whose sound drives the result's sound, as <Audio 1> (the clips' own soundtracks are then left out); also counted out of the inputs"},
 	{Name: "soundstart", Label: "Sound Track Start (s)", Type: "number", Default: 0.0, Description: "Where in the sound track the video starts; the window is the video's length (each chunk of a long video hears its own part)"},
 	{Name: "soundkeep", Label: "Keep the Track's Sound", Type: "bool", Default: false, Description: "With a synced sound track: the result's sound is the track's own (exactly the window) instead of the generated one, so results made window after window join end to end into the original track"},
@@ -175,6 +177,12 @@ type reshootParams struct {
 	MotionCamera bool
 	// NoLibrary keeps a finished result out of the library (scratch work).
 	NoLibrary bool
+	// Upscale names the size ("4k", ...) a finished result is upscaled to by
+	// a job queued after this one (queueUpscaleAfter); empty = none.
+	Upscale string
+	// FixFaces queues the face and eye pass on the finished result
+	// (queueFixFacesAfter), after the upscale when there is one.
+	FixFaces bool
 	// Meta is the caller's recipe (JSON object) for the generation record;
 	// MetaFile, when set by the task, carries a long one instead.
 	Meta     string
@@ -208,6 +216,10 @@ func reshootParamsFromOptions(opts map[string]any) reshootParams {
 		NoLibrary:    optBool(opts, "nolibrary"),
 		Meta:         strings.TrimSpace(optString(opts, "meta")),
 	}
+	if u := strings.ToLower(strings.TrimSpace(optString(opts, "upscale"))); isUpscaleSize(u) {
+		p.Upscale = u
+	}
+	p.FixFaces = optBool(opts, "fixfaces")
 	if v, ok := opts["native"].(bool); ok {
 		p.Native = v
 	}
@@ -592,7 +604,7 @@ func reshootTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 		return jobqueue.ErrPaused
 	}
 
-	terminal := !q.HasDependents(j.ID)
+	terminal := q.OutputIsFinal(j.ID)
 	var created []string
 	defer func() {
 		if terminal && !p.NoLibrary {
@@ -670,6 +682,34 @@ func reshootTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 	q.PushJobStdout(j.ID, tag+": completed -> "+output)
 	q.RegisterOutputFile(j.ID, output, first)
 	created = append(created, output)
+	// the upscale is a job of its own after this one, on the finished file (in
+	// a workflow graph the result goes to the next node instead: wire an
+	// Upscale node there)
+	// (the face pass comes after the upscale when both are asked for: the
+	// faces are then re-drawn at the larger size; the upscale job queues it)
+	faceRef := ""
+	if len(images) > 0 {
+		faceRef = images[0]
+	}
+	switch {
+	case p.Upscale == "" && !p.FixFaces:
+	case !terminal:
+		q.PushJobStdout(j.ID, tag+": not upscaling or fixing the faces of an intermediate result (add those nodes after this one)")
+	case p.Upscale != "":
+		if id, err := queueUpscaleAfter(q, output, p.Upscale, p.Model, p.Dit, p.NoAudio, p.NoLibrary, p.FixFaces, faceRef); err != nil {
+			q.PushJobStdout(j.ID, tag+": could not queue the upscale: "+err.Error())
+		} else if p.FixFaces {
+			q.PushJobStdout(j.ID, fmt.Sprintf("%s: queued the %s upscale as job %s (the face pass follows it)", tag, p.Upscale, id))
+		} else {
+			q.PushJobStdout(j.ID, fmt.Sprintf("%s: queued the %s upscale as job %s", tag, p.Upscale, id))
+		}
+	default:
+		if id, err := queueFixFacesAfter(q, output, faceRef, p.Model, p.Dit, p.NoLibrary); err != nil {
+			q.PushJobStdout(j.ID, tag+": could not queue the face pass: "+err.Error())
+		} else {
+			q.PushJobStdout(j.ID, tag+": queued the face pass as job "+id)
+		}
+	}
 	_ = q.SetJobProgress(j.ID, units, units)
 	q.CompleteJob(j.ID)
 	return nil

@@ -18,7 +18,7 @@ import (
 )
 
 var loraDatasetOptions = []TaskOption{
-	{Name: "target", Label: "Target Directory", Type: "string", Required: true, Description: "Base directory for the LoRA dataset"},
+	{Name: "target", Label: "Target Directory", Type: "string", Path: PathFolder, Required: true, Description: "Base directory for the LoRA dataset"},
 	{Name: "name", Label: "LoRA Name", Type: "string", Required: true, Description: "Name of the LoRA dataset (used as subfolder name)"},
 	{Name: "prefix", Label: "Concept Prefix", Type: "string", Description: "Prefix prepended to each description caption"},
 	{Name: "model", Label: "Text Model", Type: "string", Description: "Text model for generating missing descriptions (default: the configured one)"},

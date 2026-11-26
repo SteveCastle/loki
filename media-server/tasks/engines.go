@@ -381,7 +381,7 @@ var reservations = struct {
 // jobEngine is the engine a queued job runs, for the claim gate ("" = none).
 func jobEngine(command string) string {
 	switch command {
-	case "reshoot":
+	case "reshoot", upscaleCommand, fixFacesCommand:
 		return "loki-reshoot"
 	case "retouch", "4kify":
 		return "loki-retouch"

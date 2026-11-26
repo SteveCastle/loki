@@ -146,15 +146,15 @@ func ResolveResources(command string, arguments []string, input string) []string
 	switch command {
 	case "describe", "transcribe", "embed", "autotag", "faces", textCaptureOp:
 		ops = []string{command}
-	case enhancePromptCommand:
+	case enhancePromptCommand, promptEnhanceCommand, generateTextCommand, judgeCommand:
 		// a text-model run like a describe: same buckets
 		ops = []string{"describe"}
-	case "retouch", "reshoot", "4kify":
+	case "retouch", "reshoot", "4kify", upscaleCommand, fixFacesCommand:
 		// Heavy local GPU diffusion run (~20 GB VRAM). Sent to worker pools
 		// it uses none of this machine (a hybrid run that lands on the local
 		// GPU holds the local engine lease instead, see engines.go).
 		engine := "loki-retouch"
-		if command == "reshoot" {
+		if command == "reshoot" || command == upscaleCommand || command == fixFacesCommand {
 			engine = "loki-reshoot"
 		}
 		if !engineRunsLocalOnly(engine) {

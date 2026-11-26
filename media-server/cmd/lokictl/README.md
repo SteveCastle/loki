@@ -239,6 +239,17 @@ lokictl workflow list
 lokictl workflow run <id> --input "C:/pics/new" --wait
 ```
 
+Workflows are node graphs (built in the server's Workflows page): `workflow get`
+returns one under `graph`, and `--dag FILE` takes a graph file as well as the
+old task-list format. A graph's media inputs that have no files of their own
+take `--input` (all of them) or `--set NAME=PATH` (one, by its name or node id):
+
+```bash
+lokictl workflow get <id> | jq .graph > wallpaper.json   # edit, then:
+lokictl workflow update <id> --dag wallpaper.json
+lokictl workflow run <id> --set Image=C:/pics/a.jpg --set Audio=C:/music/song.mp3 --wait
+```
+
 **Install a model dependency:**
 
 ```sh

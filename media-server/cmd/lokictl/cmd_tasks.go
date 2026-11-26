@@ -10,11 +10,32 @@ type taskOption struct {
 	Default     any      `json:"default,omitempty"`
 	Required    bool     `json:"required,omitempty"`
 	Description string   `json:"description,omitempty"`
+	// Path: the option names a folder, a file or files (a connector of that type in a graph).
+	Path  string   `json:"path,omitempty"`
+	Kinds []string `json:"kinds,omitempty"`
+}
+
+// taskPort is one typed connector of a task in a workflow graph.
+type taskPort struct {
+	Name        string   `json:"name"`
+	Label       string   `json:"label,omitempty"`
+	Type        string   `json:"type"`
+	Accepts     []string `json:"accepts,omitempty"`
+	Multi       bool     `json:"multi,omitempty"`
+	Count       string   `json:"count,omitempty"`
+	CountOption string   `json:"countOption,omitempty"`
+	Choices     []string `json:"choices,omitempty"`
 }
 
 type taskInfo struct {
-	ID      string       `json:"id"`
-	Name    string       `json:"name"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Category string `json:"category,omitempty"`
+	// Inputs and Outputs are the task's connectors in a workflow graph (the
+	// names `lokictl graph connect` takes); every option is one too, as an
+	// input by its name and an output as opt:NAME.
+	Inputs  []taskPort   `json:"inputs,omitempty"`
+	Outputs []taskPort   `json:"outputs,omitempty"`
 	Options []taskOption `json:"options"`
 }
 

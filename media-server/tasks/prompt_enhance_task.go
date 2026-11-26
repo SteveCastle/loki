@@ -159,15 +159,12 @@ func withArg(args []string, flag, value string) []string {
 // and, for a chunked one (a long video), each chunk's whole prompt (chunk 1's
 // as --prompt, the rest as --chunkprompts).
 func enhancedArgs(args []string, res EnhanceResult) []string {
+	prompt, chunkPrompts := enhancedPrompts(res)
+	args = withPrompt(args, prompt)
 	if len(res.Segments) == 0 {
-		return withPrompt(args, res.Prompt)
+		return args
 	}
-	prompts := make([]string, len(res.Segments))
-	for i, sg := range res.Segments {
-		prompts[i] = ComposeChunkPrompt(res.Prompt, sg, i)
-	}
-	args = withPrompt(args, prompts[0])
-	return withArg(args, "--chunkprompts", strings.Join(prompts[1:], "\n---\n"))
+	return withArg(args, "--chunkprompts", chunkPrompts)
 }
 
 // EnhanceJobState is GET /api/transform/enhance-prompt?job=ID's answer.

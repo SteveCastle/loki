@@ -57,7 +57,7 @@ import (
 var findDuplicatesOptions = []TaskOption{
 	{Name: "threshold", Label: "Similarity Threshold (%)", Type: "number", Default: 100.0,
 		Description: "Items whose visual similarity to a group's anchor is at least this percentage are grouped as duplicate candidates. 100 = visually identical (exact copies, re-encodes, resizes); lower to catch crops and edits"},
-	{Name: "target", Label: "Target Directory", Type: "string",
+	{Name: "target", Label: "Target Directory", Type: "string", Path: PathFolder,
 		Description: "Directory whose media to scan. Omit to pass a search query (--query/--query64), a newline-separated path list, or nothing at all to scan the whole library"},
 	{Name: "recursive", Label: "Recursive", Type: "bool",
 		Description: "Directory mode only: scan subdirectories too"},

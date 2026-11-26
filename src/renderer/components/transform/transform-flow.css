@@ -2179,6 +2179,31 @@
   user-select: none;
 }
 
+/* The review step's options sit on their own row above Adjust / Queue: any number of them never squeezes the button. */
+.ts-footer-options {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  padding-bottom: 2px;
+}
+
+.ts-footer .ts-btn {
+  white-space: nowrap;
+}
+
+/* Adjust and Queue stay side by side: a long label ("Queue 12 jobs") is shown without the shortcut hint (flow-view.tsx),
+   and the button never wraps or grows past the row. */
+.ts-footer .ts-btn.primary {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ts-enhance-first {
+  white-space: nowrap;
+}
+
 .ts-enhance-first input {
   margin: 0;
   cursor: inherit;

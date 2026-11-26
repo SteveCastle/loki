@@ -130,6 +130,54 @@ func (q *Queue) DeleteWorkflow(id string) error {
 	return nil
 }
 
+// WorkflowDoc is a saved workflow as stored: Doc is the dag column verbatim,
+// either a graph object (the node editor's format, compiled by the tasks
+// package) or the old format's JSON array of tasks.
+type WorkflowDoc struct {
+	ID   string
+	Name string
+	Doc  json.RawMessage
+}
+
+// GetWorkflowDoc retrieves a saved workflow without interpreting its document.
+func (q *Queue) GetWorkflowDoc(id string) (*WorkflowDoc, error) {
+	var w WorkflowDoc
+	var doc string
+	err := q.Db.QueryRow("SELECT id, name, dag FROM workflows WHERE id = ?", id).Scan(&w.ID, &w.Name, &doc)
+	if err == sql.ErrNoRows {
+		return nil, fmt.Errorf("workflow not found: %s", id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	w.Doc = json.RawMessage(doc)
+	return &w, nil
+}
+
+// CreateWorkflowDoc persists a new workflow whose document the caller has
+// already validated (a graph).
+func (q *Queue) CreateWorkflowDoc(name string, doc json.RawMessage) (*WorkflowDoc, error) {
+	id := uuid.NewString()
+	if _, err := q.Db.Exec("INSERT INTO workflows (id, name, dag) VALUES (?, ?, ?)", id, name, string(doc)); err != nil {
+		return nil, err
+	}
+	return &WorkflowDoc{ID: id, Name: name, Doc: doc}, nil
+}
+
+// UpdateWorkflowDoc replaces a saved workflow's name and (validated) document.
+func (q *Queue) UpdateWorkflowDoc(id, name string, doc json.RawMessage) error {
+	result, err := q.Db.Exec("UPDATE workflows SET name = ?, dag = ? WHERE id = ?", name, string(doc), id)
+	if err != nil {
+		return err
+	}
+	if rows, err := result.RowsAffected(); err != nil {
+		return err
+	} else if rows == 0 {
+		return fmt.Errorf("workflow not found: %s", id)
+	}
+	return nil
+}
+
 // validateDAG checks that a DAG is well-formed.
 func validateDAG(dag []WorkflowTask) error {
 	if len(dag) == 0 {

@@ -17,7 +17,10 @@ type Task struct {
 	ID      string       `json:"id"`
 	Name    string       `json:"name"`
 	Options []TaskOption `json:"options"`
-	Fn      TaskFn       `json:"-"`
+	// IO is the task's typed inputs and outputs (ports.go): what a workflow
+	// graph can wire into it and take from it.
+	IO TaskIO `json:"io"`
+	Fn TaskFn `json:"-"`
 }
 
 type TaskMap map[string]Task
@@ -53,36 +56,37 @@ func init() {
 	registerBuiltinItemOps()
 
 	// Register built-in tasks
-	RegisterTask("wait", "Wait", nil, waitFn)
-	RegisterTask("remove", "Remove Media", nil, removeFromDB)
-	RegisterTask("cleanup", "Clean Up Missing Media", cleanupOptions, cleanUpFn)
-	RegisterTask("thumbnail-cleanup", "Clean Up Orphaned Thumbnails", thumbnailCleanupOptions, thumbnailCleanupTask)
-	RegisterTask("autotag", "Auto Tag (ONNX)", itemOpTaskOptions("autotag"), makeItemOpTaskFn("autotag"))
-	RegisterTask("embed", "Visual Embedding (ONNX)", itemOpTaskOptions("embed"), makeItemOpTaskFn("embed"))
-	RegisterTask("describe", "Generate Descriptions", itemOpTaskOptions("describe"), makeItemOpTaskFn("describe"))
-	RegisterTask(textCaptureOp, "Capture Text (transcribe and translate image text)", itemOpTaskOptions(textCaptureOp), makeItemOpTaskFn(textCaptureOp))
-	RegisterTask("transcribe", "Generate Transcripts", itemOpTaskOptions("transcribe"), makeItemOpTaskFn("transcribe"))
-	RegisterTask("hash", "Generate Hashes", itemOpTaskOptions("hash"), makeItemOpTaskFn("hash"))
-	RegisterTask("dimensions", "Generate Dimensions", itemOpTaskOptions("dimensions"), makeItemOpTaskFn("dimensions"))
-	RegisterTask("process", "Process Media (Combined Ops)", processTaskOptions(), processTask)
-	RegisterTask("faces", "Detect Faces (ONNX)", itemOpTaskOptions("faces"), makeItemOpTaskFn("faces"))
-	RegisterTask("faces-cluster", "Cluster Faces into People", nil, facesClusterTask)
-	RegisterTask("assign-person", "Assign Person to Media", assignPersonOptions, assignPersonTask)
+	RegisterTaskIO("wait", "Wait", taskIO(CatOther, nil), nil, waitFn)
+	RegisterTaskIO("remove", "Remove Media", TaskIO{Category: CatLibrary, Inputs: ins(filesIn(PortMedia, "items")), Library: true}, nil, removeFromDB)
+	RegisterTaskIO("cleanup", "Clean Up Missing Media", taskIO(CatLibrary, nil), cleanupOptions, cleanUpFn)
+	RegisterTaskIO("thumbnail-cleanup", "Clean Up Orphaned Thumbnails", taskIO(CatLibrary, nil), thumbnailCleanupOptions, thumbnailCleanupTask)
+	RegisterTaskIO("autotag", "Auto Tag (ONNX)", libraryIO(PortMedia), itemOpTaskOptions("autotag"), makeItemOpTaskFn("autotag"))
+	RegisterTaskIO("embed", "Visual Embedding (ONNX)", libraryIO(PortMedia), itemOpTaskOptions("embed"), makeItemOpTaskFn("embed"))
+	RegisterTaskIO("describe", "Generate Descriptions", libraryIO(PortMedia), itemOpTaskOptions("describe"), makeItemOpTaskFn("describe"))
+	RegisterTaskIO(textCaptureOp, "Capture Text (transcribe and translate image text)", libraryIO(PortImage), itemOpTaskOptions(textCaptureOp), makeItemOpTaskFn(textCaptureOp))
+	RegisterTaskIO("transcribe", "Generate Transcripts", libraryIO(PortMedia, PortVideo, PortAudio), itemOpTaskOptions("transcribe"), makeItemOpTaskFn("transcribe"))
+	RegisterTaskIO("hash", "Generate Hashes", libraryIO(PortMedia), itemOpTaskOptions("hash"), makeItemOpTaskFn("hash"))
+	RegisterTaskIO("dimensions", "Generate Dimensions", libraryIO(PortMedia), itemOpTaskOptions("dimensions"), makeItemOpTaskFn("dimensions"))
+	RegisterTaskIO("process", "Process Media (Combined Ops)", libraryIO(PortMedia), processTaskOptions(), processTask)
+	RegisterTaskIO("faces", "Detect Faces (ONNX)", libraryIO(PortMedia), itemOpTaskOptions("faces"), makeItemOpTaskFn("faces"))
+	RegisterTaskIO("faces-cluster", "Cluster Faces into People", taskIO(CatLibrary, nil), nil, facesClusterTask)
+	RegisterTaskIO("assign-person", "Assign Person to Media", TaskIO{Category: CatLibrary, Inputs: ins(filesIn(PortMedia, "items")), Library: true}, assignPersonOptions, assignPersonTask)
 
 	// Legacy alias: maps --type onto the split-out ops above.
-	RegisterTask("metadata", "Generate Metadata (Legacy)", metadataOptions, metadataTask)
-	RegisterTask("hls", "HLS Transcode", hlsOptions, hlsTask)
-	RegisterTask("move", "Move Media Files", moveOptions, moveTask)
-	RegisterTask("split-dir", "Split Directory into Subfolders", splitDirOptions, splitDirTask)
+	RegisterTaskIO("metadata", "Generate Metadata (Legacy)", libraryIO(PortMedia), metadataOptions, metadataTask)
+	RegisterTaskIO("hls", "HLS Transcode", TaskIO{Category: CatLibrary, Inputs: ins(filesIn(PortVideo, "video")), Outputs: []Port{outEach(PortFile, "playlist")}, Library: true}, hlsOptions, hlsTask)
+	RegisterTaskIO("move", "Move Media Files", TaskIO{Category: CatFiles, Inputs: ins(filesIn(PortMedia, "items")), Outputs: []Port{outEach(PortMedia, "moved")}, Library: true}, moveOptions, moveTask)
+	// (the folder it splits is its Target Directory option: a folder connector)
+	RegisterTaskIO("split-dir", "Split Directory into Subfolders", taskIO(CatFiles, nil, outMany(PortMedia, "moved")), splitDirOptions, splitDirTask)
 	// Two deliberately different duplicate tasks: "dedupe" acts (exact byte
 	// copies are merged and deleted on the spot); "find-duplicates" only
 	// proposes (visually similar items become review groups for the
 	// Duplicates panel, where the user decides what to merge).
-	RegisterTask("dedupe", "Deduplicate Exact Copies (Merge + Delete)", dedupeOptions, dedupeTask)
-	RegisterTask("find-duplicates", "Find Duplicate Candidates (Review Only)", findDuplicatesOptions, findDuplicatesTask)
-	RegisterTask("merge-duplicates", "Merge All Duplicate Groups (Accept Review)", mergeDuplicatesOptions, mergeDuplicatesTask)
-	RegisterTask("ingest", "Ingest Media Files", ingestOptions, ingestTask)
-	RegisterTask("lora-dataset", "Create LoRA Dataset", loraDatasetOptions, loraDatasetTask)
+	RegisterTaskIO("dedupe", "Deduplicate Exact Copies (Merge + Delete)", taskIO(CatLibrary, ins(filesIn(PortMedia, "items"))), dedupeOptions, dedupeTask)
+	RegisterTaskIO("find-duplicates", "Find Duplicate Candidates (Review Only)", taskIO(CatLibrary, ins(filesIn(PortMedia, "items"))), findDuplicatesOptions, findDuplicatesTask)
+	RegisterTaskIO("merge-duplicates", "Merge All Duplicate Groups (Accept Review)", taskIO(CatLibrary, nil), mergeDuplicatesOptions, mergeDuplicatesTask)
+	RegisterTaskIO("ingest", "Ingest Media Files", TaskIO{Category: CatLibrary, Inputs: ins(ingestIn), Outputs: []Port{outMany(PortMedia, "items")}, Library: true}, ingestOptions, ingestTask)
+	RegisterTaskIO("lora-dataset", "Create LoRA Dataset", taskIO(CatFiles, ins(filesIn(PortMedia, "items")), outMany(PortImage, "images")), loraDatasetOptions, loraDatasetTask)
 
 	// Host resolvers. Each entry maps a task command to its concurrency
 	// bucket so jobqueue can rate-limit work per resource. Tasks without
@@ -100,6 +104,11 @@ func init() {
 	RegisterHostResolver(textCaptureOp, visionHost)
 	// The Transform flow's Enhance rewrite: one text-model run, queued like a describe.
 	RegisterHostResolver(enhancePromptCommand, visionHost)
+	// The workflow graph's text nodes: the same text-model runs.
+	RegisterHostResolver(promptEnhanceCommand, visionHost)
+	RegisterHostResolver(generateTextCommand, visionHost)
+	// The graph's judge: a text-model run that looks at pictures.
+	RegisterHostResolver(judgeCommand, visionHost)
 	RegisterHostResolver("transcribe", visionHost)
 	// A combined job may include LLM ops, so it conservatively takes the
 	// inference bucket (a hash-only combined run parking there is harmless).
@@ -131,6 +140,8 @@ func init() {
 	gpuDiffusion := func(string) string { return HostBucketGPUDiffusion }
 	RegisterHostResolver("retouch", gpuDiffusion)
 	RegisterHostResolver("reshoot", gpuDiffusion)
+	RegisterHostResolver(upscaleCommand, gpuDiffusion)
+	RegisterHostResolver(fixFacesCommand, gpuDiffusion)
 	RegisterHostResolver("train-lora", gpuDiffusion)
 	RegisterHostResolver("dream", gpuDiffusion)
 	RegisterHostResolver("4kify", gpuDiffusion)
@@ -142,50 +153,147 @@ func init() {
 	// A Recolour's base coat runs SAM: never beside a diffusion run for VRAM.
 	RegisterHostResolver("scene-recolour", gpuDiffusion)
 
-	RegisterTask("ffmpeg", "ffmpeg", ffmpegCustomOptions, ffmpegTask)
-	RegisterTask("ffmpeg-scale", "FFmpeg Scale", ffmpegScaleOptions, ffmpegScaleTask)
-	RegisterTask("ffmpeg-convert", "FFmpeg Convert", ffmpegConvertOptions, ffmpegConvertTask)
-	RegisterTask("ffmpeg-extract-audio", "FFmpeg Extract Audio", ffmpegExtractAudioOptions, ffmpegExtractAudioTask)
-	RegisterTask("ffmpeg-extract-audio-clip", "FFmpeg Extract Audio Clip", ffmpegExtractAudioClipOptions, ffmpegExtractAudioClipTask)
-	RegisterTask("ffmpeg-screenshot", "FFmpeg Screenshot", ffmpegScreenshotOptions, ffmpegScreenshotTask)
-	RegisterTask("ffmpeg-thumbnail", "FFmpeg Thumbnail", ffmpegThumbnailOptions, ffmpegThumbnailTask)
-	RegisterTask("ffmpeg-reverse", "FFmpeg Reverse", nil, ffmpegReverseTask)
-	RegisterTask("ffmpeg-speed", "FFmpeg Speed", ffmpegSpeedOptions, ffmpegSpeedTask)
-	RegisterTask("ffmpeg-grayscale", "FFmpeg Grayscale", nil, ffmpegGrayscaleTask)
-	RegisterTask("ffmpeg-blur", "FFmpeg Blur", ffmpegBlurOptions, ffmpegBlurTask)
-	RegisterTask("ffmpeg-resize", "FFmpeg Resize", ffmpegResizeOptions, ffmpegResizeTask)
-	RegisterTask("ffmpeg-crop", "FFmpeg Crop", ffmpegCropOptions, ffmpegCropTask)
-	RegisterTask("ffmpeg-rotate", "FFmpeg Rotate", ffmpegRotateOptions, ffmpegRotateTask)
-	RegisterTask("retouch", "Retouch (AI image edit)", retouchOptions, retouchTask)
-	RegisterTask("reshoot", "Reshoot (AI video)", reshootOptions, reshootTask)
-	RegisterTask("train-lora", "Train LoRA (MOSS-Image)", trainLoraOptions, trainLoraTask)
+	RegisterTaskIO("ffmpeg", "ffmpeg", ffmpegIO(PortMedia, PortMedia), ffmpegCustomOptions, ffmpegTask)
+	RegisterTaskIO("ffmpeg-scale", "FFmpeg Scale", ffmpegIO(PortMedia, PortMedia), ffmpegScaleOptions, ffmpegScaleTask)
+	RegisterTaskIO("ffmpeg-convert", "FFmpeg Convert", ffmpegIO(PortMedia, PortMedia), ffmpegConvertOptions, ffmpegConvertTask)
+	RegisterTaskIO("ffmpeg-extract-audio", "FFmpeg Extract Audio", ffmpegIO(PortMedia, PortAudio, PortVideo, PortAudio), ffmpegExtractAudioOptions, ffmpegExtractAudioTask)
+	RegisterTaskIO("ffmpeg-extract-audio-clip", "FFmpeg Extract Audio Clip", ffmpegIO(PortMedia, PortAudio, PortVideo, PortAudio), ffmpegExtractAudioClipOptions, ffmpegExtractAudioClipTask)
+	RegisterTaskIO("ffmpeg-screenshot", "FFmpeg Screenshot", ffmpegIO(PortVideo, PortImage), ffmpegScreenshotOptions, ffmpegScreenshotTask)
+	RegisterTaskIO("ffmpeg-thumbnail", "FFmpeg Thumbnail", ffmpegIO(PortVideo, PortImage), ffmpegThumbnailOptions, ffmpegThumbnailTask)
+	RegisterTaskIO("ffmpeg-reverse", "FFmpeg Reverse", ffmpegIO(PortVideo, PortVideo), nil, ffmpegReverseTask)
+	RegisterTaskIO("ffmpeg-speed", "FFmpeg Speed", ffmpegIO(PortVideo, PortVideo), ffmpegSpeedOptions, ffmpegSpeedTask)
+	RegisterTaskIO("ffmpeg-grayscale", "FFmpeg Grayscale", ffmpegIO(PortMedia, PortMedia, PortImage, PortVideo), nil, ffmpegGrayscaleTask)
+	RegisterTaskIO("ffmpeg-blur", "FFmpeg Blur", ffmpegIO(PortMedia, PortMedia, PortImage, PortVideo), ffmpegBlurOptions, ffmpegBlurTask)
+	RegisterTaskIO("ffmpeg-resize", "FFmpeg Resize", ffmpegIO(PortMedia, PortMedia, PortImage, PortVideo), ffmpegResizeOptions, ffmpegResizeTask)
+	RegisterTaskIO("ffmpeg-crop", "FFmpeg Crop", ffmpegIO(PortMedia, PortMedia, PortImage, PortVideo), ffmpegCropOptions, ffmpegCropTask)
+	RegisterTaskIO("ffmpeg-rotate", "FFmpeg Rotate", ffmpegIO(PortMedia, PortMedia, PortImage, PortVideo), ffmpegRotateOptions, ffmpegRotateTask)
+	RegisterTaskIO("retouch", "Retouch (AI image edit)", retouchIO, retouchOptions, retouchTask)
+	RegisterTaskIO("reshoot", "Reshoot (AI video)", reshootIO, reshootOptions, reshootTask)
+	RegisterTaskIO(upscaleCommand, "Upscale Video (AI, to 4K)", upscaleIO, upscaleOptions, upscaleTask)
+	RegisterTaskIO(fixFacesCommand, "Fix Faces and Eyes (AI video)", fixFacesIO, fixFacesOptions, fixFacesTask)
+	RegisterTaskIO("train-lora", "Train LoRA (MOSS-Image)", taskIO(CatGenerate, ins(filesIn(PortImage, "images")), out(PortFile, "lora")), trainLoraOptions, trainLoraTask)
 	// Text-to-image ships only in builds made with `-tags dream` (features.Dream).
 	if features.Dream {
-		RegisterTask("dream", "Dream (AI image from a prompt)", dreamOptions, dreamTask)
+		RegisterTaskIO("dream", "Dream (AI image from a prompt)", dreamIO, dreamOptions, dreamTask)
 	}
-	RegisterTask("splat", "Gaussian Splat (3D scene)", splatOptions, splatTask)
-	RegisterTask("scene-render", "Render Scene", sceneRenderOptions, sceneRenderTask)
-	RegisterTask("scene-lock", "Lock Scene Motion Edges", sceneLockOptions, sceneLockTask)
-	RegisterTask("scene-heal-merge", "Merge Healed Scene Seam", sceneHealMergeOptions, sceneHealMergeTask)
-	RegisterTask("scene-track", "Track Scene Roto", sceneTrackOptions, sceneTrackTask)
-	RegisterTask("scene-recolour", "Recolour Scene Base Coat", sceneRecolourOptions, sceneRecolourTask)
+	RegisterTaskIO("splat", "Gaussian Splat (3D scene)", taskIO(CatGenerate, ins(filesIn(PortMedia, "video or photos", PortVideo, PortImage)), out(PortFile, "splat")), splatOptions, splatTask)
+	RegisterTaskIO("scene-render", "Render Scene", internalIO, sceneRenderOptions, sceneRenderTask)
+	RegisterTaskIO("scene-lock", "Lock Scene Motion Edges", internalIO, sceneLockOptions, sceneLockTask)
+	RegisterTaskIO("scene-heal-merge", "Merge Healed Scene Seam", internalIO, sceneHealMergeOptions, sceneHealMergeTask)
+	RegisterTaskIO("scene-track", "Track Scene Roto", internalIO, sceneTrackOptions, sceneTrackTask)
+	RegisterTaskIO("scene-recolour", "Recolour Scene Base Coat", internalIO, sceneRecolourOptions, sceneRecolourTask)
 	// Deprecated alias of retouch --preset 4kify|4kify-phone (saved workflows).
-	RegisterTask("4kify", "4K Upscale + Outpaint", fourKifyOptions, fourKifyTask)
-	RegisterTask("ffmpeg-caption","FFmpeg Caption", ffmpegCaptionOptions, ffmpegCaptionTask)
-	RegisterTask("ffmpeg-thumbsheet", "FFmpeg Thumbnail Sheet", ffmpegThumbSheetOptions, ffmpegThumbSheetTask)
+	RegisterTaskIO("4kify", "4K Upscale + Outpaint", taskIO(CatInternal, ins(filesIn(PortMedia, "images", PortImage, PortVideo)), outEach(PortImage, "image")), fourKifyOptions, fourKifyTask)
+	RegisterTaskIO("ffmpeg-caption", "FFmpeg Caption", taskIO(CatFFmpeg, ins(filesIn(PortVideo, "video"), textIn("text", "caption")), outEach(PortVideo, "video")), ffmpegCaptionOptions, ffmpegCaptionTask)
+	RegisterTaskIO("ffmpeg-thumbsheet", "FFmpeg Thumbnail Sheet", ffmpegIO(PortVideo, PortImage), ffmpegThumbSheetOptions, ffmpegThumbSheetTask)
 
-	RegisterTask(enhancePromptCommand, "Enhance Prompt", nil, enhancePromptTask)
-	RegisterTask("save", "Save File", saveOptions, saveTask)
+	RegisterTaskIO(enhancePromptCommand, "Enhance Prompt", internalIO, nil, enhancePromptTask)
+	RegisterTaskIO(promptEnhanceCommand, "Enhance Prompt", promptEnhanceIO, promptEnhanceOptions, promptEnhanceTask)
+	RegisterTaskIO(generateTextCommand, "Generate Text", generateTextIO, generateTextOptions, generateTextTask)
+	RegisterTaskIO(judgeCommand, "Judge (retry on fail)", judgeIO, judgeOptions, judgeTask)
+	RegisterTaskIO(videoFramesCommand, "Split into Frames (video or gif)", videoFramesIO, videoFramesOptions, videoFramesTask)
+	RegisterTaskIO(framesToVideoCommand, "Frames to Video", framesToVideoIO, framesToVideoOptions, framesToVideoTask)
+	RegisterTaskIO(audioWindowCommand, "Audio Window (cut a range of a track)", audioWindowIO, audioWindowOptions, audioWindowTask)
+	RegisterTaskIO("save", "Save File", taskIO(CatFiles, ins(filesIn(PortFile, "files")), outEach(PortFile, "saved")), saveOptions, saveTask)
 }
 
-func RegisterTask(id, name string, options []TaskOption, fn TaskFn) {
+// RegisterTaskIO registers a task with its typed inputs and outputs. This is
+// how every built-in task is declared: the ports are part of the declaration,
+// so the workflow graph always knows what a task reads and produces.
+func RegisterTaskIO(id, name string, io TaskIO, options []TaskOption, fn TaskFn) {
+	options = pathOptions(io, options)
 	tasks[id] = Task{
 		ID:      id,
 		Name:    name,
 		Options: options,
+		IO:      io,
 		Fn:      fn,
 	}
 }
+
+// RegisterTask registers a task without a declaration: it gets a raw input
+// and a file output (genericIO). Prefer RegisterTaskIO.
+func RegisterTask(id, name string, options []TaskOption, fn TaskFn) {
+	RegisterTaskIO(id, name, genericIO(), options, fn)
+}
+
+// GetTask returns one registered task.
+func GetTask(id string) (Task, bool) {
+	t, ok := tasks[id]
+	return t, ok
+}
+
+// pathOptions marks the options a declared input port fills as the file or
+// folder options they are (TaskOption.Path), so the port and the option are
+// one thing everywhere: one connector, one field with a Browse button.
+func pathOptions(io TaskIO, options []TaskOption) []TaskOption {
+	var out []TaskOption
+	for _, p := range io.Inputs {
+		if p.Name == PrimaryPort || !isFileType(p.Type) {
+			continue
+		}
+		for i, o := range options {
+			if o.Name != p.Name || o.Path != "" || (o.Type != "string" && o.Type != "") {
+				continue
+			}
+			if out == nil {
+				out = append([]TaskOption{}, options...)
+			}
+			switch {
+			case p.Type == PortFolder:
+				out[i].Path = PathFolder
+			case p.Multi:
+				out[i].Path = PathFiles
+			default:
+				out[i].Path = PathFile
+			}
+			if p.Type != PortFolder {
+				out[i].Kinds = p.AcceptedKinds()
+			}
+		}
+	}
+	if out == nil {
+		return options
+	}
+	return out
+}
+
+// internalIO: steps other features queue for themselves, not for graphs.
+var internalIO = taskIO(CatInternal, ins(rawIn("input")), outEach(PortFile, "output"))
+
+// ingestIn: what an ingest reads: files, folders to scan, or URLs to fetch.
+var ingestIn = Port{Name: PrimaryPort, Label: "paths or URLs", Type: PortFile, Multi: true,
+	Accepts: []string{PortImage, PortVideo, PortAudio, PortFile, PortFolder, PortText}}
+
+// retouchIO: pictures in (a video gives one frame), one edited picture each.
+var retouchIO = taskIO(CatGenerate,
+	ins(
+		filesIn(PortMedia, "images", PortImage, PortVideo),
+		optFiles("refs", "references", PortImage),
+		textIn("prompt", "prompt"),
+	),
+	outEach(PortImage, "image"))
+
+// reshootIO: every input file is a reference of ONE video; the tracks and the
+// prompt are separate connectors.
+var reshootIO = taskIO(CatGenerate,
+	ins(
+		filesIn(PortMedia, "references"),
+		textIn("prompt", "prompt"),
+		optFile("soundtrack", "sound track", PortAudio, PortAudio, PortVideo),
+		optFile("motiontrack", "motion track", PortVideo),
+	),
+	out(PortVideo, "video"))
+
+// dreamIO: text to image; input pictures are reimagined one by one.
+var dreamIO = taskIO(CatGenerate,
+	ins(
+		filesIn(PortImage, "images"),
+		textIn("prompt", "prompt"),
+		optFile("mask", "mask", PortImage),
+	),
+	// one picture per input picture (one with none), times Count
+	Port{Name: "output", Label: "image", Type: PortImage, Count: CountEach, CountOption: "count"})
 
 func GetTasks() TaskMap {
 	return tasks
@@ -207,12 +315,13 @@ var gracefulPauseTasks = map[string]bool{
 	"merge-duplicates": true, "lora-dataset": true,
 	// train-lora polls PauseRequested every 2 s and has loki-tune checkpoint and exit (resume continues from it)
 	"train-lora": true,
-	"ffmpeg": true, "ffmpeg-scale": true, "ffmpeg-convert": true,
+	"ffmpeg":     true, "ffmpeg-scale": true, "ffmpeg-convert": true,
 	"ffmpeg-extract-audio": true, "ffmpeg-extract-audio-clip": true,
 	"ffmpeg-screenshot": true, "ffmpeg-thumbnail": true, "ffmpeg-reverse": true,
 	"ffmpeg-speed": true, "ffmpeg-grayscale": true, "ffmpeg-blur": true,
 	"ffmpeg-resize": true, "ffmpeg-crop": true, "ffmpeg-rotate": true,
 	"ffmpeg-caption": true, "ffmpeg-thumbsheet": true,
+	audioWindowCommand: true, videoFramesCommand: true,
 }
 
 // PausesGracefully reports whether a pause of a running job with this command

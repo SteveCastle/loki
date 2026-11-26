@@ -42,10 +42,10 @@ var dreamOptions = []TaskOption{
 	{Name: "seed", Label: "Seed", Type: "number", Default: -1.0, Description: "Noise seed; -1 = random (logged)"},
 	{Name: "count", Label: "Count", Type: "number", Default: 1.0, Description: "Images to make (1-8; consecutive seeds, one model load)"},
 	{Name: "model", Label: "Model", Type: "string", Default: "", Description: "The diffusion model, by file name (one of GET /api/dream/models: Kromoss, a MOSS-Image fine-tune, Krea 2, FLUX.2 klein, Anima or an SDXL checkpoint); empty = the server's dreamModel setting, else Kromoss"},
-	{Name: "loras", Label: "LoRAs", Type: "string", Default: "", Description: "LoRA files, one per line, each optionally path:scale"},
+	{Name: "loras", Label: "LoRAs", Type: "string", Path: PathFiles, Default: "", Description: "LoRA files, one per line, each optionally path:scale"},
 	{Name: "strength", Label: "Strength", Type: "number", Default: 0.8, Description: "With an input image: how much is redrawn (0 = nothing, 1 = everything; the composition survives up to about 0.9)"},
 	{Name: "mask", Label: "Mask", Type: "string", Default: "", Description: "With an input image: a mask image (white = regenerate) for inpainting"},
-	{Name: "outdir", Label: "Output Folder", Type: "string", Default: "", Description: "Where new images (no input) go; empty = a Generated folder in the default library root"},
+	{Name: "outdir", Label: "Output Folder", Type: "string", Path: PathFolder, Default: "", Description: "Where new images (no input) go; empty = a Generated folder in the default library root"},
 	{Name: "meta", Label: "Recipe (JSON)", Type: "string", Default: "", Description: "A JSON object stamped into the result's generation record as `meta`"},
 	{Name: "nolibrary", Label: "Keep Out of Library", Type: "bool", Default: false, Description: "Scratch output (the Scene editor's layers): don't add it to the library"},
 }
@@ -227,7 +227,7 @@ func dreamTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 	}
 	defer cleanupMeta()
 
-	terminal := !q.HasDependents(j.ID)
+	terminal := q.OutputIsFinal(j.ID)
 	var created []string
 	defer func() {
 		if terminal && !p.NoLibrary {
