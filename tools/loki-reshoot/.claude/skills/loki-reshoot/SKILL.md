@@ -60,7 +60,15 @@ ratio, else pad), `crop`, `pad` (black bars; the model keeps them in the video r
 - Reference videos: `-v FILE[@START[,DURATION]]` (seconds). Tags `<Video k>`. Resampled to 24 fps; ≥5 frames; at most the output length. Its
   soundtrack is used too (becomes an `<Audio j>`) unless `--no-video-audio`.
 - Reference audio (music to dance to, a voice to clone, sound effects): `-a FILE[@START[,DURATION]]` (≤30 s). Tags `<Audio j>`: video
-  soundtracks first (in video order), then `-a` clips in order.
+  soundtracks first (in video order), then `--audio-track` files, then `-a` clips in order.
+- An audio track on the video's own timeline (music to cut to, speech to lip-sync): `--audio-track FILE[@START]` (an audio file or a
+  video's sound). Frame 0 hears START; the reference is cut on the run's audio latent grid (no shift), and each chunk of a long video
+  hears exactly the part under its own frames. Say in `retention_analysis` what to take from it, e.g. `<Audio 1>: fully_copy - ...`
+  (whole soundtrack) or `partially_copy` (only its music / only its speech). Use `--no-video-audio` with it when reference videos have
+  sound, so the track is `<Audio 1>`.
+- Frame-exact windows for clips that join end to end: N = frames (17k+5 at 24 fps, e.g. 124 for `-d 5`); window k starts at
+  START + k*N/24 s. The result's soundtrack is exactly N/24 s long (trimmed to the picture), so consecutive results line up; for a
+  sample-exact join of music, mux the track's own audio over each result (`-ss START -t N/24`) instead of the generated sound.
 - The CLI prints the tag map at start-up (stderr); the prompt must use exactly those tags.
 
 ## 2. Choose geometry and length (limits are enforced)

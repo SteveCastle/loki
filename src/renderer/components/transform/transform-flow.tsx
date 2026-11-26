@@ -11,6 +11,8 @@ import {
   mediaKind,
   pinnable,
   remapTokens,
+  soundTrackPath,
+  withPins,
   settingsFor,
   type IntentId,
   type TransformSettings,
@@ -225,11 +227,20 @@ function FlowSession({ req }: { req: NonNullable<ReturnType<typeof useFlowReques
     (next: string[]) => {
       if (next.length === 0) return;
       if (intent) {
-        setSettings((prev) => ({
-          ...prev,
-          prompt: remapTokens(prev.prompt, intent, paths, next, prev.pinned),
-          manualPrompt: prev.manualPrompt === null ? null : remapTokens(prev.manualPrompt, intent, paths, next, prev.pinned),
-        }));
+        setSettings((prev) => {
+          // a sound track that is no longer among the inputs gives up <Audio 1>
+          const sound: [string | null, string | null] = [
+            soundTrackPath(intent, prev, withPins(intent, paths, prev.pinned)),
+            soundTrackPath(intent, prev, withPins(intent, next, prev.pinned)),
+          ];
+          const remap = (t: string) => remapTokens(t, intent, paths, next, prev.pinned, prev.pinned, sound);
+          return {
+            ...prev,
+            prompt: remap(prev.prompt),
+            chunkParts: prev.chunkParts.map(remap),
+            manualPrompt: prev.manualPrompt === null ? null : remap(prev.manualPrompt),
+          };
+        });
       }
       setPaths(next);
     },
@@ -242,11 +253,17 @@ function FlowSession({ req }: { req: NonNullable<ReturnType<typeof useFlowReques
       if (!intent) return;
       setSettings((prev) => {
         const next = on ? [...prev.pinned.filter((x) => x !== p), p] : prev.pinned.filter((x) => x !== p);
+        const sound: [string | null, string | null] = [
+          soundTrackPath(intent, prev, withPins(intent, paths, prev.pinned)),
+          soundTrackPath(intent, prev, withPins(intent, paths, next)),
+        ];
+        const remap = (t: string) => remapTokens(t, intent, paths, paths, prev.pinned, next, sound);
         return {
           ...prev,
           pinned: next,
-          prompt: remapTokens(prev.prompt, intent, paths, paths, prev.pinned, next),
-          manualPrompt: prev.manualPrompt === null ? null : remapTokens(prev.manualPrompt, intent, paths, paths, prev.pinned, next),
+          prompt: remap(prev.prompt),
+          chunkParts: prev.chunkParts.map(remap),
+          manualPrompt: prev.manualPrompt === null ? null : remap(prev.manualPrompt),
         };
       });
     },

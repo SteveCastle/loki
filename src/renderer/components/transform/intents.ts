@@ -66,6 +66,25 @@ export type ReshootModel = 'h3' | 'fast';
  */
 export type RetouchModel = 'qwen' | 'h3';
 export type ReshootPasses = 1 | 2;
+
+/**
+ * What a sound track drives (media-server tasks/reshoot_sound.go): its whole soundtrack, its music, its dialogue
+ * (all three in sync with the picture: each chunk of a long video hears its own part) or only its voice (new words).
+ */
+export type SoundUse = 'soundtrack' | 'music' | 'dialogue' | 'voice';
+export const SOUND_USES: SoundUse[] = ['soundtrack', 'music', 'dialogue', 'voice'];
+export interface SoundTrack {
+  /** An audio file or a video among the inputs (a video gives only its sound). */
+  path: string;
+  use: SoundUse;
+  /** Where in the track the video starts, in seconds (on the 24 fps frame grid). */
+  start: number;
+  /**
+   * In sync uses: the result's sound is the track's own (exactly the window) instead of the generated one, so results
+   * made window after window join into the original track.
+   */
+  keep?: boolean;
+}
 export type SizeMode = 'same' | 'scale' | 'custom';
 export type Shake = 'none' | 'subtle' | 'handheld';
 export type WallpaperTarget = 'desktop' | 'phone';
@@ -175,6 +194,11 @@ export interface TransformSettings {
    * Set, a video longer than one chunk is a long one even under 15 s.
    */
   chunkSeconds: number;
+  /**
+   * Direct: an audio file or a video among the inputs whose sound drives the result's sound (<Audio 1>), from `start`
+   * seconds for the video's length; null = none. See SoundTrack.
+   */
+  soundTrack: SoundTrack | null;
   noAudio: boolean;
   keepSoundtrack: boolean;
   /** What the picture should not have (Generate, Reimagine; the turbo quality ignores it). */
@@ -254,6 +278,7 @@ export const BASE_SETTINGS: TransformSettings = {
   reshootPasses: 2,
   chunkParts: [],
   chunkSeconds: 0,
+  soundTrack: null,
   dreamLoras: [],
   noAudio: false,
   keepSoundtrack: true,
@@ -589,16 +614,23 @@ export function usesSelection(id: IntentId): boolean {
 /**
  * The reference token the model knows each input by: <image1>… for retouch, <Picture 1>/<Video 1>/<Audio 1> for
  * reshoot. Inputs a prompt cannot refer to map to '' (a preset's batch) or a plain label ('photo').
- * `manual` = the prompt is hand-written, so every input the model sees gets its token.
+ * `manual` = the prompt is hand-written, so every input the model sees gets its token. `sound` is Direct's sound track
+ * (soundTrackPath): it is <Audio 1> and no reference of its own kind (a video track gives only its sound).
  */
-export function referenceTokens(id: IntentId | null, paths: string[], manual = false, pinned: string[] = []): Record<string, string> {
+export function referenceTokens(
+  id: IntentId | null,
+  paths: string[],
+  manual = false,
+  pinned: string[] = [],
+  sound: string | null = null
+): Record<string, string> {
   const out: Record<string, string> = {};
   if (!id) return out;
   const groups = runGroups(id, paths, pinned);
   if (groups) {
     // Every run's target has the same token (it is first in its own run); the pins' come from the first run.
     groups.forEach((g, i) => {
-      const t = referenceTokens(id, g, manual);
+      const t = referenceTokens(id, g, manual, [], sound);
       if (i === 0) Object.assign(out, t);
       else out[g[0]] = t[g[0]];
     });
@@ -625,16 +657,18 @@ export function referenceTokens(id: IntentId | null, paths: string[], manual = f
     });
     return out;
   }
+  const track = id === 'direct' && sound && paths.includes(sound) ? sound : null;
   inputs.images.forEach((p, i) => {
     // Animate runs once per photo: each is that run's <Picture 1>.
     if (id === 'alive') out[p] = manual ? '<Picture 1>' : 'photo';
     else out[p] = `<Picture ${i + 1}>`;
   });
-  inputs.videos.forEach((p, i) => {
+  inputs.videos.filter((p) => p !== track).forEach((p, i) => {
     out[p] = `<Video ${i + 1}>`;
   });
-  inputs.audios.forEach((p, i) => {
-    out[p] = `<Audio ${i + 1}>`;
+  if (track) out[track] = '<Audio 1>';
+  inputs.audios.filter((p) => p !== track).forEach((p, i) => {
+    out[p] = `<Audio ${i + (track ? 2 : 1)}>`;
   });
   return out;
 }
@@ -651,11 +685,13 @@ export function remapTokens(
   before: string[],
   after: string[],
   pinsBefore: string[] = [],
-  pinsAfter: string[] = pinsBefore
+  pinsAfter: string[] = pinsBefore,
+  /** Direct's sound track before and after (choosing one renumbers the audio). */
+  sound: [string | null, string | null] = [null, null]
 ): string {
   if (!text) return text;
-  const was = referenceTokens(id, before, true, pinsBefore);
-  const now = referenceTokens(id, after, true, pinsAfter);
+  const was = referenceTokens(id, before, true, pinsBefore, sound[0]);
+  const now = referenceTokens(id, after, true, pinsAfter, sound[1]);
   const map: Record<string, string> = {};
   Object.keys(was).forEach((p) => {
     if (was[p] && now[p]) map[was[p]] = now[p];
@@ -743,6 +779,48 @@ export function chunkSpans(chunks: number[]): Array<[number, number]> {
     end += (i === 0 ? frames : frames - CHUNK_CONTEXT_FRAMES) / 24;
     return [start, end];
   });
+}
+
+// --- sound track --------------------------------------------------------------
+
+/** A voice reference is at most this long (loki-reshoot's reference audio limit). */
+export const VOICE_MAX_SECONDS = 30;
+
+/** Direct's sound track when it is one of the inputs (an audio file or a video), else null. */
+export function soundTrackOf(id: IntentId | null, s: TransformSettings, paths: string[]): SoundTrack | null {
+  const t = s.soundTrack;
+  if (id !== 'direct' || !t || !paths.includes(t.path)) return null;
+  const kind = mediaKind(t.path);
+  return kind === 'audio' || kind === 'video' ? t : null;
+}
+
+/** The selection, then the pins that are not part of it (everything a Direct run can use). */
+export function withPins(id: IntentId, paths: string[], pinned: string[]): string[] {
+  return [...paths, ...activePins(id, pinned).filter((p) => !paths.includes(p))];
+}
+
+/** soundTrackOf's path (what referenceTokens takes). */
+export function soundTrackPath(id: IntentId | null, s: TransformSettings, paths: string[]): string | null {
+  return soundTrackOf(id, s, paths)?.path ?? null;
+}
+
+/** Snap seconds to the 24 fps frame grid. */
+export function toFrame(seconds: number): number {
+  return Math.max(0, Math.round(seconds * 24)) / 24;
+}
+
+/** How long the sound window is: the video's real length (its frames at 24 fps); a voice at most 30 s. */
+export function soundWindowSeconds(s: TransformSettings, use: SoundUse = s.soundTrack?.use ?? 'soundtrack'): number {
+  const len = reshootFrames(s.duration) / 24;
+  return use === 'voice' ? Math.min(len, VOICE_MAX_SECONDS) : len;
+}
+
+/**
+ * The [start, end] seconds of the track each chunk adds (its chunkSpans moved to the track's start). The engine gives
+ * chunk k > 0 a little more, from the frames it re-makes of the chunk before, so the sound stays continuous.
+ */
+export function soundChunkSpans(chunks: number[], start: number): Array<[number, number]> {
+  return chunkSpans(chunks).map(([a, b]) => [start + a, start + b]);
 }
 
 /** The line of a shared part where each chunk's own part goes (else it follows the shared part). */
@@ -1286,7 +1364,9 @@ export function buildJobs(
     });
     return { jobs };
   }
+  // (the track stays among the inputs: the server takes it out of the references and runs it as <Audio 1>)
   const all = [...inputs.images, ...inputs.videos, ...inputs.audios];
+  const track = soundTrackOf(id, s, all);
   // a long video: each chunk's whole prompt (the shared part + its own), chunk 1's as the prompt
   const chunks = reshootChunks(reshootFrames(s.duration), s.chunkSeconds);
   const prompts = chunks.length > 1 ? chunkedPrompts(manual ?? s.prompt, s.chunkParts, chunks.length) : [manual ?? s.prompt.trim()];
@@ -1294,6 +1374,12 @@ export function buildJobs(
     const f: Record<string, string> = {};
     put(f, 'prompt', prompts[0]);
     if (prompts.length > 1) put(f, 'chunkprompts', prompts.slice(1).join('\n---\n'));
+    if (track) {
+      put(f, 'soundtrack', track.path);
+      put(f, 'soundstart', toFrame(track.start));
+      put(f, 'sounduse', track.use);
+      put(f, 'soundkeep', track.use !== 'voice' && !!track.keep);
+    }
     common(f, seed);
     stamp(f, all);
     jobs.push({ input: `reshoot ${q(all)}`, fields: f, label: `Direct · ${all.length} references` });

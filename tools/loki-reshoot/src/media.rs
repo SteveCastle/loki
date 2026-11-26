@@ -252,6 +252,11 @@ impl VideoWriter {
 }
 
 /// Write planar stereo f32 `[2, n]` as an interleaved 32-bit-float wav.
+/// Samples (per channel, at AUDIO_SR) of `frames` video frames at 24 fps, rounded to the nearest one.
+pub fn samples_for_frames(frames: usize) -> usize {
+    (frames * AUDIO_SR + FPS / 2) / FPS
+}
+
 pub fn write_wav_f32(path: &Path, planar: &[f32], n: usize, sr: usize) -> Result<()> {
     ensure!(planar.len() == 2 * n);
     let data_len = n * 2 * 4;

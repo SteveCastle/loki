@@ -37,6 +37,12 @@ import {
   retouchPreset,
   reshootFileLabel,
   reshootChunks,
+  remapTokens,
+  soundTrackOf,
+  soundTrackPath,
+  soundWindowSeconds,
+  withPins,
+  type SoundTrack,
   CHUNK_SECONDS_DEFAULT,
   CHUNK_SECONDS_MAX,
   CHUNK_SECONDS_MIN,
@@ -69,47 +75,13 @@ import LoraPicker from '../dream/lora-picker';
 import type { LoraList } from '../dream/loras';
 import { enhanceBody, enhanceTarget, randomEnhanceSeed, withChunks, type EnhancePhase, type EnhanceRequestBody, type EnhanceResult, type EnhanceTarget } from './enhance-prompt';
 import { dreamPromptGuide, dreamRecipeOf, effectiveDreamModel, type DreamCatalog } from '../dream/dream-models';
+import { Segmented, type SegOption } from './segmented';
+import SoundTrackEditor, { fmtTime } from './sound-track';
 import './transform-flow.css';
 
 // ---------------------------------------------------------------------------
 // Small controls
 // ---------------------------------------------------------------------------
-
-interface SegOption<T extends string | number> {
-  value: T;
-  label: string;
-  sub?: string;
-}
-
-function Segmented<T extends string | number>({
-  value,
-  options,
-  onChange,
-  label,
-}: {
-  value: T;
-  options: Array<SegOption<T>>;
-  onChange: (v: T) => void;
-  label: string;
-}) {
-  return (
-    <div className="ts-seg" role="radiogroup" aria-label={label}>
-      {options.map((o) => (
-        <button
-          key={String(o.value)}
-          type="button"
-          role="radio"
-          aria-checked={o.value === value}
-          className={`ts-seg-opt${o.value === value ? ' active' : ''}`}
-          onClick={() => onChange(o.value)}
-        >
-          <span>{o.label}</span>
-          {o.sub ? <small>{o.sub}</small> : null}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 function Field({
   label,
@@ -662,8 +634,8 @@ function ReferenceChips({
 }
 
 /** Token chips for the selection (deduplicated: a per-image batch shows its one <image1>). */
-function refItems(intent: IntentId, paths: string[], manual: boolean, pinned: string[] = []): RefItem[] {
-  const tokens = referenceTokens(intent, paths, manual, pinned);
+function refItems(intent: IntentId, paths: string[], manual: boolean, pinned: string[] = [], sound: string | null = null): RefItem[] {
+  const tokens = referenceTokens(intent, paths, manual, pinned, sound);
   const seen = new Set<string>();
   const out: RefItem[] = [];
   Object.keys(tokens).forEach((p) => {
@@ -1408,12 +1380,32 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
   const manual = s.manualPrompt !== null;
   const pins = activePins(def.id, s.pinned);
   const groups = runGroups(def.id, paths, s.pinned);
-  const roles = referenceTokens(def.id, paths, manual, s.pinned);
+  // Direct's sound track: any audio file or clip it uses (the selection and the pins)
+  const directInputs = def.id === 'direct' ? withPins(def.id, paths, s.pinned) : [];
+  const soundCandidates = directInputs.filter((p) => mediaKind(p) === 'audio' || mediaKind(p) === 'video');
+  const track = soundTrackOf(def.id, s, directInputs);
+  const soundPath = track?.path ?? null;
+  const setSoundTrack = (next: SoundTrack | null) => {
+    const after = next && directInputs.includes(next.path) ? next.path : null;
+    if (after === soundPath) {
+      onSettings({ soundTrack: next });
+      return;
+    }
+    // choosing a track renumbers the audio (it becomes <Audio 1>): the prompt's tokens follow their files
+    const remap = (t: string) => remapTokens(t, def.id, paths, paths, s.pinned, s.pinned, [soundPath, after]);
+    onSettings({
+      soundTrack: next,
+      prompt: remap(s.prompt),
+      chunkParts: s.chunkParts.map(remap),
+      manualPrompt: s.manualPrompt === null ? null : remap(s.manualPrompt),
+    });
+  };
+  const roles = referenceTokens(def.id, paths, manual, s.pinned, soundPath);
   // The selection, then pins that are not part of it.
   const shown = usesSelection(def.id) ? [...(Object.keys(roles).length ? paths.filter((p) => p in roles) : paths), ...pins.filter((p) => !paths.includes(p))] : [];
   const stills = inputs.images.length;
   const shared = usesReferences(def.id, inputs) || !!groups;
-  const refs = refItems(def.id, paths, manual, s.pinned);
+  const refs = refItems(def.id, paths, manual, s.pinned, soundPath);
   // What may be pinned: Edit pins images, Direct anything it takes.
   const canPin = (p: string) => pinnable(def.id) && (def.id === 'edit' ? mediaKind(p) === 'image' : mediaKind(p) !== 'other');
   const examples = shared && def.referenceExamples ? def.referenceExamples : def.examples;
@@ -1796,6 +1788,30 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
           </Field>
         )}
 
+        {def.id === 'direct' && (
+          <Field
+            label="Sound track"
+            hint={
+              track
+                ? `${track.use === 'voice' ? 'voice from' : 'plays'} ${fmtTime(Math.max(0, track.start))} → ${fmtTime(Math.max(0, track.start) + soundWindowSeconds(s))}`
+                : soundCandidates.length
+                  ? 'optional · follow the music or dialogue of a track'
+                  : 'add an audio file or a clip to the inputs to follow its sound'
+            }
+          >
+            {soundCandidates.length > 0 ? (
+              <SoundTrackEditor
+                candidates={soundCandidates}
+                track={track}
+                windowSeconds={soundWindowSeconds(s)}
+                chunks={chunks}
+                mediaUrl={props.thumbUrl}
+                onChange={setSoundTrack}
+              />
+            ) : null}
+          </Field>
+        )}
+
         {isRetouch && (
           <Field label="Model">
             <Segmented<RetouchModel> label="Model" value={s.retouchModel} options={RETOUCH_MODEL_OPTIONS} onChange={(v) => onSettings({ retouchModel: v })} />
@@ -1947,9 +1963,9 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
                   Generate sound
                 </label>
                 {inputs.videos.length > 0 && (
-                  <label className="ts-check">
-                    <input type="checkbox" checked={s.keepSoundtrack} onChange={(e) => onSettings({ keepSoundtrack: e.target.checked })} />
-                    Use the soundtracks of reference clips
+                  <label className={`ts-check${track ? ' disabled' : ''}`} title={track ? 'With a sound track, the clips’ own soundtracks are left out' : undefined}>
+                    <input type="checkbox" checked={s.keepSoundtrack && !track} disabled={!!track} onChange={(e) => onSettings({ keepSoundtrack: e.target.checked })} />
+                    Use the soundtracks of reference clips{track ? ' (off: the sound track drives the sound)' : ''}
                   </label>
                 )}
               </>
@@ -2065,7 +2081,7 @@ function PromptPanel(props: FlowViewProps & { def: ReturnType<typeof intentById>
 
   const data = preview?.status === 'ok' ? preview.data : undefined;
   const engine = engineName(def.engine);
-  const local = refItems(def.id, paths, true, s.pinned);
+  const local = refItems(def.id, paths, true, s.pinned, soundTrackPath(def.id, s, withPins(def.id, paths, s.pinned)));
   // The engine's list when we have it (it is what the run will use); with a manual prompt the photo of Bring to
   // life is a plain <Picture 1> either way.
   const refs: RefItem[] = data && data.references.length ? data.references.map((r) => ({ token: r.token, path: r.path })) : local;
@@ -2176,7 +2192,8 @@ function ReviewView(props: FlowViewProps & { def: ReturnType<typeof intentById> 
   const plan = planFor(def.id, s, paths, source);
   const eta = estimateSeconds(plan);
   const manual = s.manualPrompt !== null;
-  const roles = referenceTokens(def.id, paths, manual, s.pinned);
+  const soundPath = soundTrackPath(def.id, s, withPins(def.id, paths, s.pinned));
+  const roles = referenceTokens(def.id, paths, manual, s.pinned, soundPath);
   const shown = !usesSelection(def.id) ? [] : Object.keys(roles).length ? Object.keys(roles) : paths;
   const total = eta * plan.outputs;
   const groups = runGroups(def.id, paths, s.pinned);
@@ -2348,8 +2365,8 @@ function DoneView(props: FlowViewProps) {
 // ---------------------------------------------------------------------------
 
 /** A token in the prompt that names none of the inputs (the model would see the bare text). */
-function unknownTokenProblem(prompt: string, id: IntentId, paths: string[], manual: boolean, pinned: string[] = []): string | null {
-  const tokens = Object.values(referenceTokens(id, paths, manual, pinned));
+function unknownTokenProblem(prompt: string, id: IntentId, paths: string[], manual: boolean, pinned: string[] = [], sound: string | null = null): string | null {
+  const tokens = Object.values(referenceTokens(id, paths, manual, pinned, sound));
   const { unknown } = tokenIssues(prompt, tokens);
   if (unknown.length === 0) return null;
   return `${unknown.join(', ')} ${unknown.length > 1 ? 'match' : 'matches'} none of the selected files`;
@@ -2370,7 +2387,7 @@ export function validateShape(id: IntentId, s: TransformSettings, paths: string[
       return 'Describe what should change';
     }
     if (promptIsVerbatim(id)) {
-      const bad = unknownTokenProblem(s.prompt, id, paths, false, s.pinned);
+      const bad = unknownTokenProblem(s.prompt, id, paths, false, s.pinned, soundTrackPath(id, s, withPins(id, paths, s.pinned)));
       if (bad) return bad;
     }
   }
@@ -2386,7 +2403,7 @@ export function validateForRun(id: IntentId, s: TransformSettings, paths: string
   if (shape) return shape;
   if (s.manualPrompt !== null) {
     if (!s.manualPrompt.trim()) return 'Write the prompt, or reset it to the generated one';
-    return unknownTokenProblem(s.manualPrompt, id, paths, true, s.pinned);
+    return unknownTokenProblem(s.manualPrompt, id, paths, true, s.pinned, soundTrackPath(id, s, withPins(id, paths, s.pinned)));
   }
   return null;
 }

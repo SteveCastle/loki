@@ -38,6 +38,9 @@ type EnhanceReference struct {
 	// Path (optional) is the input's local file: images and videos (a frame)
 	// are shown to the text model so the rewrite can use what they contain.
 	Path string `json:"path,omitempty"`
+	// Use (optional) is a sound track's use (reshoot_sound.go soundUses): the
+	// rewrite says what the video takes from it.
+	Use string `json:"use,omitempty"`
 }
 
 // enhanceMaxImages bounds how many pictures the text model reads at once.
@@ -180,6 +183,11 @@ func enhanceSystemPrompt(req EnhanceRequest, guide string) string {
 	if len(req.References) > 0 {
 		b.WriteString("\nThe model is given these inputs, and the prompt refers to them by these exact tokens:\n")
 		for _, r := range req.References {
+			if r.Use != "" {
+				// the line the run adds anyway, so the rewrite plans the picture and dialogue around it
+				fmt.Fprintf(&b, "- %s (%s), the video's sound track. Give it exactly this line in retention_analysis: %s\n", r.Token, r.Kind, soundRoleLine(r.Use))
+				continue
+			}
 			fmt.Fprintf(&b, "- %s (%s)\n", r.Token, r.Kind)
 		}
 		b.WriteString("Use these tokens verbatim (same spelling, brackets and spacing) wherever the prompt refers to an input, keep every token the user used, and never invent other tokens. If the guide shows a different reference syntax, use these tokens instead.\n")

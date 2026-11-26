@@ -3,6 +3,7 @@ package tasks
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -120,6 +121,10 @@ var reshootOptions = []TaskOption{
 	{Name: "meta", Label: "Recipe (JSON)", Type: "string", Default: "", Description: "A JSON object stamped verbatim into the result's generation record as `meta` (the Transform flow's intent + settings, to rebuild a saved task from a result); dropped for engines too old to take it"},
 	{Name: "nolibrary", Label: "Keep Out of Library", Type: "bool", Default: false, Description: "Scratch output (the Scene editor's layers): write the result beside the input but don't add it to the library or jump the viewer to it"},
 	{Name: "refs", Label: "Extra References", Type: "string", Default: "", Description: "Extra reference images/videos/audio, one absolute path per line"},
+	{Name: "soundtrack", Label: "Sound Track", Type: "string", Default: "", Description: "An audio file or a video whose sound drives the result's sound, as <Audio 1> (the clips' own soundtracks are then left out); also counted out of the inputs"},
+	{Name: "soundstart", Label: "Sound Track Start (s)", Type: "number", Default: 0.0, Description: "Where in the sound track the video starts; the window is the video's length (each chunk of a long video hears its own part)"},
+	{Name: "soundkeep", Label: "Keep the Track's Sound", Type: "bool", Default: false, Description: "With a synced sound track: the result's sound is the track's own (exactly the window) instead of the generated one, so results made window after window join end to end into the original track"},
+	{Name: "sounduse", Label: "Sound Track Use", Type: "enum", Choices: soundUses, Default: soundUseSoundtrack, Description: "soundtrack = its music, voices and sounds, in sync; music = its music in sync, new voices and sounds; dialogue = its speech lip-synced, new music and sounds; voice = its voice timbre only, new words"},
 }
 
 type reshootParams struct {
@@ -151,6 +156,13 @@ type reshootParams struct {
 	NoAudio      bool
 	NoVideoAudio bool
 	Refs         []string
+	// SoundTrack, SoundStart and SoundUse: the sound track (reshoot_sound.go).
+	SoundTrack string
+	SoundStart float64
+	SoundUse   string
+	// SoundKeep puts the track's own sound (exactly the window) on the result
+	// instead of the generated one (keepTrackSound), for synced uses.
+	SoundKeep bool
 	// NoLibrary keeps a finished result out of the library (scratch work).
 	NoLibrary bool
 	// Meta is the caller's recipe (JSON object) for the generation record;
@@ -175,6 +187,10 @@ func reshootParamsFromOptions(opts map[string]any) reshootParams {
 		NoAudio:      optBool(opts, "noaudio"),
 		NoVideoAudio: optBool(opts, "novideoaudio"),
 		Refs:         splitPathList(optString(opts, "refs")),
+		SoundTrack:   strings.TrimSpace(optString(opts, "soundtrack")),
+		SoundStart:   math.Max(0, optFloat(opts, "soundstart")),
+		SoundUse:     strings.ToLower(strings.TrimSpace(optString(opts, "sounduse"))),
+		SoundKeep:    optBool(opts, "soundkeep"),
 		NoLibrary:    optBool(opts, "nolibrary"),
 		Meta:         strings.TrimSpace(optString(opts, "meta")),
 	}
@@ -359,7 +375,8 @@ func buildReshootArgs(p reshootParams, images, videos, audios []string, output, 
 	if p.NoAudio {
 		args = append(args, "--no-audio")
 	}
-	if p.NoVideoAudio {
+	// with a sound track the clips' own soundtracks are left out: the track is <Audio 1>
+	if p.NoVideoAudio || p.SoundTrack != "" {
 		args = append(args, "--no-video-audio")
 	}
 	for _, f := range imgs {
@@ -368,6 +385,7 @@ func buildReshootArgs(p reshootParams, images, videos, audios []string, output, 
 	for _, f := range videos {
 		args = append(args, "-v", f)
 	}
+	args = append(args, soundTrackArgs(p)...)
 	for _, f := range audios {
 		args = append(args, "-a", f)
 	}
@@ -389,11 +407,27 @@ func planReshootInputs(paths []string, p reshootParams, logf func(string)) (imag
 		}
 		all = append(all, f)
 	}
-	images, videos, audios, skipped := classifyReshootInputs(all)
+	// the sound track is no reference of its own kind: a video track gives only its sound
+	refs := all
+	if p.SoundTrack != "" {
+		track := strings.ToLower(filepath.Clean(absPath(p.SoundTrack)))
+		refs = nil
+		for _, f := range all {
+			if strings.ToLower(filepath.Clean(f)) != track {
+				refs = append(refs, f)
+			}
+		}
+	}
+	images, videos, audios, skipped := classifyReshootInputs(refs)
 	for _, s := range skipped {
 		logf("skipping unsupported file " + filepath.Base(s))
 	}
 	images, videos, audios, dropped := capReshootInputs(images, videos, audios)
+	// the track takes one of the audio slots
+	if p.SoundTrack != "" && len(audios) >= reshootMaxAudios {
+		dropped = append(dropped, audios[reshootMaxAudios-1:]...)
+		audios = audios[:reshootMaxAudios-1]
+	}
 	for _, d := range dropped {
 		logf(fmt.Sprintf("dropping %s (limit: %d images, %d videos, %d audio clips)", filepath.Base(d), reshootMaxImages, reshootMaxVideos, reshootMaxAudios))
 	}
@@ -448,6 +482,15 @@ func reshootTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 		}
 		q.PushJobStdout(j.ID, fmt.Sprintf("%s: long video (%.1f s) in chained chunks, one pass", tag, p.Duration))
 	}
+	if p.SoundTrack != "" {
+		if !applySoundTrack(&p) {
+			return fail("sound track not found: "+p.SoundTrack, nil)
+		}
+		if soundSynced(p.SoundUse) && !aiToolHelpHas(ctx, bin, "--audio-track") {
+			return fail("this loki-reshoot is too old to follow a sound track; update it (Dependencies page, or your own build on PATH) or use the track as a voice reference", nil)
+		}
+		q.PushJobStdout(j.ID, tag+": "+soundTrackNote(p))
+	}
 	if p.Passes == 2 {
 		if aiToolHelpHas(ctx, bin, "--passes") {
 			q.PushJobStdout(j.ID, tag+": two passes (low-resolution pass, latent upscale, refine)")
@@ -467,7 +510,7 @@ func reshootTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 
 	images, videos, audios, all := planReshootInputs(res.Paths, p, func(msg string) { q.PushJobStdout(j.ID, tag+": "+msg) })
 
-	if len(images)+len(videos)+len(audios) == 0 {
+	if len(images)+len(videos)+len(audios) == 0 && p.SoundTrack == "" {
 		return fail("needs at least one reference image, video or audio file", nil)
 	}
 	if p.Animate && len(images) == 0 {
@@ -478,7 +521,7 @@ func reshootTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 	}
 
 	// The output is named after the first kept reference, in input order.
-	kept := map[string]bool{}
+	kept := map[string]bool{p.SoundTrack: p.SoundTrack != ""}
 	for _, l := range [][]string{images, videos, audios} {
 		for _, f := range l {
 			kept[f] = true
@@ -574,6 +617,13 @@ func reshootTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 	}
 	if waitErr != nil {
 		return fail("failed: "+waitErr.Error(), waitErr)
+	}
+	if _, err := os.Stat(output); err == nil && p.SoundKeep && p.SoundTrack != "" && soundSynced(p.SoundUse) {
+		if err := keepTrackSound(ctx, p, output); err != nil {
+			q.PushJobStdout(j.ID, tag+": warning: could not put the track's own sound on the result (it keeps the generated sound): "+err.Error())
+		} else {
+			q.PushJobStdout(j.ID, fmt.Sprintf("%s: the result has the track's own sound, %.3f s from %.3f s", tag, reshootSeconds(p.Duration), p.SoundStart))
+		}
 	}
 	info, statErr := os.Stat(output)
 	if statErr != nil {

@@ -47,6 +47,8 @@ pub struct MediaSpec {
     pub path: PathBuf,
     pub start: f64,
     pub dur: Option<f64>,
+    /// An audio track on the video's timeline (--audio-track): each chunk hears the part under its own frames.
+    pub sync: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +179,17 @@ pub fn chunk_plan(req: &Request) -> Result<Vec<usize>> {
             extend::plan(fc, e.chunk_frames, e.context_frames)
         }
     }
+}
+
+/// The long-video frame each chunk starts at: chunk k > 0 re-makes the last `context` frames before going on.
+pub fn chunk_starts(chunks: &[usize], context: usize) -> Vec<usize> {
+    let mut out = Vec::with_capacity(chunks.len());
+    let mut frames = 0;
+    for (k, &fk) in chunks.iter().enumerate() {
+        out.push(if k == 0 { 0 } else { frames - context });
+        frames += if k == 0 { fk } else { fk - context };
+    }
+    out
 }
 
 /// Validate the requested output geometry/length against the model's capabilities.
@@ -315,13 +328,34 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
         crate::info!("ref video {}: {}x{} -> canvas {cw}x{ch}, {n} frames ({secs:.2} s){}", v.path.display(), info.width, info.height, if audio.is_some() { " + soundtrack" } else { "" });
         videos.push(Video { w: cw, h: ch, n, rgb, audio });
     }
-    let mut audios: Vec<(Vec<f32>, usize)> = Vec::new();
+    // each audio reference's waveform per chunk: one for a plain clip, every chunk's own slice for a track
+    let mut audios: Vec<Vec<(Vec<f32>, usize)>> = Vec::new();
+    let starts = chunk_starts(&chunks, req.extend.as_ref().map_or(0, |e| e.context_frames));
     for a in &req.ref_audios {
+        if a.sync {
+            let mut slices = Vec::new();
+            for (k, (&fk, &st)) in chunks.iter().zip(&starts).enumerate() {
+                // exactly the run's own audio latent grid from its frame 0: whole latent frames, so the reference is not
+                // centre-cropped (which would shift it against the picture) and lines up sample for sample
+                let want = temporal_shape(fk).2 * crate::vae_audio::HOP;
+                let from = a.start + st as f64 / FPS as f64;
+                // (padded with silence past the end of the track)
+                let (wav, n) = ff.decode_audio(&a.path, from, Some(want as f64 / AUDIO_SR as f64), Some(want)).with_context(|| format!("audio track {}", a.path.display()))?;
+                if wav.iter().all(|&x| x == 0.0) {
+                    crate::info!("note: audio track {} is silent from {from:.2} s (chunk {})", a.path.display(), k + 1);
+                }
+                slices.push((wav, n));
+            }
+            let sliced = if chunks.len() > 1 { format!(", in {} chunk slices", chunks.len()) } else { String::new() };
+            crate::info!("audio track {}: {:.2} s from {:.2} s{sliced}", a.path.display(), frame_count as f64 / FPS as f64, a.start);
+            audios.push(slices);
+            continue;
+        }
         let dur = a.dur.map(|d| d.min(MAX_REF_AUDIO_SECONDS)).or(Some(MAX_REF_AUDIO_SECONDS));
         let (wav, n) = ff.decode_audio(&a.path, a.start, dur, None).with_context(|| format!("reference audio {}", a.path.display()))?;
         ensure!(n >= AUDIO_SR / 20, "reference audio {} is empty", a.path.display());
         crate::info!("ref audio {}: {:.2} s", a.path.display(), n as f64 / AUDIO_SR as f64);
-        audios.push((wav, n));
+        audios.push(vec![(wav, n)]);
     }
     print_tags(req, &videos);
 
@@ -365,6 +399,8 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
     // ---- 3. reference latents (VAEs) -------------------------------------------------------------------------
     let t0 = std::time::Instant::now();
     let mut refs: Vec<RefBlock> = Vec::new();
+    // with an audio track, chunk k samples with chunk_refs[k] (its own slice of the track), else all with chunk_refs[0]
+    let mut chunk_refs: Vec<Vec<RefBlock>> = Vec::new();
     {
         let vvae = load_video_vae(&dev, &paths.video_vae)?;
         let avae = load_audio_vae(&dev, &paths.audio_vae)?;
@@ -386,15 +422,28 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
             };
             refs.push(RefBlock { kind, latent_t: tl, latent_h: v.h / 16, latent_w: v.w / 16, ref_audio_t: rt, video: Some(z), audio });
         }
-        for (wav, n) in &audios {
-            let a = encode_ref_audio(&avae, wav, *n).context("encoding reference audio")?;
-            let rt = a.shape[2];
-            refs.push(RefBlock { kind: RefKind::Audio, latent_t: 0, latent_h: 0, latent_w: 0, ref_audio_t: rt, video: None, audio: Some(a) });
+        // a plain clip's latent is shared by every chunk; a track's is encoded per chunk
+        let mut per_audio: Vec<Vec<RefBlock>> = Vec::new();
+        for slices in &audios {
+            let mut blocks = Vec::new();
+            for (wav, n) in slices {
+                let a = encode_ref_audio(&avae, wav, *n).context("encoding reference audio")?;
+                let rt = a.shape[2];
+                blocks.push(RefBlock { kind: RefKind::Audio, latent_t: 0, latent_h: 0, latent_w: 0, ref_audio_t: rt, video: None, audio: Some(a) });
+            }
+            per_audio.push(blocks);
+        }
+        let n_sets = per_audio.iter().map(|b| b.len()).max().unwrap_or(1).max(1);
+        for k in 0..n_sets {
+            let mut set: Vec<RefBlock> = refs.clone();
+            set.extend(per_audio.iter().map(|b| b[k.min(b.len() - 1)].clone()));
+            chunk_refs.push(set);
         }
         dev.sync()?;
     } // VAEs dropped
     dev.sync()?;
-    crate::info!("reference latents: {} block(s) in {:.1}s", refs.len(), t0.elapsed().as_secs_f64());
+    drop(refs);
+    crate::info!("reference latents: {} block(s) in {:.1}s", chunk_refs[0].len(), t0.elapsed().as_secs_f64());
 
     // ---- 4. DiT sampling ----------------------------------------------------------------------------------------
     let (xv, xa, latent_t, audio_t) = {
@@ -415,6 +464,7 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
         struct Target<'a> {
             cond: &'a crate::te_h3::Conditioning,
             guides: &'a [Guide],
+            refs: &'a [RefBlock],
             t: usize,
             h: usize,
             w: usize,
@@ -426,7 +476,7 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
                 text: &tg.cond.context,
                 text_tags: &tg.cond.tags,
                 guides: tg.guides,
-                refs: &refs,
+                refs: tg.refs,
                 latent_t: tg.t,
                 latent_h: tg.h,
                 latent_w: tg.w,
@@ -457,7 +507,8 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
         let sigmas = sampler::schedule(req.scheduler, req.steps, 1.0, sampler::SHIFT_VIDEO);
         let out = if let Some(ext) = &req.extend {
             let (xv, xa) = sample_chunks(&dev, ext, &chunks, (lh1, lw1), req.seed, &mut |tg_guides, t, at, k, xv, xa| {
-                let tg = Target { cond: &conds[ext.prompt_index(k)], guides: tg_guides, t, h: lh1, w: lw1, at, seed: chunk_seed(req.seed, k) };
+                let refs = &chunk_refs[k.min(chunk_refs.len() - 1)];
+                let tg = Target { cond: &conds[ext.prompt_index(k)], guides: tg_guides, refs, t, h: lh1, w: lw1, at, seed: chunk_seed(req.seed, k) };
                 sample_pass(&tg, xv, xa, &sigmas, first_sampler, k * req.steps)
             })?;
             let (t, at) = (xv.shape[1], xa.shape[2]);
@@ -465,7 +516,7 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
         } else {
             let xv = sampler::randn(&dev, &[24, latent_t, lh1, lw1], req.seed)?;
             let xa = sampler::randn(&dev, &[32, 2, audio_t], req.seed ^ 0x9E37_79B9_7F4A_7C15)?;
-            let tg = Target { cond: &conds[0], guides: &[], t: latent_t, h: lh1, w: lw1, at: audio_t, seed: req.seed };
+            let tg = Target { cond: &conds[0], guides: &[], refs: &chunk_refs[0], t: latent_t, h: lh1, w: lw1, at: audio_t, seed: req.seed };
             sample_pass(&tg, &xv, &xa, &sigmas, first_sampler, 0)?;
             match &req.two_pass {
             None => (xv, xa, latent_t, audio_t),
@@ -497,7 +548,7 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
                     dev.sync()?;
                     drop((nv, na));
                     let t2 = std::time::Instant::now();
-                    let tg = Target { cond: &conds[0], guides: &[], t: latent_t, h: lh, w: lw, at: audio_t, seed: req.seed };
+                    let tg = Target { cond: &conds[0], guides: &[], refs: &chunk_refs[0], t: latent_t, h: lh, w: lw, at: audio_t, seed: req.seed };
                     sample_pass(&tg, &xv_up, &xa2, &sig2, tp.refine_sampler, req.steps)?;
                     crate::info!("pass 2: {} refine steps at {}x{} (from sigma {:.3}) in {:.1}s", tp.refine_steps, req.width, req.height, sig2[0], t2.elapsed().as_secs_f64());
                 }
@@ -511,7 +562,7 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
         out
     }; // DiT dropped
     dev.sync()?;
-    drop(refs);
+    drop(chunk_refs);
     drop(conds);
 
     // ---- 5. decode + mux ---------------------------------------------------------------------------------------------
@@ -546,7 +597,15 @@ pub fn run(dev: Arc<Device>, req: &Request, paths: &Paths, ff: &Ffmpeg, record: 
         } else {
             req.out.with_extension("tmp.wav")
         };
-        media::write_wav_f32(&p, &wav, audio_t * 800, AUDIO_SR)?;
+        // the sound runs exactly as long as the picture (the latent grid is 25 ms; frames are 1/24 s), so results join
+        // end to end without drifting
+        let have = audio_t * 800;
+        let n = media::samples_for_frames(frame_count);
+        let mut out = vec![0f32; 2 * n];
+        let k = have.min(n);
+        out[..k].copy_from_slice(&wav[..k]);
+        out[n..n + k].copy_from_slice(&wav[have..have + k]);
+        media::write_wav_f32(&p, &out, n, AUDIO_SR)?;
         wav_path = Some(p);
     }
     drop(xa);
@@ -730,6 +789,20 @@ mod tests {
         assert_eq!(temporal_shape(22), (22, 7, 37));
         assert_eq!(temporal_shape(24), (39, 12, 65));
         assert_eq!(video_latent_t(5), 2);
+    }
+    #[test]
+    fn sound_is_as_long_as_the_picture() {
+        // 124 frames = 5.1667 s: 165333 samples at 32 kHz, not the 207 latent frames' 165600
+        assert_eq!(media::samples_for_frames(124), 165_333);
+        assert_eq!(media::samples_for_frames(243), 324_000);
+        // consecutive clips add up to the joined length (no drift)
+        assert!((10 * media::samples_for_frames(124)) as i64 - media::samples_for_frames(1240) as i64 <= 5);
+    }
+    #[test]
+    fn chunk_starts_follow_the_plan() {
+        // 30 s in 4 chunks with 22 context frames: each later chunk starts 22 frames before the video so far ends
+        assert_eq!(chunk_starts(&[209, 209, 192, 192], 22), vec![0, 187, 374, 544]);
+        assert_eq!(chunk_starts(&[362], 22), vec![0]);
     }
     #[test]
     fn canvas() {

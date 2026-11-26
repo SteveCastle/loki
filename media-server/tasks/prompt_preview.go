@@ -163,7 +163,7 @@ func previewRetouch(ctx context.Context, p retouchParams, files []string) (Promp
 func previewReshoot(ctx context.Context, p reshootParams, files []string) (PromptPreview, error) {
 	out := PromptPreview{Engine: "loki-reshoot", Runs: 1}
 	images, videos, audios, _ := planReshootInputs(files, p, func(string) {})
-	if len(images)+len(videos)+len(audios) == 0 {
+	if len(images)+len(videos)+len(audios) == 0 && p.SoundTrack == "" {
 		return out, previewErr("needs at least one reference image, video or audio file")
 	}
 	if p.Animate && len(images) == 0 {
@@ -178,8 +178,14 @@ func previewReshoot(ctx context.Context, p reshootParams, files []string) (Promp
 	for i, f := range videos {
 		out.References = append(out.References, PromptReference{Token: fmt.Sprintf("<Video %d>", i+1), Path: f, Kind: "video"})
 	}
+	// a sound track is <Audio 1>, before the other audio clips
+	firstAudio := 1
+	if p.SoundTrack != "" && applySoundTrack(&p) {
+		out.References = append(out.References, PromptReference{Token: "<Audio 1>", Path: p.SoundTrack, Kind: "audio"})
+		firstAudio = 2
+	}
 	for i, f := range audios {
-		out.References = append(out.References, PromptReference{Token: fmt.Sprintf("<Audio %d>", i+1), Path: f, Kind: "audio"})
+		out.References = append(out.References, PromptReference{Token: fmt.Sprintf("<Audio %d>", i+firstAudio), Path: f, Kind: "audio"})
 	}
 
 	if tool, ok := locateAITool(reshootSpec(p.Model, "")); ok {
@@ -191,6 +197,10 @@ func previewReshoot(ctx context.Context, p reshootParams, files []string) (Promp
 		// --model still previews it (the job itself will ask for an update).
 		if ip.Model == reshootModelFast && !aiToolHelpHas(ctx, tool, "--model") {
 			ip.Model = reshootModelH3
+		}
+		// (an engine too old for --audio-track still shows the prompt; the job asks for an update)
+		if ip.SoundTrack != "" && soundSynced(ip.SoundUse) && !aiToolHelpHas(ctx, tool, "--audio-track") {
+			ip.SoundUse = soundUseVoice
 		}
 		if ip.Loop && !aiToolHelpHas(ctx, tool, "--loop") {
 			ip.Loop = false

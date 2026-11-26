@@ -66,6 +66,7 @@ pub enum RefKind {
 }
 
 /// One reference block of the ref2va payload (order = ComfyUI's ref_blocks order).
+#[derive(Clone)]
 pub struct RefBlock {
     pub kind: RefKind,
     /// video latent frames (1 for images)
