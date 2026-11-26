@@ -126,3 +126,28 @@ func TestEnhanceAsksForHeadedSegmentsWithoutSharedStory(t *testing.T) {
 		t.Error("system prompt still forbids the section headings")
 	}
 }
+
+// Enhanced templates that hold the {chunk} line under the time-dependent
+// headers (both of them, or only the description beside a whole-video
+// summary) with parts that bring their own headers: each chunk once had an
+// empty summary, two summaries or a literal {chunk} left in.
+func TestComposeChunkPromptFillsHeaderSlots(t *testing.T) {
+	part := "summary:\nShe sways to the beat.\n\ndetailed_description:\n[Shot 1] She rolls her hips on every kick."
+	twoSlots := "subject_definitions:\n<Subject 1> is the dancer.\n\nsummary:\n{chunk}\n\nretention_analysis:\n<Subject 1>: fully_preserved.\n\ndetailed_description:\n{chunk}\n\noverall_soundscape:\nThe track.\n\nnon_diegetic_music:\nN/A"
+	descSlot := "subject_definitions:\n<Subject 1> is the dancer.\n\nsummary:\n[audio reference] The whole video's story.\n\nretention_analysis:\n<Subject 1>: fully_preserved.\n\ndetailed_description:\n{chunk}\n\noverall_soundscape:\nThe track.\n\nnon_diegetic_music:\nN/A"
+	want := "subject_definitions:\n<Subject 1> is the dancer.\n\nsummary:\nShe sways to the beat.\n\nretention_analysis:\n<Subject 1>: fully_preserved.\n\ndetailed_description:\n[Shot 1] She rolls her hips on every kick.\n\noverall_soundscape:\nThe track.\n\nnon_diegetic_music:\nN/A"
+	for name, shared := range map[string]string{"two slots": twoSlots, "description slot": descSlot} {
+		if got := ComposeChunkPrompt(shared, part, 1); got != want {
+			t.Errorf("%s:\n%s", name, got)
+		}
+	}
+	// a bare part fills the description; a summary slot beside it gets its first sentence
+	got := ComposeChunkPrompt(twoSlots, "She spins. Her hair flies out.", 0)
+	if !strings.Contains(got, "summary:\nShe spins.\n\n") || !strings.Contains(got, "detailed_description:\nShe spins. Her hair flies out.\n\n") || strings.Contains(got, ChunkSlot) {
+		t.Errorf("bare part:\n%s", got)
+	}
+	// nothing for the chunk: no empty headers, no slot
+	if got := ComposeChunkPrompt(twoSlots, "", 0); strings.Contains(got, "summary:") || strings.Contains(got, ChunkSlot) || strings.Contains(got, "detailed_description:") {
+		t.Errorf("empty part:\n%s", got)
+	}
+}

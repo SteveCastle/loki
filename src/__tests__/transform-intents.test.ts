@@ -271,6 +271,24 @@ describe('buildJobs: reshoot', () => {
     expect(composeChunkPrompt(good, 'She walks.')).toBe('subject_definitions:\nS1.\n\ndetailed_description:\nShe walks.\n\noverall_soundscape:\nRain.');
   });
 
+  // the server's TestComposeChunkPromptFillsHeaderSlots: enhanced templates with the slot under the headers themselves
+  it('fills slots that sit under the summary and description headers', () => {
+    const part = 'summary:\nShe sways to the beat.\n\ndetailed_description:\n[Shot 1] She rolls her hips on every kick.';
+    const twoSlots =
+      'subject_definitions:\n<Subject 1> is the dancer.\n\nsummary:\n{chunk}\n\nretention_analysis:\n<Subject 1>: fully_preserved.\n\ndetailed_description:\n{chunk}\n\noverall_soundscape:\nThe track.\n\nnon_diegetic_music:\nN/A';
+    const descSlot =
+      "subject_definitions:\n<Subject 1> is the dancer.\n\nsummary:\n[audio reference] The whole video's story.\n\nretention_analysis:\n<Subject 1>: fully_preserved.\n\ndetailed_description:\n{chunk}\n\noverall_soundscape:\nThe track.\n\nnon_diegetic_music:\nN/A";
+    const want =
+      'subject_definitions:\n<Subject 1> is the dancer.\n\nsummary:\nShe sways to the beat.\n\nretention_analysis:\n<Subject 1>: fully_preserved.\n\ndetailed_description:\n[Shot 1] She rolls her hips on every kick.\n\noverall_soundscape:\nThe track.\n\nnon_diegetic_music:\nN/A';
+    expect(composeChunkPrompt(twoSlots, part, 1)).toBe(want);
+    expect(composeChunkPrompt(descSlot, part, 1)).toBe(want);
+    const bare = composeChunkPrompt(twoSlots, 'She spins. Her hair flies out.', 0);
+    expect(bare).toContain('summary:\nShe spins.\n\n');
+    expect(bare).toContain('detailed_description:\nShe spins. Her hair flies out.\n\n');
+    expect(bare).not.toContain('{chunk}');
+    expect(composeChunkPrompt(twoSlots, '', 0)).not.toMatch(/summary:|detailed_description:|\{chunk\}/);
+  });
+
   it('asks the enhancer for a chunked rewrite of a long video', () => {
     const s = { ...settingsFor('direct'), prompt: 'the whole story', chunkParts: ['first', '', 'third'], duration: 30 };
     const body = withChunks({ prompt: 'x', model: 'h3-video', task: 'video', references: [] }, 'direct', s);

@@ -73,7 +73,7 @@ describe('sound track: tokens and jobs', () => {
   it('the enhancer hears the track as audio, with what it drives', () => {
     const s = { ...settingsFor('direct'), soundTrack: { path: CLIP, use: 'dialogue' as const, start: 4 } };
     const body = withChunks({ prompt: 'x', model: 'h3-video', task: 'video', references: [{ token: '<Audio 1>', kind: 'video', path: CLIP }] }, 'direct', s);
-    expect(body.references[0]).toEqual({ token: '<Audio 1>', kind: 'audio', path: CLIP, use: 'dialogue' });
+    expect(body.references[0]).toEqual({ token: '<Audio 1>', kind: 'audio', path: CLIP, use: 'dialogue', start: 4 });
   });
 
   it('reads and writes times as m:ss.cc', () => {
@@ -121,8 +121,8 @@ describe('sound track: the Direct step', () => {
     expect(sources).toHaveTextContent('interview.mp4');
     fireEvent.click(screen.getByRole('radio', { name: /interview\.mp4/ }));
     const s = state();
-    // a clip is most likely meant for its dialogue
-    expect(s.soundTrack).toEqual({ path: CLIP, use: 'dialogue', start: 0, keep: false });
+    // a clip keeps its whole soundtrack (a music video as often as people talking)
+    expect(s.soundTrack).toEqual({ path: CLIP, use: 'soundtrack', start: 0, keep: true });
     expect(s.prompt).toBe('She dances to <Audio 2> like <Audio 1>.');
     expect(screen.getByRole('slider', { name: 'Sound window start' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('radio', { name: /^Music/ }));

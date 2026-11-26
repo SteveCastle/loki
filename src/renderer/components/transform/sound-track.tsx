@@ -336,8 +336,8 @@ export default function SoundTrackEditor({ candidates, track, windowSeconds, chu
       return;
     }
     if (track?.path === path) return;
-    // a clip of people talking is most likely meant for its dialogue, a music file for its music
-    const use: SoundUse = track?.use ?? (mediaKind(path) === 'video' ? 'dialogue' : 'music');
+    // a clip (a music video as often as people talking) keeps its whole soundtrack, a music file gives its music
+    const use: SoundUse = track?.use ?? (mediaKind(path) === 'video' ? 'soundtrack' : 'music');
     onChange({ path, use, start: 0, keep: track?.keep ?? use === 'soundtrack' });
   };
   // the whole soundtrack is the one use where the track's own sound is the result's (nothing new is generated in it)

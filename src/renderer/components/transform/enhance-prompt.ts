@@ -32,7 +32,7 @@ export interface EnhanceRequestBody {
   prompt: string;
   model: string;
   task: EnhanceTask;
-  references: Array<{ token: string; kind: string; path?: string; use?: string }>;
+  references: Array<{ token: string; kind: string; path?: string; use?: string; start?: number }>;
   image?: string;
   imageToken?: string;
   /** The text model's sampling seed: another seed, another rewrite (absent = the engine's default). */
@@ -122,7 +122,7 @@ export function withChunks(body: EnhanceRequestBody, intent: IntentId, s: Transf
   // the sound track: heard, never seen (a video track gives no frame), with what it drives
   const track = s.soundTrack;
   if (track && body.references.some((r) => r.path === track.path)) {
-    body = { ...body, references: body.references.map((r) => (r.path === track.path ? { token: r.token, kind: 'audio', path: r.path, use: track.use } : r)) };
+    body = { ...body, references: body.references.map((r) => (r.path === track.path ? { token: r.token, kind: 'audio', path: r.path, use: track.use, start: track.start } : r)) };
   }
   // one run: its length alone, which the server sizes the dialogue to
   if (chunks.length < 2) return { ...body, chunks };

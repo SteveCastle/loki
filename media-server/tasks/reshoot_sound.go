@@ -67,14 +67,42 @@ func soundTrackArgs(p reshootParams) []string {
 func soundRoleLine(use string) string {
 	switch use {
 	case soundUseMusic:
-		return "<Audio 1>: partially_copy - the music of <Audio 1> is the video's music, playing in sync with the picture, and movement and cuts follow its beat; voices and other sounds are new."
+		return "<Audio 1>: partially_copy - the music of <Audio 1> is the video's music, playing in sync with the picture: every movement and cut lands on its beat; voices and other sounds are new."
 	case soundUseDialogue:
-		return "<Audio 1>: partially_copy - the speech in <Audio 1> is the video's dialogue, in sync with the picture: whoever speaks on screen says its words with matching lip movements; music and other sounds are new."
+		return "<Audio 1>: partially_copy - the speech in <Audio 1> is the video's dialogue, in sync with the picture: whoever speaks on screen says its words with matching lip movements, only while its voice is heard; music and other sounds are new."
 	case soundUseVoice:
 		return "<Audio 1>: reference - the speaker's voice timbre and delivery follow <Audio 1> without copying it; the words are new."
 	default:
-		return "<Audio 1>: fully_copy - the video's soundtrack is <Audio 1>: its music, voices and sounds play in sync with the picture, and voices in it are lip-synced by whoever speaks or sings on screen."
+		return "<Audio 1>: fully_copy - the video's soundtrack is <Audio 1>: its music, voices and sounds play in sync with the picture, every movement lands on its beat, and whoever sings or speaks it on screen moves their lips with its voice, only while that voice is heard."
 	}
+}
+
+// soundSpeaks reports whether a use takes its voices from the track (the
+// words are the track's, not the prompt's).
+func soundSpeaks(use string) bool { return use == soundUseSoundtrack || use == soundUseDialogue }
+
+// soundTrackGuidance tells the rewrite how to write for a synced track: the
+// video model hears it and does the syncing, so the prompt anchors movement
+// and mouths to <Audio 1> and never times the music itself (community
+// practice: tempo as a reference, explicit mouth rules instead of lyrics).
+func soundTrackGuidance(r EnhanceReference) string {
+	if !soundSynced(r.Use) {
+		return ""
+	}
+	t := r.Token
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nWriting for the sound track %s: the video model hears it and syncs the picture to it by itself, so the prompt only anchors to it.\n", t)
+	if r.Tempo > 0 {
+		fmt.Fprintf(&b, "- %s runs at about %.0f BPM (a beat every %.2f s). Pick moves of that pace and feel, and keep its energy all the way through.\n", t, r.Tempo, 60/r.Tempo)
+	}
+	fmt.Fprintf(&b, "- Anchor movement to it in plain words: dancing or moving on the beat of %s, each step, hit, sway or hip move landing on the beat. Describe the moves, never their timing: no beat counts, timestamps for musical events or claims about what the music does (no drops, fades, builds or tempo changes of your own).\n", t)
+	if r.Use == soundUseMusic {
+		b.WriteString("- Its voices are not used: nobody lip-syncs to it.\n")
+		return b.String()
+	}
+	fmt.Fprintf(&b, "- Decide whether someone on screen performs its voice. If so, say it plainly (\"<Subject 1> sings the vocals of %s\" or \"speaks its words\"), keep their face visible in close or medium framing while they do, and give the mouth rules: the lips move only while a voice is heard in %s, matching its phrases, syllables and breaths; a held note keeps one open vowel shape; between lines the lips close or relax. Do not write its words in <d> blocks: they come from the track.\n", t, t)
+	b.WriteString("- If nobody on screen performs it, write that their lips stay closed and the voice is off-screen. Never write half-measures such as \"lips parting as if singing along\".\n")
+	return b.String()
 }
 
 // withSoundRole adds the track's role line to a prompt: at the end of its

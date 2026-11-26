@@ -933,6 +933,46 @@ function slotChunk(shared: string, rawPart: string): [string, string] {
   return [lines.join('\n').trim(), chunkTimeSections(secs, part)];
 }
 
+/**
+ * A chunk's part in a structured shared part's {chunk} line(s) (the server's fillSlots). Enhanced prompts often hold the
+ * line under the time-dependent headers themselves, even twice: a part with sections of its own replaces the shared
+ * part's sections of the same name (slotted or not) and goes in the first slot; a bare part fills the description's slot
+ * (a summary slot beside it gets the part's first sentence). Leftover slots go, and so do the headers they leave empty.
+ */
+function fillSlots(shared: string, rawPart: string): string {
+  const part = rawPart.trim();
+  const structured = isStructured(part);
+  const own = new Set(structured ? promptSections(part).map((p) => p.name).filter(isTimeSection) : []);
+  const secs = promptSections(shared);
+  const descSlot = secs.some((p) => p.name === 'detailed_description' && hasSlot(p.lines.join('\n')));
+  const lines: string[] = [];
+  let placed = part === '';
+  secs.forEach((p) => {
+    if (own.has(p.name)) {
+      if (!placed) lines.push(part, '');
+      placed = true;
+      return;
+    }
+    p.lines.forEach((l) => {
+      if (l.trim() !== CHUNK_SLOT) {
+        lines.push(l);
+      } else if (placed) {
+        // (one part per chunk)
+      } else if (!structured && p.name === 'summary' && descSlot) {
+        lines.push(leadSentence(part));
+      } else if (!structured && p.name !== 'detailed_description' && !hasSection(shared, 'detailed_description')) {
+        lines.push(`detailed_description:\n${part}`);
+        placed = true;
+      } else {
+        lines.push(part);
+        placed = true;
+      }
+    });
+  });
+  if (!placed) lines.push('', part);
+  return lines.join('\n').trim();
+}
+
 /** A later chunk continues the one before: no first-frame anchoring, no keyframe completion task type. */
 function continuationOnly(s: string): string {
   if (!isStructured(s)) return s;
@@ -963,6 +1003,10 @@ function continuationOnly(s: string): string {
  * The server's ComposeChunkPrompt.
  */
 export function composeChunkPrompt(rawShared: string, rawPart: string, chunk = 0): string {
+  if (isStructured(rawShared) && hasSlot(rawShared)) {
+    const filled = fillSlots(rawShared, rawPart);
+    return h3Order(chunk > 0 ? continuationOnly(filled) : filled);
+  }
   const [shared, seg] = slotChunk(rawShared, rawPart);
   const lines = shared.replace(/\r\n/g, '\n').split('\n');
   const slot = lines.findIndex((l) => l.trim() === CHUNK_SLOT);
@@ -982,6 +1026,8 @@ function h3Order(s: string): string {
   return promptSections(s)
     .map((p, i) => ({ p, i }))
     .sort((a, b) => rank(a.p.name) - rank(b.p.name) || a.i - b.i)
+    // (a time-dependent header left with nothing under it says nothing)
+    .filter(({ p }) => !(isTimeSection(p.name) && !sectionBody(p)))
     .map(({ p }) => p.lines.join('\n').trim())
     .filter(Boolean)
     .join('\n\n');

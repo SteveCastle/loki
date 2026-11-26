@@ -185,6 +185,66 @@ func slotChunk(shared, part string) (string, string) {
 	return strings.TrimSpace(strings.Join(lines, "\n")), chunkTimeSections(secs, part)
 }
 
+// fillSlots puts a chunk's part in a structured shared part's {chunk}
+// line(s). Enhanced prompts often hold the line under the time-dependent
+// headers themselves, even twice ("summary:\n{chunk}" and
+// "detailed_description:\n{chunk}"): a part with sections of its own
+// replaces the shared part's sections of the same name (slotted or not) and
+// goes in the first slot; a bare part fills the description's slot (a summary
+// slot beside it gets the part's first sentence). Slot lines left over are
+// dropped, and so are the time-dependent headers they leave empty (h3Order).
+func fillSlots(shared, part string) string {
+	part = strings.TrimSpace(part)
+	structured := isStructured(part)
+	own := map[string]bool{}
+	if structured {
+		for _, p := range promptSections(part) {
+			if isTimeSection(p.name) {
+				own[p.name] = true
+			}
+		}
+	}
+	secs := promptSections(shared)
+	descSlot := false
+	for _, p := range secs {
+		if p.name == "detailed_description" && hasSlot(strings.Join(p.lines, "\n")) {
+			descSlot = true
+		}
+	}
+	var lines []string
+	placed := part == ""
+	for _, p := range secs {
+		if own[p.name] {
+			if !placed {
+				lines = append(lines, part, "")
+				placed = true
+			}
+			continue
+		}
+		for _, l := range p.lines {
+			if strings.TrimSpace(l) != ChunkSlot {
+				lines = append(lines, l)
+				continue
+			}
+			switch {
+			case placed:
+			case !structured && p.name == "summary" && descSlot:
+				lines = append(lines, leadSentence(part))
+			case !structured && p.name != "detailed_description" && !hasSection(shared, "detailed_description"):
+				lines = append(lines, "detailed_description:\n"+part)
+				placed = true
+			default:
+				lines = append(lines, part)
+				placed = true
+			}
+		}
+	}
+	if !placed {
+		lines = append(lines, "", part)
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
 // continuationOnly drops what makes a later chunk start over: lines pinning a
 // reference picture to the first frame or the opening, and the keyframe
 // completion task type (a later chunk begins from the one before).
@@ -226,6 +286,13 @@ func continuationOnly(s string) string {
 // runs with: the shared part with the chunk's own part in its {chunk} line
 // (or in place of its time-dependent sections, or after it).
 func ComposeChunkPrompt(shared, segment string, chunk int) string {
+	if isStructured(shared) && hasSlot(shared) {
+		out := fillSlots(shared, segment)
+		if chunk > 0 {
+			out = continuationOnly(out)
+		}
+		return h3Order(out)
+	}
 	shared, segment = slotChunk(shared, segment)
 	var out string
 	lines := strings.Split(strings.ReplaceAll(shared, "\r\n", "\n"), "\n")
@@ -278,7 +345,8 @@ func h3Order(s string) string {
 	sort.SliceStable(secs, func(a, b int) bool { return rank(secs[a].name) < rank(secs[b].name) })
 	var blocks []string
 	for _, p := range secs {
-		if t := strings.TrimSpace(strings.Join(p.lines, "\n")); t != "" {
+		// (a time-dependent header left with nothing under it says nothing)
+		if t := strings.TrimSpace(strings.Join(p.lines, "\n")); t != "" && !(isTimeSection(p.name) && p.body() == "") {
 			blocks = append(blocks, t)
 		}
 	}

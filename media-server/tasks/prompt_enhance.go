@@ -41,6 +41,10 @@ type EnhanceReference struct {
 	// Use (optional) is a sound track's use (reshoot_sound.go soundUses): the
 	// rewrite says what the video takes from it.
 	Use string `json:"use,omitempty"`
+	// Start is where a sound track's window starts (seconds into the file).
+	Start float64 `json:"start,omitempty"`
+	// Tempo is the window's BPM (sound_tempo.go), found before the rewrite; 0 = none.
+	Tempo float64 `json:"-"`
 }
 
 // enhanceMaxImages bounds how many pictures the text model reads at once.
@@ -180,17 +184,22 @@ func enhanceSystemPrompt(req EnhanceRequest, guide string) string {
 	if line, ok := enhanceTaskLines[req.Task]; ok {
 		b.WriteString("\nTask: " + line + "\n")
 	}
+	var track *EnhanceReference
 	if len(req.References) > 0 {
 		b.WriteString("\nThe model is given these inputs, and the prompt refers to them by these exact tokens:\n")
 		for _, r := range req.References {
 			if r.Use != "" {
 				// the line the run adds anyway, so the rewrite plans the picture and dialogue around it
 				fmt.Fprintf(&b, "- %s (%s), the video's sound track. Give it exactly this line in retention_analysis: %s\n", r.Token, r.Kind, soundRoleLine(r.Use))
+				track = &r
 				continue
 			}
 			fmt.Fprintf(&b, "- %s (%s)\n", r.Token, r.Kind)
 		}
 		b.WriteString("Use these tokens verbatim (same spelling, brackets and spacing) wherever the prompt refers to an input, keep every token the user used, and never invent other tokens. If the guide shows a different reference syntax, use these tokens instead.\n")
+	}
+	if track != nil {
+		b.WriteString(soundTrackGuidance(*track))
 	}
 	if imgs := enhanceImages(req); len(imgs) > 0 {
 		if len(imgs) == 1 {
@@ -221,7 +230,7 @@ func enhanceSystemPrompt(req EnhanceRequest, guide string) string {
 			fmt.Fprintf(&b, "- segment %d: %s to %s (%s)\n", i+1, secs(sp[0]), secs(sp[1]), secs(sp[1]-sp[0]))
 		}
 		b.WriteString("Each segment continues seamlessly from the last moment of the one before (same shot, no cut). The model sees one segment at a time: the SHARED part with that segment's own part put in place of the line {chunk}. Write the prompt in that form:\n")
-		fmt.Fprintf(&b, "- First the SHARED part: everything that holds for the whole video, in the guide's section order (who or what is in it with their reference tokens, appearance, clothing and voice; the setting; the style and light; the ongoing soundscape and the music). Where the time-dependent sections go (for this guide: summary and detailed_description), write a line containing only {chunk}.\n")
+		fmt.Fprintf(&b, "- First the SHARED part: everything that holds for the whole video, in the guide's section order (who or what is in it with their reference tokens, appearance, clothing and voice; the setting; the style and light; the ongoing soundscape and the music). Where the time-dependent sections go (for this guide: summary and detailed_description), write one line containing only {chunk}, once, with no section name above it: the segment parts bring those sections' names.\n")
 		fmt.Fprintf(&b, "- Then a line containing only ===, then the %d segment parts in order, separated by lines containing only ---. A segment part holds only the time-dependent sections (for this guide: summary and detailed_description, each starting with its name and a colon as in the guide), for that segment's time span and nothing else. No segment numbers or labels of your own.\n", len(spans))
 		b.WriteString("- Never repeat the shared descriptions inside the segment parts; refer to people and things by the same labels.\n")
 		b.WriteString("- The SHARED part never tells the story: no actions, no events and no dialogue lines (a speaker's voice may be described there, but every spoken line goes in a segment part).\n")
@@ -230,7 +239,10 @@ func enhanceSystemPrompt(req EnhanceRequest, guide string) string {
 		b.WriteString("- Segment 2 onwards picks up mid-scene where the previous segment ended: say where people are and what they are doing at that moment, then what happens next. Never describe an opening, an establishing shot, an introduction, a cut or an ending before the last segment.\n")
 		b.WriteString("- If the user already wrote text for some segments, keep its content in those segments.\n")
 	}
-	b.WriteString(speechBudgetLines(req))
+	if track == nil || !soundSpeaks(track.Use) {
+		// (with the track's own voices the words come from it, not from the prompt)
+		b.WriteString(speechBudgetLines(req))
+	}
 	b.WriteString("\n--- Model guide ---\n\n")
 	b.WriteString(guide)
 	b.WriteString("\n")
@@ -364,6 +376,23 @@ func enhancePrompt(ctx context.Context, req EnhanceRequest, logf func(string)) (
 			}
 		}
 		maxTokens = min(600+700*segments, 6000)
+	}
+	// the sound track's tempo (on a copy: the caller's references are its own)
+	req.References = append([]EnhanceReference(nil), req.References...)
+	for i, r := range req.References {
+		if r.Use == "" || !soundSynced(r.Use) || r.Path == "" {
+			continue
+		}
+		dur := 15.0
+		if spans := chunkSpans(req.Chunks); len(spans) > 0 {
+			dur = spans[len(spans)-1][1]
+		}
+		if bpm, err := trackTempo(ctx, r.Path, r.Start, dur); err == nil && bpm > 0 {
+			req.References[i].Tempo = bpm
+			if logf != nil {
+				logf(fmt.Sprintf("sound track tempo: about %.0f BPM", bpm))
+			}
+		}
 	}
 	text := textRequest{
 		System:      enhanceSystemPrompt(req, guide),
