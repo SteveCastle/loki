@@ -101,7 +101,7 @@ describe('motion track: the Direct step', () => {
           onRemovePath={noop}
           onAgain={noop}
         />
-        <output data-testid="settings">{JSON.stringify({ motionTrack: settings.motionTrack, soundTrack: settings.soundTrack, prompt: settings.prompt })}</output>
+        <output data-testid="settings">{JSON.stringify({ motionTrack: settings.motionTrack, soundTrack: settings.soundTrack, prompt: settings.prompt, chunkParts: settings.chunkParts })}</output>
       </>
     );
   }
@@ -122,6 +122,14 @@ describe('motion track: the Direct step', () => {
     fireEvent.click(within(sources).getByRole('radio', { name: 'None' }));
     expect(state().motionTrack).toBeNull();
     expect(state().prompt).toBe('<Picture 1> dances like <Video 2>.');
+  });
+
+  it('Clear empties the shared prompt and every chunk part, and Undo brings them back', () => {
+    render(<Harness paths={[IMG, DANCE]} initial={{ prompt: 'shared {chunk}', chunkParts: ['one', '', 'three'], duration: 30 }} />);
+    fireEvent.click(screen.getByRole('button', { name: /Clear/ }));
+    expect(state()).toMatchObject({ prompt: '', chunkParts: ['', '', ''] });
+    fireEvent.click(screen.getByRole('button', { name: /Undo clear/ }));
+    expect(state()).toMatchObject({ prompt: 'shared {chunk}', chunkParts: ['one', '', 'three'] });
   });
 
   it('the same clip as the sound track follows its window', () => {

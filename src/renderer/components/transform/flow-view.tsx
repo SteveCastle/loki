@@ -801,6 +801,41 @@ function usePromptEnhance(
   return { state, run, cancel, undo, canUndo };
 }
 
+/**
+ * Clear: empties the whole prompt at once (a long video's shared part and every chunk's part), so a new picture
+ * starts from nothing instead of the last one's text. The cleared text comes back with Undo until the prompt is typed
+ * in again.
+ */
+function ClearPrompt({ settings: s, onSettings }: { settings: TransformSettings; onSettings: (patch: Partial<TransformSettings>) => void }) {
+  const [cleared, setCleared] = useState<Pick<TransformSettings, 'prompt' | 'chunkParts'> | null>(null);
+  const empty = !s.prompt.trim() && !s.chunkParts.some((p) => p.trim());
+  // typing again (or another prompt arriving) ends the undo
+  useEffect(() => {
+    if (!empty) setCleared(null);
+  }, [empty]);
+  if (cleared && empty) {
+    return (
+      <button type="button" className="ts-chip ts-prompt-clear" onClick={() => onSettings(cleared)} title="Bring back the prompt you cleared">
+        ↶ Undo clear
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="ts-chip ts-prompt-clear"
+      disabled={empty}
+      onClick={() => {
+        setCleared({ prompt: s.prompt, chunkParts: s.chunkParts });
+        onSettings({ prompt: '', chunkParts: s.chunkParts.map(() => '') });
+      }}
+      title={s.chunkParts.some((p) => p.trim()) ? 'Clear the shared prompt and every chunk’s part' : 'Clear the prompt'}
+    >
+      ✕ Clear
+    </button>
+  );
+}
+
 // A chunked prompt as the one value the Enhance button rewrites and undoes.
 function chunkedValue(shared: string, parts: string[]): string {
   return JSON.stringify([shared, ...parts]);
@@ -1491,6 +1526,7 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
               <>
                 {target && <EnhanceButton target={target} enhance={enhance} disabled={!hasPrompt} onRun={runEnhance} />}
                 <SavePrompt intent={def.id} settings={s} />
+                <ClearPrompt settings={s} onSettings={onSettings} />
               </>
             }
           >
