@@ -361,7 +361,7 @@ func jobsListHandler(deps *Dependencies) http.HandlerFunc {
 			http.Error(w, "Use GET", http.StatusMethodNotAllowed)
 			return
 		}
-		jobs := deps.Queue.GetJobs()
+		jobs := nameJobRuns(deps.Queue.GetJobs())
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(jobs); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

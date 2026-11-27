@@ -946,30 +946,30 @@
           .catch((err) => console.error('Error:', err));
       }
 
-      // ---- groups (a workflow run's jobs): which are folded is remembered in this browser
-      const FOLD_KEY = 'jobs.folded';
-      function foldedGroups() {
+      // ---- groups (a workflow run's jobs): folded until opened; which are open is remembered in this browser
+      const OPEN_KEY = 'jobs.openGroups';
+      function openGroups() {
         try {
-          return new Set(JSON.parse(localStorage.getItem(FOLD_KEY) || '[]'));
+          return new Set(JSON.parse(localStorage.getItem(OPEN_KEY) || '[]'));
         } catch (e) {
           return new Set();
         }
       }
       function applyFolds() {
-        const folded = foldedGroups();
+        const open = openGroups();
         document.querySelectorAll('.jobs-group').forEach((g) => {
-          const on = folded.has(g.dataset.group);
+          const on = !open.has(g.dataset.group);
           g.classList.toggle('folded', on);
           g.querySelector('.jobs-group-fold')?.setAttribute('aria-expanded', String(!on));
         });
       }
       function foldGroup(e) {
         const g = e.currentTarget.closest('.jobs-group');
-        const folded = foldedGroups();
-        if (folded.has(g.dataset.group)) folded.delete(g.dataset.group);
-        else folded.add(g.dataset.group);
+        const open = openGroups();
+        if (open.has(g.dataset.group)) open.delete(g.dataset.group);
+        else open.add(g.dataset.group);
         // (only the newest few hundred are kept)
-        localStorage.setItem(FOLD_KEY, JSON.stringify([...folded].slice(-300)));
+        localStorage.setItem(OPEN_KEY, JSON.stringify([...open].slice(-300)));
         applyFolds();
       }
       function groupAction(e) {

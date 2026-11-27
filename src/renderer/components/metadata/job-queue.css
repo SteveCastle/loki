@@ -220,6 +220,79 @@
   background: #888;
 }
 
+/* a workflow run: one entry that folds its jobs away */
+.JobQueue .jq-group {
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  margin-bottom: 0.25rem;
+  border-left: 2px solid rgba(110, 168, 254, 0.6);
+}
+.JobQueue .jq-group-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.4rem 0.5rem 0.4rem 0.35rem;
+}
+.JobQueue .jq-group-fold {
+  display: flex;
+  align-items: stretch;
+  gap: 0.4rem;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.JobQueue .jq-group-caret {
+  width: 0.8rem;
+  flex-shrink: 0;
+  opacity: 0.6;
+  font-size: 0.7rem;
+  line-height: 1.3rem;
+  transition: transform 0.12s ease;
+}
+.JobQueue .jq-group.open .jq-group-caret {
+  transform: rotate(90deg);
+}
+.JobQueue .jq-group-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.JobQueue .jq-group-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.JobQueue .jq-group-what {
+  font-size: 0.72rem;
+  opacity: 0.55;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.JobQueue .jq-group .jq-progress {
+  display: block;
+}
+.JobQueue .jq-group .jq-progress-fill {
+  display: block;
+  height: 100%;
+}
+.JobQueue .jq-group-jobs {
+  padding: 0 0.3rem 0.3rem 1.1rem;
+}
+.JobQueue .jq-group-jobs .jq-job:last-child {
+  margin-bottom: 0;
+}
+
 .JobQueue .jq-job-text {
   display: flex;
   flex-direction: column;

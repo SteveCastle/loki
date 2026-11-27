@@ -171,6 +171,9 @@ type Job struct {
 	OutputFiles []string `json:"output_files"` // File paths registered for downstream consumption
 	SourceFiles []string `json:"source_files"` // Parallel to OutputFiles: the original source for each output
 	WorkflowID  string   `json:"workflow_id"`  // Non-empty when job is part of a workflow
+	// WorkflowName is the saved workflow's name, filled in by GET /jobs/list
+	// for the clients that group a run's jobs. Not stored.
+	WorkflowName string `json:"workflow_name,omitempty"`
 
 	// Graph workflows (see bindings.go). Bindings route upstream outputs and
 	// fixed values into this job's input and options at claim time; when set

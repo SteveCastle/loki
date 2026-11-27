@@ -1,8 +1,8 @@
 {{ define "jobEntry" }}
 {{ if .Group }}
-<div class="jobs-group" data-group="{{ .Group.ID }}" data-active="{{ .Group.Active }}">
+<div class="jobs-group folded" data-group="{{ .Group.ID }}" data-active="{{ .Group.Active }}">
   <div class="jobs-group-head">
-    <button type="button" class="jobs-group-fold" onclick="foldGroup(event)" aria-expanded="true" title="Show or hide this run's jobs">
+    <button type="button" class="jobs-group-fold" onclick="foldGroup(event)" aria-expanded="false" title="Show or hide this run's jobs">
       <span class="jobs-group-caret" aria-hidden="true">▾</span>
       <span class="job-status {{ .Group.State }}"></span>
       <span class="jobs-group-name">{{ if .Group.Name }}{{ .Group.Name }}{{ else }}Workflow run{{ end }}</span>

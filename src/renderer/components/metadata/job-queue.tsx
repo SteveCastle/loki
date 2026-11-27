@@ -12,6 +12,7 @@ import {
   jobRunTiming,
   jobTimesTooltip,
 } from '../../job-timing';
+import { groupJobs, groupSummary, type JobEntry, type JobGroup } from './job-groups';
 import './job-queue.css';
 
 export type QueueJob = {
@@ -34,6 +35,10 @@ export type QueueJob = {
   pause_requested?: boolean;
   /** Files the job wrote (registered outputs). */
   output_files?: string[] | null;
+  /** Shared by the jobs of one workflow run: the queue groups them. */
+  workflow_id?: string;
+  /** The saved workflow's name (from the list; stream events do not carry it). */
+  workflow_name?: string;
 };
 
 /** Paths shown per kind before "+N more". */
@@ -329,6 +334,8 @@ export default function JobQueue() {
   const canWrite = useCanWrite();
   const [jobs, setJobs] = useState<QueueJob[]>([]);
   const [loaded, setLoaded] = useState(false);
+  // workflow runs are folded until opened
+  const [openGroups, setOpenGroups] = useState<Set<string>>(() => new Set());
   const [filter, setFilterState] = useState<JobFilter>(loadFilter);
   // the search box updates at once; the list follows a moment later (fast typing over thousands of jobs)
   const [search, setSearch] = useState(filter.q);
@@ -368,6 +375,21 @@ export default function JobQueue() {
       });
   }, [headers]);
 
+  const refetchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refetchSoon = useCallback(() => {
+    if (refetchTimer.current) return;
+    refetchTimer.current = setTimeout(() => {
+      refetchTimer.current = null;
+      refetch();
+    }, 1200);
+  }, [refetch]);
+  useEffect(
+    () => () => {
+      if (refetchTimer.current) clearTimeout(refetchTimer.current);
+    },
+    []
+  );
+
   useEffect(() => {
     refetch();
     return subscribeStream((type, event) => {
@@ -376,13 +398,20 @@ export default function JobQueue() {
           const { job } = JSON.parse(event.data) as { job?: QueueJob };
           if (job) {
             setJobs((prev) => [...prev.filter((j) => j.id !== job.id), job]);
+            // a run's name comes with the list, not the stream: ask once its jobs are in
+            if (job.workflow_id) refetchSoon();
           }
         } else if (type === 'update') {
           const { job } = JSON.parse(event.data) as { job?: QueueJob };
           if (!job) return;
+          // (the stream's job has no workflow_name: keep the one the list gave)
           setJobs((prev) =>
             prev.some((j) => j.id === job.id)
-              ? prev.map((j) => (j.id === job.id ? { ...j, ...job } : j))
+              ? prev.map((j) =>
+                  j.id === job.id
+                    ? { ...j, ...job, workflow_name: job.workflow_name || j.workflow_name }
+                    : j
+                )
               : [...prev, job]
           );
         } else if (type === 'delete') {
@@ -411,7 +440,7 @@ export default function JobQueue() {
         // malformed event — ignore
       }
     });
-  }, [refetch]);
+  }, [refetch, refetchSoon]);
 
   const post = useCallback(
     async (path: string) => {
@@ -459,24 +488,33 @@ export default function JobQueue() {
     [jobs, filter, filtering]
   );
 
-  const { active, finished, finishedTotal } = useMemo(() => {
-    const byNewest = (a: QueueJob, b: QueueJob) =>
-      Date.parse(b.created_at) - Date.parse(a.created_at);
-    const act = shownJobs.filter((j) => ACTIVE.has(j.state));
-    const fin = shownJobs.filter((j) => !ACTIVE.has(j.state)).sort(byNewest);
+  // A workflow run is one entry: among the active ones while any of its jobs
+  // is, among the finished ones after.
+  const { active, finished, finishedTotal, activeJobs, finishedJobs } = useMemo(() => {
+    const entries = groupJobs(jobs, shownJobs);
+    type E = JobEntry<QueueJob>;
+    const isActive = (e: E) => (e.kind === 'group' ? e.group.active : ACTIVE.has(e.job.state));
+    const running = (e: E) =>
+      e.kind === 'group' ? e.group.running > 0 : e.job.state === 'in_progress';
+    const queuedAt = (e: E) =>
+      e.kind === 'group' ? e.group.firstAt : Date.parse(e.job.created_at);
+    const newestAt = (e: E) =>
+      e.kind === 'group' ? e.group.lastAt : Date.parse(e.job.created_at);
+    const act = entries.filter(isActive);
+    const fin = entries.filter((e) => !isActive(e)).sort((a, b) => newestAt(b) - newestAt(a));
     // Running first, then queued/paused in submission order.
     act.sort((a, b) => {
-      if ((a.state === 'in_progress') !== (b.state === 'in_progress')) {
-        return a.state === 'in_progress' ? -1 : 1;
-      }
-      return Date.parse(a.created_at) - Date.parse(b.created_at);
+      if (running(a) !== running(b)) return running(a) ? -1 : 1;
+      return queuedAt(a) - queuedAt(b);
     });
     return {
       active: act,
       finished: fin.slice(0, MAX_FINISHED_SHOWN),
       finishedTotal: fin.length,
+      activeJobs: shownJobs.filter((j) => ACTIVE.has(j.state)).length,
+      finishedJobs: shownJobs.length - shownJobs.filter((j) => ACTIVE.has(j.state)).length,
     };
-  }, [shownJobs]);
+  }, [jobs, shownJobs]);
 
   const openFile = useCallback(
     (path: string) => navigateToMedia(libraryService as any, path),
@@ -579,11 +617,81 @@ export default function JobQueue() {
     );
   };
 
+  const renderGroup = (g: JobGroup<QueueJob>) => {
+    const open = openGroups.has(g.id);
+    const toggle = () =>
+      setOpenGroups((prev) => {
+        const next = new Set(prev);
+        if (next.has(g.id)) next.delete(g.id);
+        else next.add(g.id);
+        return next;
+      });
+    const pct = g.total > 0 ? Math.round((100 * g.done) / g.total) : 0;
+    return (
+      <div className={`jq-group ${g.state}${open ? ' open' : ''}`} key={`run-${g.id}`}>
+        <div className="jq-group-head">
+          <button
+            type="button"
+            className="jq-group-fold"
+            aria-expanded={open}
+            title={open ? "Hide this run's jobs" : "Show this run's jobs"}
+            onClick={toggle}
+          >
+            <span className="jq-group-caret" aria-hidden="true">
+              ▸
+            </span>
+            <span className={`jq-dot ${g.state}`} />
+            <span className="jq-group-text">
+              <span className="jq-group-name">{g.name || 'Workflow run'}</span>
+              <span className="jq-group-what" title={g.commands}>
+                {g.commands}
+              </span>
+              <span className="jq-job-meta">
+                {groupSummary(g)}
+                {g.jobs.length < g.total ? ` · ${g.jobs.length} shown` : ''}
+              </span>
+              {g.active && (
+                <span className="jq-progress">
+                  <span className="jq-progress-fill" style={{ width: `${pct}%` }} />
+                </span>
+              )}
+            </span>
+          </button>
+          {canWrite && (
+            <div className="jq-actions">
+              {g.active ? (
+                <button
+                  type="button"
+                  title="Cancel every job of this run that is waiting or running"
+                  onClick={() => post(`/jobs/group/${encodeURIComponent(g.id)}/cancel`)}
+                >
+                  ■
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  title={`Remove this run's ${g.total} jobs from the list`}
+                  onClick={() => post(`/jobs/group/${encodeURIComponent(g.id)}/remove`)}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        {open && <div className="jq-group-jobs">{g.jobs.map(renderJob)}</div>}
+      </div>
+    );
+  };
+
+  const renderEntry = (e: JobEntry<QueueJob>) =>
+    e.kind === 'group' ? renderGroup(e.group) : renderJob(e.job);
+
   return (
     <div className="JobQueue">
       <div className="jq-header">
         <span>
-          {active.length} active · {finishedTotal} finished
+          {activeJobs} active · {finishedJobs} finished
         </span>
         {canWrite && finishedTotal > 0 && (
           <button
@@ -656,16 +764,16 @@ export default function JobQueue() {
       {active.length > 0 && (
         <div className="jq-section">
           <div className="jq-section-title">Active</div>
-          {active.map(renderJob)}
+          {active.map(renderEntry)}
         </div>
       )}
       {finished.length > 0 && (
         <div className="jq-section">
           <div className="jq-section-title">Finished</div>
-          {finished.map(renderJob)}
+          {finished.map(renderEntry)}
           {finishedTotal > finished.length && (
             <div className="jq-empty">
-              + {finishedTotal - finished.length} older jobs
+              + {finishedTotal - finished.length} older
             </div>
           )}
         </div>

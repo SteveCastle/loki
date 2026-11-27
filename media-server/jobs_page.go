@@ -338,3 +338,29 @@ func jobsGroupHandler(deps *Dependencies) http.HandlerFunc {
 		_ = json.NewEncoder(w).Encode(map[string]any{"count": n})
 	}
 }
+
+// nameJobRuns gives the jobs of each workflow run the saved workflow's name
+// (Job.WorkflowName), where it is known, for clients that group them.
+func nameJobRuns(jobs []jobqueue.Job) []jobqueue.Job {
+	members := map[string][]int{}
+	for i := range jobs {
+		if id := jobs[i].WorkflowID; id != "" {
+			members[id] = append(members[id], i)
+		}
+	}
+	for _, idx := range members {
+		if len(idx) < 2 {
+			continue
+		}
+		ids := make([]string, len(idx))
+		for k, i := range idx {
+			ids[k] = jobs[i].ID
+		}
+		if name := workflowRunName(ids); name != "" {
+			for _, i := range idx {
+				jobs[i].WorkflowName = name
+			}
+		}
+	}
+	return jobs
+}
