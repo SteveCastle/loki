@@ -1046,12 +1046,15 @@ components:
             - query
             - filter
             - pick
+            - preview
           description: >-
             `task`: a registered task (one job). `input`: files or folders given in the node or at
             run time. `text`: a text to wire into an option. `query`: every library item matching a
             search. `filter`: passes on the files wired into it that match its kinds or extensions.
             `pick`: passes on one file of the list wired into it. A filter and a pick are not jobs:
-            the connections through them are filtered.
+            the connections through them are filtered. `preview`: the editor shows what
+            the image, video or audio outputs wired into it make while a run goes on; a run ignores it
+            entirely (no job, and the watched node keeps or drops its result as it would without it).
         command:
           type: string
           description: '`task`: the task id (see `GET /tasks`).'
@@ -6419,6 +6422,58 @@ paths:
             text/plain:
               schema:
                 type: string
+  /jobs/group/{id}/{action}:
+    post:
+      tags:
+        - Jobs
+      operationId: jobsGroupAction
+      summary: Cancel or remove every job of one workflow run.
+      description: >
+        `id` is the `workflow_id` the jobs of one run share (the Jobs page shows them as one
+        group). `cancel` stops every job of the run that is pending, running or paused, the waiting
+        ones first so nothing new starts meanwhile. `remove` takes the run's finished jobs off the
+        list. Answers with how many jobs it acted on.
+      x-access: admin
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The run's `workflow_id`.
+          schema:
+            type: string
+        - name: action
+          in: path
+          required: true
+          schema:
+            type: string
+            enum:
+              - cancel
+              - remove
+      responses:
+        '200':
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count:
+                    type: integer
+                    description: Jobs cancelled or removed.
+              example:
+                count: 12
+        '400':
+          description: An action other than `cancel` or `remove`.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '404':
+          description: No job has that `workflow_id`.
+          content:
+            text/plain:
+              schema:
+                type: string
   /jobs/clear:
     post:
       tags:
@@ -6601,6 +6656,9 @@ paths:
         Lists every task id that can be used as a job `command`, sorted by id. On Windows each task
         also carries its `options` (an empty array when it has none). The macOS and Linux builds
         return only `id` and `name`, with no `options` field.
+        An option with `picks` takes its value from a list only the running server knows (the models an
+        engine has): `GET /tasks?picks=NAME` (`dream-models`, `reshoot-models`) returns it as
+        `{picks: [{value, label}], default, note}`. Other values are still accepted.
       x-access: admin
       responses:
         '200':
@@ -7098,6 +7156,30 @@ paths:
               schema:
                 type: string
   /workflows/{id}/run:
+    get:
+      tags:
+        - Workflows
+      operationId: getLastWorkflowRun
+      summary: The saved workflow's last run.
+      description: >
+        Which job each node became in the workflow's most recent run, wherever it was started
+        (`run` names the run, `started`, `ids`, `nodes` = node id -> job id), or `{}` when it has
+        not run. The workflow editor follows it, so a run started with lokictl shows on the graph.
+        A Judge that retried a node replaced its job: follow the old job's `retried_as` output value.
+      x-access: admin
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The last run, or an empty object.
+          content:
+            application/json:
+              schema:
+                type: object
     post:
       tags:
         - Workflows

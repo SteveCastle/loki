@@ -18,6 +18,7 @@
     query: { name: 'Library Query', id: 'query', hint: 'Every library item matching a search' },
     filter: { name: 'Filter Files', id: 'filter', hint: 'Pass on only some kinds or extensions of the files wired in' },
     pick: { name: 'Pick One', id: 'pick', hint: 'One file of a list (the first, the last, the Nth), for an input that takes one' },
+    preview: { name: 'Preview', id: 'preview', hint: 'Shows the pictures, videos and text an output makes while the workflow runs. Changes nothing about the run' },
   };
   const CATEGORY_ORDER = ['Sources', 'Generate', 'FFmpeg', 'Library', 'Files', 'Other'];
   const TYPE_COLOR = {
@@ -152,11 +153,14 @@
   const FILTER_IN = { name: 'input', label: 'files', type: 'file', multi: true };
   // (a list, through one connection)
   const PICK_IN = { name: 'input', label: 'list', type: 'file', accepts: [...MEDIA, 'file', 'folder'], multi: true, oneLink: true };
+  // (a preview watches any number of picture, video or sound outputs)
+  const PREVIEW_IN = { name: 'input', label: 'watch', type: 'media', multi: true };
 
   function inputPort(node, name) {
     if (!node) return null;
     if (node.type === 'filter') return name === 'input' ? FILTER_IN : null;
     if (node.type === 'pick') return name === 'input' ? PICK_IN : null;
+    if (node.type === 'preview') return name === 'input' ? PREVIEW_IN : null;
     const t = taskOf(node);
     if (!t) return null;
     if (name === 'after') return AFTER;
@@ -214,6 +218,7 @@
       }
       return s;
     }
+    if (node.type === 'preview') return null; // it only watches
     if (node.type === 'text') return { name: 'output', label: 'text', type: 'text', static: true, list: false };
     if (node.type === 'query') return { name: 'output', label: 'items', type: 'media', list: true };
     if (node.type === 'input') {
@@ -257,6 +262,7 @@
   function filePorts(node) {
     if (node.type === 'filter') return [FILTER_IN];
     if (node.type === 'pick') return [PICK_IN];
+    if (node.type === 'preview') return [PREVIEW_IN];
     const t = taskOf(node);
     if (!t) return [];
     const ports = t.inputs.filter((p) => p.name === 'input');
@@ -399,7 +405,7 @@
   // the two ends only.
   function whyNot(fromNode, fromPort, toNode, port) {
     if (!fromNode || !toNode || !port || fromNode.id === toNode.id) return 'There is nothing to connect there';
-    if (!['task', 'filter', 'pick'].includes(toNode.type)) return `${nodeTitle(toNode)} takes no connections`;
+    if (!['task', 'filter', 'pick', 'preview'].includes(toNode.type)) return `${nodeTitle(toNode)} takes no connections`;
     const value = (fromPort || '').startsWith(OPT);
     const to = `${nodeTitle(toNode)} › ${port.label}`;
     if (port.name === 'after') {
@@ -407,6 +413,10 @@
     }
     const src = source(fromNode, fromPort);
     if (!src) return `${nodeTitle(fromNode)} has no such output`;
+    if (toNode.type === 'preview') {
+      const shows = src.type === 'text' || (!value && fromNode.type !== 'query' && isFileType(src.type) && typesFit(src.type, PREVIEW_IN));
+      return shows ? null : `A preview shows pictures, videos, sound and text, not ${fromNode.type === 'query' ? 'a library query' : describeSource(src)}`;
+    }
     if (toNode.type !== 'task') {
       const files = !value && isFileType(src.type) && fromNode.type !== 'query' && !(toNode.type === 'filter' && src.type === 'folder');
       return files ? null : `${nodeTitle(toNode)} takes files, not ${fromNode.type === 'query' ? 'a library query' : describeSource(src)}`;
@@ -543,7 +553,7 @@
 
   function optionShown(node, t, opt, index) {
     if (S.expanded.has(node.id)) return true;
-    if (index < SHOWN_OPTIONS || opt.required) return true;
+    if (index < SHOWN_OPTIONS || opt.required || opt.picks) return true;
     if (node.options && opt.name in node.options) return true;
     if (t.inputs.some((p) => p.name === opt.name) || opt.path) return true;
     return S.edges.some((e) => (e.to === node.id && e.toPort === opt.name) || (e.from === node.id && e.fromPort === OPT + opt.name));
@@ -584,6 +594,23 @@
     drawLinks();
   }
 
+  // The lists some options pick from (a model the server has): asked for once,
+  // and the nodes showing such an option are drawn again when it arrives.
+  function picksFor(name) {
+    S.picks = S.picks || {};
+    if (S.picks[name]) return S.picks[name].list;
+    const entry = { list: null };
+    S.picks[name] = entry;
+    api('GET', '/tasks?picks=' + encodeURIComponent(name))
+      .then((list) => { entry.list = list; })
+      .catch((err) => { entry.list = { picks: [], note: err.message }; })
+      .then(() => {
+        S.nodes.filter((n) => n.type === 'task' && (taskOf(n)?.options || []).some((o) => o.picks === name)).forEach(renderNode);
+        drawLinks();
+      });
+    return null;
+  }
+
   function optionField(node, t, opt) {
     const port = inputPort(node, opt.name);
     const wired = S.edges.some((e) => e.to === node.id && e.toPort === opt.name);
@@ -604,6 +631,13 @@
         problem ? problem : v === undefined || shown === '' ? 'from the connection' : `← ${shown.length > 30 ? shown.slice(0, 30) + '…' : shown}`);
     } else if (opt.type === 'bool') {
       control = h('input', { type: 'checkbox', checked: !!value, onchange: (e) => { onEdit(e.target.checked); done(); } });
+    } else if (opt.picks && (picksFor(opt.picks)?.picks || []).length) {
+      const list = picksFor(opt.picks);
+      const known = list.picks.some((p) => p.value === String(value));
+      control = h('select', { title: opt.description || '', onchange: (e) => { onEdit(e.target.value); done(); } },
+        h('option', { value: '', selected: String(value) === '' }, list.default ? `Default (${list.default})` : 'Default'),
+        list.picks.map((p) => h('option', { value: p.value, selected: String(value) === p.value }, p.label)),
+        !known && String(value) !== '' && h('option', { value: String(value), selected: true }, `${value} (not on this server)`));
     } else if (opt.type === 'enum') {
       control = h('select', { onchange: (e) => { onEdit(e.target.value); done(); } },
         (opt.choices || []).map((c) => h('option', { value: c, selected: String(value) === c }, c === '' ? '(default)' : c)));
@@ -635,7 +669,8 @@
       control = h('textarea', { rows: 3, placeholder: opt.description || '', class: opt.name === 'arguments' ? 'mono' : '', oninput: (e) => onEdit(e.target.value), onchange: done });
       control.value = String(value);
     } else {
-      control = h('input', { type: 'text', value: String(value), placeholder: opt.description || '', oninput: (e) => onEdit(e.target.value), onchange: done });
+      const note = opt.picks && picksFor(opt.picks)?.note;
+      control = h('input', { type: 'text', value: String(value), placeholder: note || opt.description || '', oninput: (e) => onEdit(e.target.value), onchange: done });
     }
     const out = source(node, OPT + opt.name) || { ...port, name: OPT + opt.name };
     const field = h('div', {
@@ -655,8 +690,9 @@
     seen.add(nodeId);
     return S.edges.filter((e) => e.from === nodeId && isFileEdge(e)).flatMap((e) => {
       const to = nodeById(e.to);
-      if (to && to.type === 'filter') return fileTakers(to.id, seen);
-      return to ? [to] : [];
+      if (to && (to.type === 'filter' || to.type === 'pick')) return fileTakers(to.id, seen);
+      // (a preview takes nothing: watching a result does not decide whether it is kept)
+      return to && to.type !== 'preview' ? [to] : [];
     });
   }
 
@@ -790,12 +826,20 @@
   function probe(path, then) {
     const hit = S.probes[path];
     if (hit && hit !== 'loading') return hit;
+    // every node asking about a file being read hears when it is known (several
+    // windows of one track ask at once)
+    S.probeWaiters = S.probeWaiters || {};
+    (S.probeWaiters[path] = S.probeWaiters[path] || []).push(then);
     if (!hit) {
       S.probes[path] = 'loading';
       api('GET', '/api/workflows/probe?path=' + encodeURIComponent(path))
         .then((res) => { S.probes[path] = res; })
         .catch(() => { S.probes[path] = { duration: 0 }; })
-        .then(then);
+        .then(() => {
+          const waiting = S.probeWaiters[path] || [];
+          delete S.probeWaiters[path];
+          waiting.forEach((fn) => fn && fn());
+        });
     }
     return null;
   }
@@ -882,7 +926,13 @@
     const out = outputPorts(node)[0];
     const parts = [h('div', { class: 'wf-ports' },
       h('div', { class: 'wf-ports-in' }, filePorts(node).map((p) => portRow(node, p, 'in'))),
-      h('div', { class: 'wf-ports-out' }, portRow(node, out, 'out')))];
+      h('div', { class: 'wf-ports-out' }, out && portRow(node, out, 'out')))];
+    if (node.type === 'preview') {
+      const box = h('div', { class: 'wf-preview', dataset: { key: '' } });
+      parts.push(box);
+      fillPreview(node, box);
+      return parts;
+    }
     const fields = h('div', { class: 'wf-fields' });
     const edit = (key) => (e) => {
       node[key] = e.target.value;
@@ -1049,7 +1099,7 @@
 
   function buildNode(node) {
     const t = taskOf(node);
-    const el = h('div', { class: 'wf-node' + (node.type !== 'task' ? ' source' : '') + (S.sel.has(node.id) ? ' selected' : ''), dataset: { id: node.id } });
+    const el = h('div', { class: 'wf-node' + (node.type !== 'task' ? ' source' : '') + (node.type === 'preview' ? ' preview' : '') + (S.sel.has(node.id) ? ' selected' : ''), dataset: { id: node.id } });
     el.style.left = node.x + 'px';
     el.style.top = node.y + 'px';
     const accent = node.type === 'task' ? (t && t.outputs.length ? t.outputs[0].type : 'any') : (source(node, '') || {}).type || 'any';
@@ -1396,6 +1446,7 @@
   function landingPorts(node) {
     if (node.type === 'filter') return [FILTER_IN];
     if (node.type === 'pick') return [PICK_IN];
+    if (node.type === 'preview') return [PREVIEW_IN];
     const t = taskOf(node);
     return t ? t.inputs : [];
   }
@@ -1434,7 +1485,7 @@
     }
     const nodeElx = t.closest('.wf-node');
     if (nodeElx && ev.button === 0) {
-      if (t.closest('input, textarea, select, button, a, .wf-window-bar')) {
+      if (t.closest('input, textarea, select, button, a, video, audio, pre, .wf-window-bar')) {
         if (!S.sel.has(nodeElx.dataset.id)) select([nodeElx.dataset.id], false);
         return;
       }
@@ -1452,6 +1503,9 @@
     const t = ev.target;
     if (t.closest('.wf-quick')) return;
     if (t.matches('textarea, select') && t === document.activeElement) return;
+    // a preview with more than it can show scrolls instead of zooming the canvas
+    const scroller = t.closest('.wf-preview');
+    if (scroller && scroller.scrollHeight > scroller.clientHeight + 1) return;
     ev.preventDefault();
     const c = canvas.getBoundingClientRect();
     zoomAt(ev.clientX - c.left, ev.clientY - c.top, Math.exp(-ev.deltaY * 0.0015));
@@ -1498,7 +1552,7 @@
   // ---------- palette + quick add ----------
 
   function catalogue() {
-    const items = Object.entries(SOURCES).map(([key, s]) => ({ key, name: s.name, id: s.id, category: 'Sources', hint: s.hint, outs: [key === 'text' ? 'text' : 'media'] }));
+    const items = Object.entries(SOURCES).map(([key, s]) => ({ key, name: s.name, id: s.id, category: 'Sources', hint: s.hint, outs: key === 'preview' ? [] : [key === 'text' ? 'text' : 'media'] }));
     // (a Filter and a Pick One pass on what they are given: media, until something is wired in)
     Object.values(S.tasks)
       .filter((t) => t.category !== 'Internal')
@@ -1743,6 +1797,7 @@
     renderAll();
     fitView();
     drawLinks();
+    setTimeout(followLastRun, 0);
   }
 
   function setWorkflow(id, name) {
@@ -1898,17 +1953,42 @@
       inputs = await askInputs(open);
       if (!inputs) return;
     }
+    // the click itself lights the nodes up: the ones that go first as starting,
+    // the rest as waiting, before the server has answered
+    S.run = { nodes: {}, jobs: {}, starting: true };
+    S.nodes.forEach((n) => paintRun(n.id));
     try {
       status('Starting…');
-      const res = await api('POST', '/workflow', { graph: exportGraph(), inputs });
-      S.run = { nodes: res.nodes || {}, jobs: {} };
+      const res = await api('POST', '/workflow', { graph: exportGraph(), inputs, workflow: S.workflowId || '' });
+      S.run = { id: res.run || '', nodes: res.nodes || {}, jobs: {} };
       S.nodes.forEach((n) => paintRun(n.id));
+      paintPreviews();
       status(`Running ${res.ids.length} job${res.ids.length === 1 ? '' : 's'}`);
       pollRun(S.run);
     } catch (err) {
+      S.run = null;
+      S.nodes.forEach((n) => paintRun(n.id));
       status('Not started: ' + err.message, true);
     }
   }
+
+  // The saved workflow's last run, wherever it was started (lokictl, another
+  // tab, this page before a reload): the graph follows it like its own.
+  async function followLastRun() {
+    const id = S.workflowId;
+    if (!id || document.hidden || (S.run && S.run.starting)) return;
+    let last;
+    try {
+      last = await api('GET', `/workflows/${encodeURIComponent(id)}/run`);
+    } catch { return; }
+    if (S.workflowId !== id || !last || !last.run || (S.run && (S.run.starting || S.run.id === last.run))) return;
+    // a run of this page's own that is still going is not replaced by an older one
+    S.run = { id: last.run, nodes: last.nodes || {}, jobs: {} };
+    S.nodes.forEach((n) => paintRun(n.id));
+    paintPreviews();
+    pollRun(S.run);
+  }
+  setInterval(followLastRun, 4000);
 
   async function pollRun(runState) {
     while (S.run === runState) {
@@ -1934,6 +2014,7 @@
       }
       if (moved) continue;
       Object.keys(runState.nodes).forEach(paintRun);
+      paintPreviews();
       const states = ids.map((id) => runState.jobs[id]?.state);
       if (states.every((s) => TERMINAL.has(s))) {
         const failed = states.filter((s) => s === 'error').length;
@@ -1941,24 +2022,56 @@
         status(failed ? `Finished: ${failed} failed${cancelled ? `, ${cancelled} cancelled` : ''}` : cancelled ? `Finished: ${cancelled} cancelled` : 'Finished', failed > 0);
         return;
       }
-      await new Promise((r) => setTimeout(r, 1500));
+      await new Promise((r) => setTimeout(r, 600));
     }
   }
 
-  const STATE_LABEL = { pending: 'Waiting', in_progress: 'Running', completed: 'Done', error: 'Failed', cancelled: 'Cancelled', paused: 'Paused' };
+  // The task nodes whose results a node waits for, as far as the wiring says
+  // (through filters and picks; an option's value is no wait). An Enhance or
+  // audio window node also reads what the node it feeds is given.
+  function upstreamTasks(id, seen = new Set()) {
+    const out = [];
+    const node = nodeById(id);
+    const from = incoming(id).filter((e) => !(e.fromPort || '').startsWith(OPT)).map((e) => e.from);
+    if (node && node.type === 'task' && (node.command === 'prompt-enhance' || node.command === 'audio-window') && !seen.size) {
+      S.edges.filter((e) => e.from === id).forEach((e) => incoming(e.to).forEach((u) => { if (u.from !== id && !(u.fromPort || '').startsWith(OPT)) from.push(u.from); }));
+    }
+    for (const f of from) {
+      if (seen.has(f)) continue;
+      seen.add(f);
+      const n = nodeById(f);
+      if (!n) continue;
+      if (n.type === 'task') out.push(f);
+      else out.push(...upstreamTasks(f, seen));
+    }
+    return out;
+  }
+
+  // A waiting job with nothing left to wait for is the one about to run: it is
+  // shown as starting, so a click on Run marks a node at once.
+  function isNext(nodeId, job) {
+    const done = (id) => id && S.run.jobs[id] && S.run.jobs[id].state === 'completed';
+    if (job.dependencies) return job.dependencies.every(done);
+    return upstreamTasks(nodeId).every((u) => done(S.run.nodes[u]));
+  }
+
+  const STATE_LABEL = { starting: 'Starting', pending: 'Waiting', in_progress: 'Running', completed: 'Done', error: 'Failed', cancelled: 'Cancelled', paused: 'Paused' };
 
   function paintRun(nodeId) {
     const el = nodeEl(nodeId);
     if (!el) return;
     const strip = el.querySelector('.wf-run');
     const jobId = S.run && S.run.nodes[nodeId];
-    if (!jobId) {
+    if (!jobId && !(S.run && S.run.starting && nodeById(nodeId)?.type === 'task')) {
       strip.className = 'wf-run';
       strip.replaceChildren();
+      delete el.dataset.run;
       return;
     }
-    const job = S.run.jobs[jobId] || { state: 'pending' };
-    strip.className = 'wf-run shown ' + job.state;
+    const job = (jobId && S.run.jobs[jobId]) || { state: 'pending' };
+    const shown = job.state === 'pending' && isNext(nodeId, job) ? 'starting' : job.state;
+    el.dataset.run = shown;
+    strip.className = 'wf-run shown ' + shown;
     const pct = job.progress_total > 0 ? Math.round((100 * job.progress_done) / job.progress_total) : null;
     const outs = job.output_files || [];
     const texts = Object.entries(job.output_values || {}).filter(([k, v]) => v && k !== 'retried_as').map(([, v]) => v);
@@ -1969,7 +2082,7 @@
     else if (texts.length) detail = h('span', { class: 'wf-run-out', title: texts.join('\n\n---\n\n') }, texts[0]);
     else if (job.state === 'error' && log.length) detail = h('span', { class: 'wf-run-out', title: log.join('\n') }, log[log.length - 1]);
     strip.replaceChildren(...kids(
-      h('a', { href: '/job/' + jobId, target: '_blank', rel: 'noopener', title: 'Open the job' }, STATE_LABEL[job.state] || job.state),
+      jobId ? h('a', { href: '/job/' + jobId, target: '_blank', rel: 'noopener', title: 'Open the job' }, STATE_LABEL[shown] || shown) : h('span', {}, STATE_LABEL[shown]),
       tries > 1 && h('span', { title: 'A Judge sent this back: the node is on another try' }, `try ${tries}`),
       job.state === 'in_progress' && pct !== null && h('span', {}, pct + '%'),
       detail));
@@ -1978,6 +2091,125 @@
       bar.style.width = pct + '%';
       strip.append(bar);
     }
+  }
+
+  // ---------- previews ----------
+  //
+  // A Preview node shows what the outputs wired into it have made so far: the
+  // files of those nodes' jobs in the current run (through any Filter or Pick
+  // One on the way), or an input's own files before anything runs. It is the
+  // editor's alone: the server queues nothing for it.
+
+  const kindOfPath = (p) => kindOfExt((p.split('.').pop() || '').toLowerCase());
+  const PREVIEW_MOST = 6;
+
+  // The files an output has right now, and what its job is doing (for a note
+  // while there is nothing to show yet).
+  function outputFilesNow(node, portName, depth = 0) {
+    if (!node || depth > S.nodes.length + 2) return { files: [], note: '' };
+    if (node.type === 'input') return { files: lines(node.value), note: (node.value || '').trim() ? '' : 'given when the workflow runs' };
+    if (node.type === 'task') {
+      const jobId = S.run && S.run.nodes[node.id];
+      const job = jobId && S.run.jobs[jobId];
+      if (!jobId) return { files: [], note: 'not run yet' };
+      if (!job) return { files: [], note: 'waiting' };
+      const p = taskOutPort(node, portName);
+      if (!p || !isFileType(p.type) || (portName || '').startsWith(OPT)) return { files: [], note: '' };
+      const pct = job.progress_total > 0 ? ` ${Math.round((100 * job.progress_done) / job.progress_total)}%` : '';
+      const note = job.state === 'in_progress' ? `running${pct}` : job.state === 'pending' ? 'waiting' : job.state === 'error' ? 'failed' : job.state === 'cancelled' ? 'cancelled' : '';
+      return { files: job.output_files || [], note };
+    }
+    if (node.type !== 'filter' && node.type !== 'pick') return { files: [], note: '' };
+    let files = [];
+    const notes = [];
+    for (const e of incoming(node.id)) {
+      const up = outputFilesNow(nodeById(e.from), e.fromPort, depth + 1);
+      files.push(...up.files);
+      if (up.note) notes.push(up.note);
+    }
+    if (node.type === 'pick') {
+      const i = (node.index || 1) > 0 ? (node.index || 1) - 1 : files.length + node.index;
+      files = i >= 0 && i < files.length ? [files[i]] : [];
+    } else if ((node.kinds || []).length || (node.exts || []).length) {
+      files = files.filter((f) => (node.kinds || []).includes(kindOfPath(f)) || (node.exts || []).includes((f.split('.').pop() || '').toLowerCase()));
+    }
+    return { files, note: notes[0] || '' };
+  }
+
+  // The text an output has right now: a Text node's, a setting's, or a job's
+  // text result (a model's answer) once it has one.
+  function outputTextNow(node, portName) {
+    if (node.type === 'text') return { text: node.value || '', note: '' };
+    if (portName.startsWith(OPT)) {
+      const v = resolvedOption(node, portName.slice(OPT.length));
+      return { text: v === undefined ? '' : String(v), note: v === undefined ? 'known when the workflow runs' : '' };
+    }
+    const jobId = S.run && S.run.nodes[node.id];
+    const job = jobId && S.run.jobs[jobId];
+    if (!jobId) return { text: '', note: 'not run yet' };
+    if (!job) return { text: '', note: 'waiting' };
+    const text = (job.output_values || {})[portName] || '';
+    const note = text ? '' : job.state === 'in_progress' ? 'running' : job.state === 'pending' ? 'waiting' : job.state === 'error' ? 'failed' : job.state === 'cancelled' ? 'cancelled' : 'no text';
+    return { text, note };
+  }
+
+  function fillPreview(node, box) {
+    const files = [];
+    const notes = [];
+    const texts = [];
+    for (const e of incoming(node.id, 'input')) {
+      const src = nodeById(e.from);
+      const port = src && source(src, fromPortOf(e));
+      if (port && port.type === 'text') {
+        const got = outputTextNow(src, fromPortOf(e));
+        const what = src.type === 'text' ? nodeTitle(src) : `${nodeTitle(src)} › ${port.label || fromPortOf(e)}`;
+        if (got.text) texts.push({ text: got.text, from: what });
+        else if (got.note) notes.push(`${what}: ${got.note}`);
+        continue;
+      }
+      const got = outputFilesNow(src, fromPortOf(e));
+      got.files.forEach((f) => files.push({ path: f, from: src ? nodeTitle(src) : '' }));
+      if (got.note && !got.files.length) notes.push(`${src ? nodeTitle(src) : 'source'}: ${got.note}`);
+    }
+    // rebuilt only when what there is to show changes, so a playing video keeps playing
+    const key = files.map((f) => f.path).join('\n') + '|' + notes.join('|') + '|' + texts.map((t) => t.from + '=' + t.text).join('\u0001');
+    if (box.dataset.key === key && box.childElementCount) return;
+    box.dataset.key = key;
+    box.replaceChildren();
+    if (!incoming(node.id, 'input').length) {
+      box.append(h('div', { class: 'wf-preview-note' }, 'Wire an image, video, audio or text output in here to watch what it makes while the workflow runs. It changes nothing about the run.'));
+      return;
+    }
+    const shown = files.slice(-PREVIEW_MOST); // the newest, when a node makes many
+    for (const f of shown) {
+      const url = '/media/file?path=' + encodeURIComponent(f.path);
+      const kind = kindOfPath(f.path);
+      let media;
+      if (kind === 'video') media = h('video', { src: url, controls: true, muted: true, loop: true, autoplay: true, playsInline: true, preload: 'metadata' });
+      else if (kind === 'audio') media = h('audio', { src: url, controls: true, preload: 'metadata' });
+      else if (kind === 'image') media = h('a', { href: url, target: '_blank', rel: 'noopener', title: 'Open at full size' }, h('img', { src: url, alt: baseName(f.path), loading: 'lazy' }));
+      else media = h('div', { class: 'wf-preview-note' }, 'not a picture, a video or sound');
+      box.append(h('figure', { class: 'wf-preview-item' + (shown.length > 1 ? ' small' : '') }, media,
+        h('figcaption', { title: f.path }, baseName(f.path), f.from && h('span', {}, f.from))));
+    }
+    for (const t of texts) {
+      box.append(h('figure', { class: 'wf-preview-item text' }, h('pre', {}, t.text), h('figcaption', {}, `${t.text.length} characters`, h('span', {}, t.from))));
+    }
+    if (files.length > shown.length) box.append(h('div', { class: 'wf-preview-note' }, `The newest ${shown.length} of ${files.length} files.`));
+    notes.forEach((n) => box.append(h('div', { class: 'wf-preview-note' }, n)));
+    if (!files.length && !notes.length && !texts.length) box.append(h('div', { class: 'wf-preview-note' }, 'Nothing to show yet.'));
+  }
+
+  function paintPreviews() {
+    let grew = false;
+    S.nodes.filter((n) => n.type === 'preview').forEach((n) => {
+      const box = nodeEl(n.id)?.querySelector('.wf-preview');
+      if (!box) return;
+      const before = box.dataset.key;
+      fillPreview(n, box);
+      grew = grew || before !== box.dataset.key;
+    });
+    if (grew) drawLinksSoon();
   }
 
   // ---------- file picker ----------

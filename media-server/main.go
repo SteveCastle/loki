@@ -2401,6 +2401,7 @@ func main() {
 	mux.HandleFunc("/job/{id}/copy", renderer.ApplyMiddlewares(copyHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/job/{id}/remove", renderer.ApplyMiddlewares(removeHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/jobs/clear", renderer.ApplyMiddlewares(clearNonRunningJobsHandler(deps), renderer.RoleAdmin))
+	mux.HandleFunc("/jobs/group/{id}/{action}", renderer.ApplyMiddlewares(jobsGroupHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/api/jobs/for-path", renderer.ApplyMiddlewares(jobsForPathHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/api/job/{id}", renderer.ApplyMiddlewares(jobAPIHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/stream", streamHandler())

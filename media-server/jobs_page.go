@@ -97,7 +97,10 @@ type jobTypeCount struct {
 // jobsPage is one page of the list. Total counts every job, Matched those
 // passing the filters; Types are the commands of every job with their counts.
 type jobsPage struct {
+	// Jobs are the page's jobs in order; Entries the same jobs as the page
+	// shows them: one row, or a group (a workflow run) with its rows.
 	Jobs     []jobqueue.Job `json:"-"`
+	Entries  []jobsEntry    `json:"-"`
 	Page     int            `json:"page"`
 	Pages    int            `json:"pages"`
 	PageSize int            `json:"pageSize"`
@@ -106,25 +109,148 @@ type jobsPage struct {
 	Types    []jobTypeCount `json:"types"`
 }
 
-// buildJobsPage pages jobs (newest first, as Queue.GetJobs returns them). A
-// page past the end shows the last one.
-func buildJobsPage(jobs []jobqueue.Job, q jobsQuery) jobsPage {
-	counts := map[string]int{}
-	var matched []jobqueue.Job
-	for i := range jobs {
-		counts[jobs[i].Command]++
-		if q.matches(&jobs[i]) {
-			matched = append(matched, jobs[i])
+// jobsGroup is a workflow run in the list: the jobs one run of a graph
+// queued, shown under one header that folds them away and cancels or removes
+// them together. The counts cover the whole run, whatever the filters show.
+type jobsGroup struct {
+	ID   string
+	Name string
+	// Commands is what the run is made of ("dream, 6 reshoot, join-videos"),
+	// its name when the workflow's own is not known.
+	Commands string
+	Total    int
+	Done     int
+	Running  int
+	Waiting  int
+	Failed   int
+	Stopped  int // cancelled
+	// Shown is how many of its jobs pass the filters (the rows under it).
+	Shown int
+	// Active: something is still pending, running or paused.
+	Active bool
+	// State is the header's dot, as a job state.
+	State jobqueue.JobState
+}
+
+// jobsEntry is one line of the list: a job, or a group and its jobs.
+type jobsEntry struct {
+	Group *jobsGroup
+	Jobs  []jobqueue.Job
+}
+
+// groupCommands sums a run up by its commands, in the order they were queued.
+func groupCommands(oldestFirst []string) string {
+	n := map[string]int{}
+	var order []string
+	for _, c := range oldestFirst {
+		if n[c] == 0 {
+			order = append(order, c)
+		}
+		n[c]++
+	}
+	parts := make([]string, 0, len(order))
+	for _, c := range order {
+		if n[c] > 1 {
+			parts = append(parts, strconv.Itoa(n[c])+" "+c)
+		} else {
+			parts = append(parts, c)
 		}
 	}
-	p := jobsPage{PageSize: jobsPageSize, Total: len(jobs), Matched: len(matched)}
-	p.Pages = (len(matched) + jobsPageSize - 1) / jobsPageSize
+	if len(parts) > 6 {
+		parts = append(parts[:6], "…")
+	}
+	return strings.Join(parts, ", ")
+}
+
+// buildJobsPage pages jobs (newest first, as Queue.GetJobs returns them). A
+// workflow run of two jobs or more is one entry, placed where its newest
+// matching job is, so a page holds jobsPageSize entries and a run is never
+// split across pages. A page past the end shows the last one.
+func buildJobsPage(jobs []jobqueue.Job, q jobsQuery) jobsPage {
+	counts := map[string]int{}
+	groups := map[string]*jobsGroup{}
+	members := map[string][]int{} // workflow id -> its jobs, newest first
+	for i := range jobs {
+		counts[jobs[i].Command]++
+		if id := jobs[i].WorkflowID; id != "" {
+			members[id] = append(members[id], i)
+		}
+	}
+	for id, idx := range members {
+		if len(idx) < 2 {
+			continue
+		}
+		g := &jobsGroup{ID: id, Total: len(idx)}
+		ids := make([]string, 0, len(idx))
+		cmds := make([]string, 0, len(idx))
+		for k := len(idx) - 1; k >= 0; k-- {
+			j := &jobs[idx[k]]
+			ids = append(ids, j.ID)
+			cmds = append(cmds, j.Command)
+			switch j.State {
+			case jobqueue.StateCompleted:
+				g.Done++
+			case jobqueue.StateInProgress:
+				g.Running++
+			case jobqueue.StatePending, jobqueue.StatePaused:
+				g.Waiting++
+			case jobqueue.StateError:
+				g.Failed++
+			case jobqueue.StateCancelled:
+				g.Stopped++
+			}
+		}
+		g.Active = g.Running+g.Waiting > 0
+		switch {
+		case g.Running > 0:
+			g.State = jobqueue.StateInProgress
+		case g.Waiting > 0:
+			g.State = jobqueue.StatePending
+		case g.Failed > 0:
+			g.State = jobqueue.StateError
+		case g.Stopped > 0:
+			g.State = jobqueue.StateCancelled
+		default:
+			g.State = jobqueue.StateCompleted
+		}
+		g.Commands = groupCommands(cmds)
+		g.Name = workflowRunName(ids)
+		groups[id] = g
+	}
+
+	var entries []jobsEntry
+	at := map[string]int{} // workflow id -> its entry
+	matched := 0
+	for i := range jobs {
+		if !q.matches(&jobs[i]) {
+			continue
+		}
+		matched++
+		g := groups[jobs[i].WorkflowID]
+		if g == nil {
+			entries = append(entries, jobsEntry{Jobs: []jobqueue.Job{jobs[i]}})
+			continue
+		}
+		k, ok := at[g.ID]
+		if !ok {
+			k = len(entries)
+			at[g.ID] = k
+			entries = append(entries, jobsEntry{Group: g})
+		}
+		entries[k].Jobs = append(entries[k].Jobs, jobs[i])
+		g.Shown++
+	}
+	p := jobsPage{PageSize: jobsPageSize, Total: len(jobs), Matched: matched}
+	p.Pages = (len(entries) + jobsPageSize - 1) / jobsPageSize
 	if p.Pages < 1 {
 		p.Pages = 1
 	}
 	p.Page = min(q.Page, p.Pages)
 	from := (p.Page - 1) * jobsPageSize
-	p.Jobs = matched[from:min(from+jobsPageSize, len(matched))]
+	p.Entries = entries[from:min(from+jobsPageSize, len(entries))]
+	for _, e := range p.Entries {
+		p.Jobs = append(p.Jobs, e.Jobs...)
+	}
 	for name, n := range counts {
 		p.Types = append(p.Types, jobTypeCount{name, n})
 	}
@@ -146,8 +272,8 @@ func jobsHandler(deps *Dependencies) http.HandlerFunc {
 			return
 		}
 		var rows bytes.Buffer
-		for i := range page.Jobs {
-			if err := renderer.Templates().ExecuteTemplate(&rows, "jobRow", &page.Jobs[i]); err != nil {
+		for i := range page.Entries {
+			if err := renderer.Templates().ExecuteTemplate(&rows, "jobEntry", &page.Entries[i]); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -158,5 +284,57 @@ func jobsHandler(deps *Dependencies) http.HandlerFunc {
 			jobsPage
 			Rows string `json:"rows"`
 		}{page, rows.String()})
+	}
+}
+
+// jobsGroupHandler acts on every job of one workflow run:
+// POST /jobs/group/{id}/cancel stops what is pending, running or paused (the
+// waiting ones first, so nothing new starts meanwhile), .../remove takes its
+// finished jobs off the list. Answers {"count": n}.
+func jobsGroupHandler(deps *Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Use POST", http.StatusMethodNotAllowed)
+			return
+		}
+		id, action := r.PathValue("id"), r.PathValue("action")
+		if id == "" || (action != "cancel" && action != "remove") {
+			http.Error(w, "use /jobs/group/{id}/cancel or /jobs/group/{id}/remove", http.StatusBadRequest)
+			return
+		}
+		var waiting, running, finished []string
+		for _, j := range deps.Queue.GetJobs() {
+			if j.WorkflowID != id {
+				continue
+			}
+			switch j.State {
+			case jobqueue.StatePending, jobqueue.StatePaused:
+				waiting = append(waiting, j.ID)
+			case jobqueue.StateInProgress:
+				running = append(running, j.ID)
+			default:
+				finished = append(finished, j.ID)
+			}
+		}
+		if len(waiting)+len(running)+len(finished) == 0 {
+			http.Error(w, "no jobs in that group", http.StatusNotFound)
+			return
+		}
+		n := 0
+		if action == "cancel" {
+			for _, jid := range append(waiting, running...) {
+				if deps.Queue.UserCancelJob(jid) == nil {
+					n++
+				}
+			}
+		} else {
+			for _, jid := range finished {
+				if deps.Queue.RemoveJob(jid) == nil {
+					n++
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"count": n})
 	}
 }

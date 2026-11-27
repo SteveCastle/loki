@@ -23,6 +23,10 @@ type TaskOption struct {
 	// Kinds are the media kinds a PathFile / PathFiles option takes (image,
 	// video, audio); empty = any file.
 	Kinds []string `json:"kinds,omitempty"`
+	// Picks names a list the value is picked from that only a running
+	// server knows (option_picks.go, GET /tasks?picks=NAME): the workflow
+	// editor shows it as a drop-down. Any other value is still accepted.
+	Picks string `json:"picks,omitempty"`
 }
 
 // TaskOption.Path values.

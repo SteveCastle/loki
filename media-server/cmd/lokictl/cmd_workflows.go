@@ -270,6 +270,8 @@ func cmdWorkflowRun(a *App, args []string) int {
 	}
 	var out struct {
 		IDs []string `json:"ids"`
+		// a graph's node id -> job id
+		Nodes map[string]string `json:"nodes,omitempty"`
 	}
 	runBody := map[string]any{"input": *input}
 	if len(inputs) > 0 {
@@ -312,6 +314,8 @@ func cmdWorkflowRunAdhoc(a *App, args []string) int {
 	}
 	var out struct {
 		IDs []string `json:"ids"`
+		// a graph's node id -> job id
+		Nodes map[string]string `json:"nodes,omitempty"`
 	}
 	if err := a.Client.DoJSON("POST", "/workflow", body, &out); err != nil {
 		return a.Fail(err)

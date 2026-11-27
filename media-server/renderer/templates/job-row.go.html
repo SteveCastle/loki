@@ -1,7 +1,40 @@
+{{ define "jobEntry" }}
+{{ if .Group }}
+<div class="jobs-group" data-group="{{ .Group.ID }}" data-active="{{ .Group.Active }}">
+  <div class="jobs-group-head">
+    <button type="button" class="jobs-group-fold" onclick="foldGroup(event)" aria-expanded="true" title="Show or hide this run's jobs">
+      <span class="jobs-group-caret" aria-hidden="true">▾</span>
+      <span class="job-status {{ .Group.State }}"></span>
+      <span class="jobs-group-name">{{ if .Group.Name }}{{ .Group.Name }}{{ else }}Workflow run{{ end }}</span>
+      <span class="jobs-group-what">{{ .Group.Commands }}</span>
+    </button>
+    <span class="jobs-group-counts">
+      {{ .Group.Done }} of {{ .Group.Total }} done
+      {{- if .Group.Running }} · {{ .Group.Running }} running{{ end }}
+      {{- if .Group.Waiting }} · {{ .Group.Waiting }} waiting{{ end }}
+      {{- if .Group.Failed }} · <span class="bad">{{ .Group.Failed }} failed</span>{{ end }}
+      {{- if .Group.Stopped }} · {{ .Group.Stopped }} cancelled{{ end }}
+      {{- if lt .Group.Shown .Group.Total }} · {{ .Group.Shown }} shown{{ end }}
+    </span>
+    <span class="jobs-group-actions">
+      {{ if .Group.Active }}
+      <button type="button" class="btn--danger" data-group="{{ .Group.ID }}" data-action="cancel" data-count="{{ .Group.Total }}" onclick="groupAction(event)">Cancel all</button>
+      {{ else }}
+      <button type="button" class="btn--danger" data-group="{{ .Group.ID }}" data-action="remove" data-count="{{ .Group.Total }}" onclick="groupAction(event)">Remove all</button>
+      {{ end }}
+    </span>
+  </div>
+  <div class="jobs-group-rows">
+    {{ range .Jobs }}{{ template "jobRow" . }}{{ end }}
+  </div>
+</div>
+{{ else }}{{ range .Jobs }}{{ template "jobRow" . }}{{ end }}{{ end }}
+{{ end }}
 {{ define "jobRow" }}
 <div
   class="jobs-row"
   id="{{ .ID }}"
+  data-workflow="{{ .WorkflowID }}"
   data-command="{{ .Command }}"
   data-state="{{ printf "%d" .State }}"
 >

@@ -194,6 +194,7 @@ func init() {
 	RegisterTaskIO(videoFramesCommand, "Split into Frames (video or gif)", videoFramesIO, videoFramesOptions, videoFramesTask)
 	RegisterTaskIO(framesToVideoCommand, "Frames to Video", framesToVideoIO, framesToVideoOptions, framesToVideoTask)
 	RegisterTaskIO(audioWindowCommand, "Audio Window (cut a range of a track)", audioWindowIO, audioWindowOptions, audioWindowTask)
+	RegisterTaskIO(joinVideosCommand, "Join Videos (one after another)", joinVideosIO, joinVideosOptions, joinVideosTask)
 	RegisterTaskIO("save", "Save File", taskIO(CatFiles, ins(filesIn(PortFile, "files")), outEach(PortFile, "saved")), saveOptions, saveTask)
 }
 

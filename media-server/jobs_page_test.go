@@ -112,3 +112,50 @@ func TestJobRowIsBrief(t *testing.T) {
 		t.Fatalf("page 2 should render 11 rows")
 	}
 }
+
+// A workflow run's jobs are one entry under a header, wherever its jobs sit
+// among the others, with counts for the whole run.
+func TestJobsPageGroupsWorkflowRuns(t *testing.T) {
+	jobs := pageJobs(12) // job-011 (newest) ... job-000
+	for _, i := range []int{2, 5, 6} {
+		jobs[i].WorkflowID = "run-a"
+	}
+	jobs[2].State, jobs[5].State, jobs[6].State = jobqueue.StateInProgress, jobqueue.StateError, jobqueue.StateCompleted
+	jobs[9].WorkflowID = "alone" // one job: not a group
+	p := buildJobsPage(jobs, parseJobsQuery(url.Values{}))
+	if len(p.Entries) != 10 || len(p.Jobs) != 12 || p.Matched != 12 {
+		t.Fatalf("%d entries, %d jobs, %d matched", len(p.Entries), len(p.Jobs), p.Matched)
+	}
+	e := p.Entries[2]
+	if e.Group == nil || len(e.Jobs) != 3 || e.Jobs[0].ID != jobs[2].ID {
+		t.Fatalf("entry 2 = %+v", e)
+	}
+	g := e.Group
+	if g.Total != 3 || g.Done != 1 || g.Running != 1 || g.Failed != 1 || !g.Active || g.State != jobqueue.StateInProgress || g.Shown != 3 {
+		t.Errorf("group = %+v", g)
+	}
+	for i, e := range p.Entries {
+		if i != 2 && (e.Group != nil || len(e.Jobs) != 1) {
+			t.Errorf("entry %d = %+v", i, e)
+		}
+	}
+	// a filter shows the matching jobs of the run; the counts stay the run's
+	f := buildJobsPage(jobs, parseJobsQuery(url.Values{"state": {"4"}}))
+	if len(f.Entries) != 1 || f.Entries[0].Group == nil || f.Entries[0].Group.Shown != 1 || f.Entries[0].Group.Total != 3 {
+		t.Errorf("filtered = %+v", f.Entries)
+	}
+	// the group renders with its header and rows
+	var b bytes.Buffer
+	if err := renderer.Templates().ExecuteTemplate(&b, "jobEntry", &p.Entries[2]); err != nil {
+		t.Fatal(err)
+	}
+	html := b.String()
+	for _, want := range []string{`data-group="run-a"`, "1 of 3 done", "1 running", "1 failed", "Cancel all", `id="` + jobs[5].ID + `"`, `data-workflow="run-a"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("group html lacks %q", want)
+		}
+	}
+	if got := groupCommands([]string{"dream", "reshoot", "reshoot", "join-videos"}); got != "dream, 2 reshoot, join-videos" {
+		t.Errorf("commands = %q", got)
+	}
+}

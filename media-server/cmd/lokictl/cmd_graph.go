@@ -16,7 +16,7 @@ import (
 // is `node` or `node.port`.
 
 // graphSources are the node types that are not tasks.
-var graphSources = map[string]bool{"input": true, "text": true, "query": true, "filter": true, "pick": true}
+var graphSources = map[string]bool{"input": true, "text": true, "query": true, "filter": true, "pick": true, "preview": true}
 
 // savedGraph is a workflow as GET /workflows/{id} returns it.
 type savedGraph struct {
@@ -393,7 +393,7 @@ func init() {
 		summary: "Start an empty workflow graph to build with the graph commands (POST /workflows/create)", run: cmdGraphNew})
 	register(command{group: "graph", name: "show", args: "<workflow>",
 		summary: "Outline a workflow graph: its nodes with what is set on them, and its connections", run: cmdGraphShow})
-	register(command{group: "graph", name: "add", args: "<workflow> <task|input|text|query|filter|pick> [--id ID] [--set NAME=VALUE]... [--label L] [--value V] [--kind K] [--many B] [--kinds K,..] [--exts E,..] [--index N] [--save S] [--at X,Y]",
+	register(command{group: "graph", name: "add", args: "<workflow> <task|input|text|query|filter|pick|preview> [--id ID] [--set NAME=VALUE]... [--label L] [--value V] [--kind K] [--many B] [--kinds K,..] [--exts E,..] [--index N] [--save S] [--at X,Y]",
 		summary: "Add a node: a task by its id, or a source node; prints the node's id", run: cmdGraphAdd})
 	register(command{group: "graph", name: "set", args: "<workflow> <node> [--set NAME=VALUE]... [--unset NAME]... [--label L] [--value V] [--kind K] [--many B] [--kinds K,..] [--exts E,..] [--index N] [--save S] [--at X,Y]",
 		summary: "Change a node's settings", run: cmdGraphSet})
@@ -476,7 +476,7 @@ func cmdGraphShow(a *App, args []string) int {
 }
 
 func cmdGraphAdd(a *App, args []string) int {
-	const usage = "usage: lokictl graph add <workflow> <task|input|text|query|filter|pick> [--id ID] [--set NAME=VALUE]... (see lokictl task show <task> for a task's ports and options)"
+	const usage = "usage: lokictl graph add <workflow> <task|input|text|query|filter|pick|preview> [--id ID] [--set NAME=VALUE]... (see lokictl task show <task> for a task's ports and options)"
 	if len(args) < 2 || strings.HasPrefix(args[0], "-") || strings.HasPrefix(args[1], "-") {
 		return a.Usage(nil, usage)
 	}
@@ -508,7 +508,7 @@ func cmdGraphAdd(a *App, args []string) int {
 		}
 	} else {
 		if tasks[what] == nil {
-			return a.Fail(fmt.Errorf("%q is neither a task (lokictl task list) nor one of input, text, query, filter, pick", what))
+			return a.Fail(fmt.Errorf("%q is neither a task (lokictl task list) nor one of input, text, query, filter, pick, preview", what))
 		}
 		node["type"], node["command"] = "task", what
 	}

@@ -44,6 +44,12 @@ const (
 	NodeFilter = "filter"
 	// NodePick passes on one file of the list wired into it (not a job either).
 	NodePick = "pick"
+	// NodePreview shows, in the editor, what the outputs wired into it make
+	// (pictures, videos, sound, and text such as a model's answer)
+	// while a workflow runs. It is nothing to a run: no job, no effect on the
+	// node it watches (which runs, and keeps or drops its result, exactly as
+	// it would without the preview).
+	NodePreview = "preview"
 )
 
 // Graph is a saved workflow.
@@ -170,6 +176,9 @@ type graphIndex struct {
 	drawnOut map[string][]GraphEdge
 }
 
+// previewIn is what a Preview node takes of files (it shows text as well).
+var previewIn = Port{Name: PrimaryPort, Label: "watch", Type: PortMedia, Multi: true}
+
 // source describes an output: its port (the type, a choice's values) and
 // whether it carries a list.
 type source struct {
@@ -256,6 +265,8 @@ func (ix *graphIndex) source(id, fromPort string, depth int) (source, bool) {
 		return source{Port: Port{Name: "output", Type: PortMedia}, list: true}, true
 	case NodeInput:
 		return source{Port: Port{Name: "output", Type: sourceOutputType(*n)}, list: ix.inputMany(n)}, true
+	case NodePreview:
+		return source{}, false // it only watches
 	}
 	// a Filter or a Pick One: what is wired into it, narrowed
 	var types []string
@@ -623,7 +634,7 @@ func indexGraph(g Graph) (*graphIndex, error) {
 			default:
 				return nil, fmt.Errorf("media input: unknown kind %q", n.Kind)
 			}
-		case NodeText, NodeQuery, NodeFilter, NodePick:
+		case NodeText, NodeQuery, NodeFilter, NodePick, NodePreview:
 		default:
 			return nil, fmt.Errorf("unknown node type %q", n.Type)
 		}
@@ -703,6 +714,23 @@ func indexGraph(g Graph) (*graphIndex, error) {
 		from, to := ix.nodes[e.From], ix.nodes[e.To]
 		if to.Type == NodeFilter || to.Type == NodePick {
 			continue
+		}
+		if to.Type == NodePreview {
+			// a preview only watches: it must be something that can be shown,
+			// and then the connection means nothing to the run
+			src, ok := ix.source(e.From, e.FromPort, 0)
+			if !ok {
+				return nil, fmt.Errorf("%s has no output to connect", nodeTitle(from))
+			}
+			// (text is shown too: a model's answer, a prompt, a Text node)
+			files := portsCompatible(src.Type, previewIn) && !src.static && from.Type != NodeQuery
+			if !files && src.Type != PortText {
+				return nil, fmt.Errorf("a preview shows pictures, videos, sound and text, not %s (%s)", nodeTitle(from), src.Type)
+			}
+			continue
+		}
+		if from.Type == NodePreview {
+			return nil, fmt.Errorf("a preview has no output: connect the node it watches instead")
 		}
 		t, isTask := ix.tasks[e.To]
 		if !isTask {

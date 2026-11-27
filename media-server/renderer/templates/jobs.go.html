@@ -51,6 +51,76 @@
         z-index: 10;
       }
 
+      /* a workflow run: its jobs under one header that folds them away */
+      .jobs-group {
+        border-bottom: 1px solid var(--border-subtle);
+        border-left: 3px solid var(--accent-primary);
+      }
+      .jobs-group-head {
+        display: flex;
+        align-items: center;
+        gap: var(--space-3);
+        padding: 6px var(--space-3);
+        background: var(--bg-elevated);
+      }
+      .jobs-group-fold {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        flex: 1;
+        min-width: 0;
+        background: none;
+        border: none;
+        padding: 4px 0;
+        color: var(--text-primary);
+        font: inherit;
+        font-size: var(--text-sm);
+        text-align: left;
+        cursor: pointer;
+      }
+      .jobs-group-caret {
+        width: 12px;
+        color: var(--text-muted);
+        transition: transform 0.12s ease;
+      }
+      .jobs-group.folded .jobs-group-caret {
+        transform: rotate(-90deg);
+      }
+      .jobs-group-name {
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .jobs-group-what {
+        color: var(--text-muted);
+        font-size: var(--text-xs);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+      }
+      .jobs-group-counts {
+        color: var(--text-secondary);
+        font-size: var(--text-xs);
+        white-space: nowrap;
+      }
+      .jobs-group-counts .bad {
+        color: var(--status-error);
+      }
+      .jobs-group.folded .jobs-group-rows {
+        display: none;
+      }
+      .jobs-group-rows .jobs-row:last-child {
+        border-bottom: none;
+      }
+      @media (max-width: 700px) {
+        .jobs-group-head {
+          flex-wrap: wrap;
+        }
+        .jobs-group-fold {
+          flex-basis: 100%;
+        }
+      }
+
       .jobs-row:last-child {
         border-bottom: none;
       }
@@ -533,7 +603,7 @@
           <div class="jobs-cell">Actions</div>
         </div>
         <div id="jobs" class="table-body">
-          {{range .Jobs}} {{template "jobRow" .}} {{end}}
+          {{range .Entries}} {{template "jobEntry" .}} {{end}}
           {{if not .Total}}
           <div id="jobs-empty" class="jobs-empty">
             <div class="empty-icon" aria-hidden="true">⚙️</div>
@@ -717,8 +787,8 @@
               const node = htmlToNode(modifiedJob.html);
               const was = jobElement.dataset.state;
               jobElement.replaceWith(node);
-              // a state filter may no longer hold for it
-              if (jobsFilter.state && node.dataset.state !== was) jobsRefreshSoon();
+              // a state filter may no longer hold for it, and a group's counts changed
+              if (node.dataset.state !== was && (jobsFilter.state || node.closest('.jobs-group'))) jobsRefreshSoon();
             });
             es.addEventListener('delete', (event) => {
               onActivity();
@@ -875,6 +945,57 @@
           })
           .catch((err) => console.error('Error:', err));
       }
+
+      // ---- groups (a workflow run's jobs): which are folded is remembered in this browser
+      const FOLD_KEY = 'jobs.folded';
+      function foldedGroups() {
+        try {
+          return new Set(JSON.parse(localStorage.getItem(FOLD_KEY) || '[]'));
+        } catch (e) {
+          return new Set();
+        }
+      }
+      function applyFolds() {
+        const folded = foldedGroups();
+        document.querySelectorAll('.jobs-group').forEach((g) => {
+          const on = folded.has(g.dataset.group);
+          g.classList.toggle('folded', on);
+          g.querySelector('.jobs-group-fold')?.setAttribute('aria-expanded', String(!on));
+        });
+      }
+      function foldGroup(e) {
+        const g = e.currentTarget.closest('.jobs-group');
+        const folded = foldedGroups();
+        if (folded.has(g.dataset.group)) folded.delete(g.dataset.group);
+        else folded.add(g.dataset.group);
+        // (only the newest few hundred are kept)
+        localStorage.setItem(FOLD_KEY, JSON.stringify([...folded].slice(-300)));
+        applyFolds();
+      }
+      function groupAction(e) {
+        e.preventDefault();
+        const b = e.currentTarget;
+        const action = b.dataset.action;
+        const ask =
+          action === 'cancel'
+            ? 'Cancel every job of this run that is waiting or running?'
+            : `Remove this run's ${b.dataset.count} jobs from the list?`;
+        if (!confirm(ask)) return;
+        b.disabled = true;
+        fetch(`/jobs/group/${encodeURIComponent(b.dataset.group)}/${action}`, { method: 'POST' })
+          .then((r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          })
+          .catch((err) => {
+            console.error('Error:', err);
+            alert('That did not work. Please try again.');
+          })
+          .finally(() => {
+            b.disabled = false;
+            jobsRefreshSoon();
+          });
+      }
+      document.addEventListener('DOMContentLoaded', applyFolds);
 
       function clearNonRunningJobs() {
         if (
@@ -1033,9 +1154,8 @@
         const pager = document.getElementById('jobsPager');
         if (pager) {
           pager.hidden = d.pages <= 1;
-          const from = (d.page - 1) * d.pageSize + 1;
-          const to = Math.min(d.page * d.pageSize, d.matched);
-          document.getElementById('jobsPageInfo').textContent = `${from}–${to} of ${d.matched} · page ${d.page} of ${d.pages}`;
+          // (a page holds entries: a workflow run counts as one, however many jobs it has)
+          document.getElementById('jobsPageInfo').textContent = `page ${d.page} of ${d.pages} · ${d.matched} jobs`;
           document.getElementById('jobsFirst').disabled = d.page <= 1;
           document.getElementById('jobsPrev').disabled = d.page <= 1;
           document.getElementById('jobsNext').disabled = d.page >= d.pages;
@@ -1067,6 +1187,7 @@
               saveFilterToURL();
             }
             list.innerHTML = d.total ? d.rows : EMPTY_HTML;
+            applyFolds();
             tickElapsed();
             renderJobsMeta();
             if (scroll) document.querySelector('.jobs-table')?.scrollIntoView({ block: 'start' });

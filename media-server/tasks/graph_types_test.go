@@ -290,3 +290,68 @@ func TestApplyFilters_Pick(t *testing.T) {
 		}
 	}
 }
+
+// A Preview node watches outputs in the editor: it is nothing to a run.
+func TestPreviewNode(t *testing.T) {
+	base := Graph{
+		Nodes: []GraphNode{
+			{ID: "pic", Type: NodeInput, Kind: PortImage, Many: boolPtr(false), Value: `C:\p\a.png`},
+			{ID: "words", Type: NodeText, Value: "wave"},
+			taskNode("edit", "retouch"),
+			taskNode("vid", "reshoot"),
+			{ID: "only", Type: NodeFilter, Kinds: []string{PortImage}},
+		},
+		Edges: []GraphEdge{
+			{From: "pic", To: "edit"},
+			{From: "words", To: "vid", ToPort: "prompt"},
+			{From: "edit", FromPort: "output", To: "vid"},
+		},
+	}
+	plain, _, err := CompileGraph(base, RunInputs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// previews on every output, one of them through a filter, two on the same output
+	watched := Graph{
+		Nodes: append(append([]GraphNode{}, base.Nodes...), GraphNode{ID: "see1", Type: NodePreview}, GraphNode{ID: "see2", Type: NodePreview}, GraphNode{ID: "see3", Type: NodePreview}),
+		Edges: append(append([]GraphEdge{}, base.Edges...),
+			GraphEdge{From: "edit", FromPort: "output", To: "see1"},
+			GraphEdge{From: "vid", FromPort: "output", To: "see1"},
+			GraphEdge{From: "vid", FromPort: "output", To: "see2"},
+			GraphEdge{From: "edit", FromPort: "output", To: "only"},
+			GraphEdge{From: "only", To: "see3"},
+			GraphEdge{From: "pic", To: "see3"},
+			// text is watched too: a Text node, a text option
+			GraphEdge{From: "words", To: "see2"},
+			GraphEdge{From: "vid", FromPort: "opt:prompt", To: "see2"}),
+	}
+	got, _, err := CompileGraph(watched, RunInputs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(plain) {
+		t.Fatalf("%d jobs with previews, %d without", len(got), len(plain))
+	}
+	for i := range got {
+		a, b := got[i], plain[i]
+		// the same jobs, wired the same way, keeping the same results
+		if a.Command != b.Command || a.Final != b.Final || len(a.Bindings) != len(b.Bindings) || len(a.Dependencies) != len(b.Dependencies) || strings.Join(a.Arguments, " ") != strings.Join(b.Arguments, " ") {
+			t.Errorf("job %d changed by a preview:\n  with    %+v\n  without %+v", i, a, b)
+		}
+	}
+	// (the retouch result is still the intermediate it was: watching is not keeping)
+	if e := taskByCommand(t, got, "retouch"); e.Final != jobqueue.FinalTemp {
+		t.Errorf("retouch result with a preview on it = %q", e.Final)
+	}
+	for name, edges := range map[string][]GraphEdge{
+		"an option's value":          {{From: "vid", FromPort: "opt:duration", To: "see1"}},
+		"a preview's output":         {{From: "see1", To: "vid"}},
+		"a preview through a filter": {{From: "see1", To: "only"}},
+		"a preview into a preview":   {{From: "see1", To: "see2"}},
+	} {
+		bad := Graph{Nodes: watched.Nodes, Edges: append(append([]GraphEdge{}, base.Edges...), edges...)}
+		if err := ValidateGraph(bad); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

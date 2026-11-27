@@ -38,6 +38,18 @@ func tasksHandler(deps *Dependencies) http.HandlerFunc {
 			return
 		}
 
+		// ?picks=NAME: one of the lists an option's value is picked from
+		if name := r.URL.Query().Get("picks"); name != "" {
+			list, err := tasks.OptionPicks(r.Context(), name)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(list)
+			return
+		}
+
 		taskMap := tasks.GetTasks()
 		taskList := make([]TaskInfo, 0, len(taskMap))
 		for _, t := range taskMap {
@@ -75,6 +87,9 @@ type workflowBody struct {
 	Graph *tasks.Graph            `json:"graph"`
 	DAG   []jobqueue.WorkflowTask `json:"dag"`
 	Tasks []jobqueue.WorkflowTask `json:"tasks"`
+	// Workflow, on POST /workflow, is the saved workflow this graph is a
+	// (possibly edited) run of: the run is remembered as that workflow's last.
+	Workflow string `json:"workflow"`
 	tasks.RunInputs
 }
 
@@ -145,8 +160,17 @@ func writeWorkflow(w http.ResponseWriter, deps *Dependencies, id string, status 
 	_ = json.NewEncoder(w).Encode(view)
 }
 
-func writeRun(w http.ResponseWriter, ids []string, nodeJobs map[string]string) {
+func writeRun(w http.ResponseWriter, deps *Dependencies, workflow string, ids []string, nodeJobs map[string]string) {
 	out := map[string]any{"ids": ids}
+	name := ""
+	if workflow != "" && len(nodeJobs) > 0 {
+		if doc, err := deps.Queue.GetWorkflowDoc(workflow); err == nil {
+			name = doc.Name
+		}
+	}
+	if run := recordWorkflowRun(workflow, name, ids, nodeJobs); run != "" {
+		out["run"] = run
+	}
 	if nodeJobs != nil {
 		// node id -> job id, so the editor can show each node's job
 		out["nodes"] = nodeJobs
@@ -175,7 +199,7 @@ func workflowHandler(deps *Dependencies) http.HandlerFunc {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			writeRun(w, ids, nodeJobs)
+			writeRun(w, deps, req.Workflow, ids, nodeJobs)
 			return
 		}
 		ids, err := deps.Queue.AddWorkflow(jobqueue.Workflow{Tasks: req.Tasks})
@@ -183,7 +207,7 @@ func workflowHandler(deps *Dependencies) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		writeRun(w, ids, nil)
+		writeRun(w, deps, "", ids, nil)
 	}
 }
 
@@ -304,14 +328,24 @@ func workflowCreateHandler(deps *Dependencies) http.HandlerFunc {
 
 func workflowRunHandler(deps *Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "Use POST", http.StatusMethodNotAllowed)
-			return
-		}
-
 		id := r.PathValue("id")
 		if id == "" {
 			http.Error(w, "missing id", http.StatusBadRequest)
+			return
+		}
+		// GET: the workflow's last run (which job each node became), {} when
+		// it has not run
+		if r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/json")
+			if run, ok := lastWorkflowRun(id); ok {
+				_ = json.NewEncoder(w).Encode(run)
+			} else {
+				_, _ = w.Write([]byte("{}"))
+			}
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "Use GET or POST", http.StatusMethodNotAllowed)
 			return
 		}
 
@@ -338,6 +372,6 @@ func workflowRunHandler(deps *Dependencies) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		writeRun(w, ids, nodeJobs)
+		writeRun(w, deps, id, ids, nodeJobs)
 	}
 }

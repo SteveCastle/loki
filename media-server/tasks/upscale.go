@@ -44,7 +44,7 @@ var upscaleOptions = []TaskOption{
 	{Name: "steps", Label: "Steps", Type: "number", Default: 1.0, Description: "Refinement steps (1-8). One is the tested setting; more cost that many times the model runs"},
 	{Name: "prompt", Label: "Prompt", Type: "string", Default: "", Description: "What the video shows, for the model that re-draws the detail. Empty = the prompt the video was made with (read from the file), else a neutral one"},
 	{Name: "model", Label: "Model", Type: "enum", Choices: []string{reshootModelH3, reshootModelFast}, Default: reshootModelH3, Description: "The video model that re-draws the detail: h3 = MiniMax H3, fast = FastH3 Omni"},
-	{Name: "dit", Label: "Diffusion Model", Type: "string", Default: "", Description: "One of the server's extra reshoot models (config.json reshootModels, by file name) instead of Model's own file"},
+	{Name: "dit", Label: "Diffusion Model", Type: "string", Picks: PicksReshootModels, Default: "", Description: "One of the server's extra reshoot models (config.json reshootModels, by file name) instead of Model's own file"},
 	{Name: "seed", Label: "Seed", Type: "number", Default: -1.0, Description: "Noise seed; -1 = random (logged)"},
 	{Name: "noaudio", Label: "No Audio", Type: "bool", Default: false, Description: "Leave the video's sound out of the result"},
 	{Name: "fixfaces", Label: "Fix Faces When Done", Type: "bool", Default: false, Description: "Queue a face and eye pass of the upscaled video as a job of its own (the Fix Faces task): the re-drawn faces then hold the larger size's detail"},

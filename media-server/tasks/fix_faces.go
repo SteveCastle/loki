@@ -83,7 +83,7 @@ var fixFacesOptions = []TaskOption{
 	{Name: "reference", Label: "Reference Picture", Type: "string", Path: PathFile, Kinds: []string{PortImage}, Default: "", Description: "A picture of the person, so the re-drawn face stays theirs. Empty = the first picture the video was made from (read from the video), else none"},
 	{Name: "maxfaces", Label: "Most Faces", Type: "number", Default: 4.0, Description: "Fix at most this many faces (the largest ones); each costs a model run per 5 s it is on screen"},
 	{Name: "model", Label: "Model", Type: "enum", Choices: []string{reshootModelH3, reshootModelFast}, Default: reshootModelH3, Description: "The video model that re-draws the faces: h3 = MiniMax H3, fast = FastH3 Omni"},
-	{Name: "dit", Label: "Diffusion Model", Type: "string", Default: "", Description: "One of the server's extra reshoot models (config.json reshootModels, by file name) instead of Model's own file"},
+	{Name: "dit", Label: "Diffusion Model", Type: "string", Picks: PicksReshootModels, Default: "", Description: "One of the server's extra reshoot models (config.json reshootModels, by file name) instead of Model's own file"},
 	{Name: "seed", Label: "Seed", Type: "number", Default: -1.0, Description: "Noise seed; -1 = random (logged)"},
 	{Name: "nolibrary", Label: "Keep Out of Library", Type: "bool", Default: false, Description: "Write the result beside the video but don't add it to the library"},
 }

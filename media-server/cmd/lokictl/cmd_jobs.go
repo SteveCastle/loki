@@ -148,6 +148,10 @@ func init() {
 		summary: "Clone a job into a new pending job (POST /job/{id}/copy); --wait/--follow as for job run", run: cmdJobCopy})
 	register(command{group: "job", name: "remove", args: "<id>",
 		summary: "Remove a job from the queue (POST /job/{id}/remove)", run: jobAction("remove")})
+	register(command{group: "job", name: "cancel-run", args: "<workflow_id>",
+		summary: "Cancel every waiting or running job of one workflow run (POST /jobs/group/{id}/cancel)", run: jobGroupAction("cancel")})
+	register(command{group: "job", name: "remove-run", args: "<workflow_id>",
+		summary: "Remove one workflow run's finished jobs from the list (POST /jobs/group/{id}/remove)", run: jobGroupAction("remove")})
 	register(command{group: "job", name: "clear", args: "--yes",
 		summary: "Clear all finished jobs — running/pending/paused are kept (POST /jobs/clear)", run: cmdJobClear})
 }
@@ -398,6 +402,21 @@ func cmdJobResume(a *App, args []string) int {
 	return runTrackedJob(a, follow, timeout, func() (string, error) {
 		return id, a.Client.DoJSON("POST", "/job/"+id+"/resume", nil, nil)
 	})
+}
+
+// jobGroupAction acts on every job sharing a workflow_id (one run of a
+// workflow): the id is a job's `workflow_id`.
+func jobGroupAction(action string) func(a *App, args []string) int {
+	return func(a *App, args []string) int {
+		if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+			return a.Usage(nil, "usage: lokictl job "+action+"-run <workflow_id>  (a job's workflow_id: lokictl job get <id>)")
+		}
+		var out any
+		if err := a.Client.DoJSON("POST", "/jobs/group/"+args[0]+"/"+action, nil, &out); err != nil {
+			return a.Fail(err)
+		}
+		return a.PrintJSON(out)
+	}
 }
 
 func cmdJobClear(a *App, args []string) int {
