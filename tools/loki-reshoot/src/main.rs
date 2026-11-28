@@ -248,6 +248,9 @@ struct Cli {
     /// Long videos: the prompt of chunk 2, 3, ... (repeatable; the last one repeats for later chunks).
     #[arg(long)]
     chunk_prompt: Vec<String>,
+    /// Long videos: the chunk prompts from a file, a JSON array of strings (for prompts too long for a command line).
+    #[arg(long, conflicts_with = "chunk_prompt")]
+    chunk_prompts_file: Option<PathBuf>,
     /// Output size WxH (multiples of 32). Default: the first reference's aspect at --megapixels.
     #[arg(long)]
     size: Option<String>,
@@ -625,13 +628,20 @@ fn run(argv: Vec<String>) -> Result<()> {
     }
     let steps = cli.steps.unwrap_or(cli.model.default_steps());
     ensure!(steps >= 1, "--steps must be at least 1");
+    let chunk_prompts: Vec<String> = match &cli.chunk_prompts_file {
+        Some(f) => {
+            let text = std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?;
+            serde_json::from_str(&text).with_context(|| format!("{}: not a JSON array of prompts", f.display()))?
+        }
+        None => cli.chunk_prompt.clone(),
+    };
     // a long video: past one run's ~15 s, or past --chunk-seconds when that is given
     let extend = {
         let (fc, _, _) = pipeline::temporal_shape(frames);
-        let e = Extend::new(cli.chunk_seconds.unwrap_or(extend::DEFAULT_CHUNK_SECONDS), cli.context_frames, cli.chunk_prompt.clone())?;
+        let e = Extend::new(cli.chunk_seconds.unwrap_or(extend::DEFAULT_CHUNK_SECONDS), cli.context_frames, chunk_prompts.clone())?;
         (fc > pipeline::MAX_FRAMES || (cli.chunk_seconds.is_some() && fc > e.chunk_frames)).then_some(e)
     };
-    if extend.is_none() && !cli.chunk_prompt.is_empty() {
+    if extend.is_none() && !chunk_prompts.is_empty() {
         eprintln!("note: --chunk-prompt is for long videos (past 15 s or --chunk-seconds); ignored");
     }
     let two_pass = if extend.is_some() && cli.passes == 2 {

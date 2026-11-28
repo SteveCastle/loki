@@ -65,7 +65,15 @@ func joinVideosArgs(clips []joinClip, w, h int, fps, track string, trackStart, t
 			continue
 		}
 		if c.Audio {
-			fmt.Fprintf(&f, "[%d:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a%d];", i, i)
+			// cut (or padded) to exactly the picture's length: a decoded AAC
+			// stream runs a few hundredths of a second past its video, and
+			// concat would open that gap in the sound at every join and hold
+			// a frame to cover it
+			fit := ""
+			if c.Duration > 0 {
+				fit = ",apad,atrim=duration=" + formatFloatArg(c.Duration)
+			}
+			fmt.Fprintf(&f, "[%d:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo%s[a%d];", i, fit, i)
 		} else {
 			fmt.Fprintf(&f, "anullsrc=r=48000:cl=stereo,atrim=duration=%s[a%d];", formatFloatArg(c.Duration), i)
 		}

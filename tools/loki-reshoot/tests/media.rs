@@ -33,4 +33,25 @@ fn ffmpeg_roundtrip() {
     let (_, nb) = ff.decode_audio(&outp, 0.0, Some(0.5), Some(20000)).unwrap();
     assert_eq!(nb, 20000);
     let _ = Path::new("");
+
+    // a long video's record (every chunk's prompt and the recipe) is longer than a Windows command line may be: it
+    // reaches ffmpeg in a file, whatever its length and whatever is in it
+    let long = format!(r#"{{"loki":1,"prompt":"{}","meta":"{{\\\"a\\\":\\\"line one\\nline two; x=1 #2\\\"}}"}}"#, "<Subject 1> says, 'now'. ".repeat(3000));
+    assert!(long.len() > 40_000);
+    let longp = dir.join("long.mp4");
+    let mut wr = VideoWriter::new(&ff, &longp, w, h, None, 20, Some(&long)).unwrap();
+    for f in 0..4u8 {
+        wr.write(&vec![f * 40; w * h * 3]).unwrap();
+    }
+    wr.finish().unwrap();
+    assert_eq!(ff.format_tag(&longp, "comment").unwrap().as_deref(), Some(long.as_str()));
+    // with another file's sound (the upscale and face passes)
+    let withp = dir.join("with.mp4");
+    let mut wr = VideoWriter::with_audio_of(&ff, &withp, w, h, Some(&outp), 4, 20, Some(&long)).unwrap();
+    for f in 0..4u8 {
+        wr.write(&vec![f * 40; w * h * 3]).unwrap();
+    }
+    wr.finish().unwrap();
+    assert_eq!(ff.format_tag(&withp, "comment").unwrap().as_deref(), Some(long.as_str()));
+    assert!(ff.probe(&withp).unwrap().has_audio);
 }

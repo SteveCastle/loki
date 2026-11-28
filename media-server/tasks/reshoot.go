@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -157,11 +158,13 @@ type reshootParams struct {
 	// the prompts of chunks 2, 3, ...
 	ChunkSeconds float64
 	ChunkPrompts []string
-	Seed         int64
-	RefSize      string
-	NoAudio      bool
-	NoVideoAudio bool
-	Refs         []string
+	// ChunkPromptsFile, when set, holds ChunkPrompts for the engine (long ones).
+	ChunkPromptsFile string
+	Seed             int64
+	RefSize          string
+	NoAudio          bool
+	NoVideoAudio     bool
+	Refs             []string
 	// SoundTrack, SoundStart and SoundUse: the sound track (reshoot_sound.go).
 	SoundTrack string
 	SoundStart float64
@@ -272,6 +275,37 @@ const (
 	reshootMaxDuration    = 300.0
 	reshootMaxRunDuration = 15.08
 )
+
+// writeChunkPromptsFile writes a long video's chunk prompts (a JSON array) to
+// a temp file when together they are long: seven detailed prompts on the
+// command line come close to what Windows allows. "" = pass them as
+// arguments (short, or an engine from before --chunk-prompts-file).
+func writeChunkPromptsFile(ctx context.Context, tool aiToolRun, p reshootParams) (string, error) {
+	n := 0
+	for _, cp := range p.ChunkPrompts {
+		n += len(cp)
+	}
+	if !isLongReshoot(p) || n <= aiLongPromptBytes || !aiToolHelpHas(ctx, tool, "--chunk-prompts-file") {
+		return "", nil
+	}
+	data, err := json.Marshal(p.ChunkPrompts)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp("", "loki-chunks-*.json")
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
 
 // splitChunkPrompts splits the chunkprompts option at lines of three or more
 // dashes, dropping empty prompts.
@@ -390,8 +424,12 @@ func buildReshootArgs(p reshootParams, images, videos, audios []string, output, 
 		if p.ChunkSeconds > 0 {
 			args = append(args, "--chunk-seconds", formatFloatArg(p.ChunkSeconds))
 		}
-		for _, cp := range p.ChunkPrompts {
-			args = append(args, "--chunk-prompt="+cp)
+		if p.ChunkPromptsFile != "" {
+			args = append(args, "--chunk-prompts-file", p.ChunkPromptsFile)
+		} else {
+			for _, cp := range p.ChunkPrompts {
+				args = append(args, "--chunk-prompt="+cp)
+			}
 		}
 	}
 	if p.Seed >= 0 {
@@ -630,6 +668,12 @@ func reshootTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 	}
 	if promptFile != "" {
 		defer os.Remove(promptFile)
+	}
+	if f, err := writeChunkPromptsFile(ctx, bin, p); err != nil {
+		return fail("failed to write chunk prompts file: "+err.Error(), err)
+	} else if f != "" {
+		p.ChunkPromptsFile = f
+		defer os.Remove(f)
 	}
 	cleanupMeta, merr := prepareMeta(ctx, q, j.ID, tag, bin, &p.Meta, &p.MetaFile)
 	if merr != nil {

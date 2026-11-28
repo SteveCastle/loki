@@ -306,7 +306,37 @@ pub struct VideoWriter {
     stdin: Option<ChildStdin>,
     pub frames: usize,
     frame_bytes: usize,
+    /// the tags file handed to ffmpeg (removed when the writer goes)
+    tags: Option<PathBuf>,
 }
+
+impl Drop for VideoWriter {
+    fn drop(&mut self) {
+        if let Some(p) = self.tags.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// An ffmpeg metadata file (`-f ffmetadata`) holding one global tag. A generation record goes to ffmpeg this way and
+/// never as a `-metadata` argument: a long video's record (the prompt of every chunk and the recipe) is longer than a
+/// Windows command line may be (32767 characters, os error 206), which used to fail the run after all its sampling.
+pub fn ffmetadata(key: &str, value: &str) -> String {
+    let mut s = String::with_capacity(value.len() + key.len() + 32);
+    s.push_str(";FFMETADATA1\n");
+    s.push_str(key);
+    s.push('=');
+    for c in value.chars() {
+        if matches!(c, '=' | ';' | '#' | '\\' | '\n') {
+            s.push('\\');
+        }
+        s.push(c);
+    }
+    s.push('\n');
+    s
+}
+
+static TAGS_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl VideoWriter {
     /// `comment` is stored as the container's `comment` tag (the generation record, see `genmeta`); it is written into
@@ -330,6 +360,16 @@ impl VideoWriter {
         if let Some(a) = audio {
             cmd.arg("-i").arg(a);
         }
+        // the record: a tags file as one more input (see `ffmetadata`)
+        let mut tags = None;
+        if let Some(c) = comment {
+            let n = TAGS_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!("loki-reshoot-{}-{n}.ffmeta", std::process::id()));
+            std::fs::write(&p, ffmetadata("comment", c)).with_context(|| format!("writing {}", p.display()))?;
+            cmd.args(["-f", "ffmetadata", "-i"]).arg(&p);
+            cmd.args(["-map_metadata", if audio.is_some() { "2" } else { "1" }]);
+            tags = Some(p);
+        }
         if audio.is_some() && from_media {
             // (the source has a picture too: take only its sound)
             // (-shortest would cut the picture to a sound stream that ends a few frames early)
@@ -344,9 +384,6 @@ impl VideoWriter {
                 cmd.args(["-c:a", "aac", "-b:a", "192k"]);
             }
         }
-        if let Some(c) = comment {
-            cmd.arg("-metadata").arg(format!("comment={c}"));
-        }
         let to_stdout = out == Path::new("-");
         if to_stdout {
             // a pipe is not seekable: fragmented mp4 plays and demuxes while streaming
@@ -354,14 +391,22 @@ impl VideoWriter {
         } else {
             cmd.args(["-movflags", "+faststart"]).arg(out);
         }
-        let mut child = cmd
+        let child = cmd
             .stdin(Stdio::piped())
             .stdout(if to_stdout { Stdio::inherit() } else { Stdio::null() })
             .stderr(Stdio::inherit())
-            .spawn()
-            .context("starting ffmpeg (encoder)")?;
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                if let Some(p) = tags {
+                    let _ = std::fs::remove_file(p);
+                }
+                return Err(e).context("starting ffmpeg (encoder)");
+            }
+        };
         let stdin = child.stdin.take();
-        Ok(VideoWriter { child, stdin, frames: 0, frame_bytes: w * h * 3 })
+        Ok(VideoWriter { child, stdin, frames: 0, frame_bytes: w * h * 3, tags })
     }
     pub fn write(&mut self, rgb: &[u8]) -> Result<()> {
         ensure!(rgb.len() % self.frame_bytes == 0, "partial frame");

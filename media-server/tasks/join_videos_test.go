@@ -11,7 +11,7 @@ func TestJoinVideosArgs(t *testing.T) {
 	clips := []joinClip{{Path: "a.mp4", Audio: true, Duration: 5}, {Path: "b.mp4", Duration: 2.5}}
 	// the clips' own sound: a silent clip gets silence of its length
 	own := strings.Join(joinVideosArgs(clips, 1280, 720, "24/1", "", 0, 7.5, "mp4", "high", "out.mp4"), " ")
-	for _, want := range []string{"-i a.mp4 -i b.mp4", "[0:a:0]aresample", "anullsrc=r=48000:cl=stereo,atrim=duration=2.5[a1]", "[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]", "scale=1280:720", "fps=24/1", "-y out.mp4"} {
+	for _, want := range []string{"-i a.mp4 -i b.mp4", "[0:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=5[a0]", "anullsrc=r=48000:cl=stereo,atrim=duration=2.5[a1]", "[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]", "scale=1280:720", "fps=24/1", "-y out.mp4"} {
 		if !strings.Contains(own, want) {
 			t.Errorf("own sound lacks %q:\n%s", want, own)
 		}

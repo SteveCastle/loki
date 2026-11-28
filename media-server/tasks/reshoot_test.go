@@ -350,6 +350,11 @@ func TestReshootLongVideo(t *testing.T) {
 	if !strings.Contains(args, "--passes 1 --chunk-seconds 5.5 --chunk-prompt=a --chunk-prompt=b") {
 		t.Errorf("args = %s", args)
 	}
+	// long chunk prompts go in a file, never on the command line
+	p.ChunkPromptsFile = "chunks.json"
+	if args := strings.Join(buildReshootArgs(p, nil, nil, nil, "o.mp4", ""), " "); !strings.Contains(args, "--chunk-prompts-file chunks.json") || strings.Contains(args, "--chunk-prompt=") {
+		t.Errorf("file args = %s", args)
+	}
 	p = reshootParamsFromOptions(map[string]any{"duration": 40.0})
 	if args := strings.Join(buildReshootArgs(p, nil, nil, nil, "o.mp4", ""), " "); !strings.Contains(args, "-d 40") || strings.Contains(args, "--chunk-seconds") {
 		t.Errorf("40 s args = %s", args)
