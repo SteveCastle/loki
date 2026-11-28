@@ -78,6 +78,11 @@ type EnhanceRequest struct {
 	Chunks []int `json:"chunks,omitempty"`
 	// Segments are the user's own texts for chunks 1, 2, ... (optional).
 	Segments []string `json:"segments,omitempty"`
+	// DialogueFirst (H3 video) writes the rewrite in three passes: the spoken
+	// lines alone, then their delivery and pauses, then the prompt around
+	// them (prompt_dialogue.go). Ignored for other models, for a sound track
+	// whose own voices are the words, and when nobody speaks.
+	DialogueFirst bool `json:"dialogueFirst,omitempty"`
 }
 
 // EnhanceResult is the rewritten prompt.
@@ -93,6 +98,12 @@ type EnhanceResult struct {
 	// SpeechNotes name the runs whose dialogue is longer than they can speak
 	// (H3 video; see speechOverruns).
 	SpeechNotes []string `json:"speechNotes,omitempty"`
+	// Dialogue (a dialogue-first rewrite) is the script the prompt was built
+	// on, one spoken line each.
+	Dialogue []string `json:"dialogue,omitempty"`
+	// ChangedLines are the script's lines the prompt does not speak word for
+	// word (the UI warns; the user decides).
+	ChangedLines []string `json:"changedLines,omitempty"`
 }
 
 // ErrEnhanceInput marks requests that cannot be enhanced (the handler maps it
@@ -381,6 +392,8 @@ func enhancePrompt(ctx context.Context, req EnhanceRequest, logf func(string)) (
 		return out, err
 	}
 	user := "Rewrite this prompt:\n\n" + strings.TrimSpace(req.Prompt)
+	// story is the user's own text alone, for the dialogue passes
+	story := strings.TrimSpace(req.Prompt)
 	maxTokens := enhanceMaxTokens
 	segments := len(chunkSpans(req.Chunks))
 	if segments > 1 {
@@ -391,6 +404,7 @@ func enhancePrompt(ctx context.Context, req EnhanceRequest, logf func(string)) (
 		for i, sg := range req.Segments {
 			if sg = strings.TrimSpace(sg); sg != "" && i < segments {
 				user += fmt.Sprintf("\n\nWhat the user wrote for segment %d:\n%s", i+1, sg)
+				story += fmt.Sprintf("\n\nWhat the user wrote for segment %d:\n%s", i+1, sg)
 			}
 		}
 		maxTokens = min(600+700*segments, 6000)
@@ -420,7 +434,11 @@ func enhancePrompt(ctx context.Context, req EnhanceRequest, logf func(string)) (
 		NoRepeat:    true,
 		Seed:        req.Seed,
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	limit := 10 * time.Minute
+	if dialogueFirst(req) {
+		limit *= dialoguePasses
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	if req.Image != "" {
 		if _, statErr := os.Stat(req.Image); statErr != nil {
@@ -445,12 +463,59 @@ func enhancePrompt(ctx context.Context, req EnhanceRequest, logf func(string)) (
 		// several pictures share the context: fewer vision tokens each
 		text.MaxImageTokens = max(384, min(1024, 4096/n))
 	}
-	answer, err := generateText(ctx, logf, text)
+	var script dialogueScript
+	if dialogueFirst(req) {
+		script, err = writeDialogue(ctx, req, text, story, logf)
+		if err != nil {
+			return out, err
+		}
+		if len(script.all()) > 0 {
+			text.Prompt += dialogueBrief(script)
+		} else if logf != nil {
+			logf("nobody speaks in this video: writing the prompt in one pass")
+		}
+	}
+	// write asks the model for the prompt and takes its answer apart
+	write := func(text textRequest) (string, []string, error) {
+		answer, err := textFn(ctx, logf, text)
+		if err != nil {
+			return "", nil, err
+		}
+		if segments > 1 {
+			p, sg := structureChunks(splitEnhancedChunks(answer, segments))
+			return p, sg, nil
+		}
+		return cleanEnhanced(answer), nil, nil
+	}
+	out.Prompt, out.Segments, err = write(text)
 	if err != nil {
 		return out, err
 	}
+	if len(script.all()) > 0 {
+		// the lines are the point of a dialogue-first rewrite: a prompt that
+		// lost one, or left a segment unwritten, is written once more
+		if problems, _ := dialogueProblems(script, out.Prompt, out.Segments); len(problems) > 0 {
+			if logf != nil {
+				for _, p := range problems {
+					logf("note: " + p)
+				}
+				logf(fmt.Sprintf("pass 3 of %d: writing the prompt again", dialoguePasses))
+			}
+			again := text
+			again.Prompt += dialogueRetry(problems)
+			again.Seed = text.Seed + 1
+			p2, sg2, err := write(again)
+			if err != nil {
+				return out, err
+			}
+			if left, _ := dialogueProblems(script, p2, sg2); len(left) < len(problems) {
+				out.Prompt, out.Segments = p2, sg2
+			} else if logf != nil {
+				logf("note: the second attempt was no better; keeping the first")
+			}
+		}
+	}
 	if segments > 1 {
-		out.Prompt, out.Segments = structureChunks(splitEnhancedChunks(answer, segments))
 		written := 0
 		for _, sg := range out.Segments {
 			if sg != "" {
@@ -460,8 +525,6 @@ func enhancePrompt(ctx context.Context, req EnhanceRequest, logf func(string)) (
 		if logf != nil && written < segments {
 			logf(fmt.Sprintf("note: the text model wrote %d of %d segment parts", written, segments))
 		}
-	} else {
-		out.Prompt = cleanEnhanced(answer)
 	}
 	if strings.TrimSpace(out.Prompt+strings.Join(out.Segments, "")) == "" {
 		return out, errors.New("the text model returned an empty prompt")
@@ -474,6 +537,17 @@ func enhancePrompt(ctx context.Context, req EnhanceRequest, logf func(string)) (
 		}
 	}
 	out.SpeechNotes = speechOverruns(req, out)
+	if len(script.all()) > 0 {
+		out.Dialogue = script.all()
+		// the lines were written to be used word for word, each in its own
+		// segment: say which were not
+		_, out.ChangedLines = dialogueProblems(script, out.Prompt, out.Segments)
+		if logf != nil {
+			for _, l := range out.ChangedLines {
+				logf(fmt.Sprintf("note: the prompt does not have this line as written: %q", l))
+			}
+		}
+	}
 	if logf != nil {
 		for _, n := range out.SpeechNotes {
 			logf("note: " + n)

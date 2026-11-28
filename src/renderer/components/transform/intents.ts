@@ -246,6 +246,11 @@ export interface TransformSettings {
    */
   autoEnhance: boolean;
   /**
+   * Direct: "Dialogue first": an enhance (the button or "Enhance first") writes the spoken lines alone, then their
+   * delivery and pauses, then the prompt around them: three passes of the text model for lines that have to be right.
+   */
+  enhanceDialogue: boolean;
+  /**
    * Video runs: "Upscale to 4K": the server queues an upscale of each finished video as a job of its own (the reshoot
    * task's `upscale` option; loki-reshoot --upscale). The video itself is kept, the 4K one lands beside it.
    */
@@ -323,6 +328,7 @@ export const BASE_SETTINGS: TransformSettings = {
   dreamDistilled: false,
   dreamSteps: 0,
   autoEnhance: false,
+  enhanceDialogue: false,
   upscale4k: false,
   fixFaces: false,
 };

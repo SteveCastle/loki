@@ -739,6 +739,8 @@ interface EnhanceState {
   missing?: string[];
   /** Runs whose rewritten dialogue is too long to speak in them. */
   speech?: string[];
+  /** A dialogue-first rewrite's lines the prompt does not speak as written. */
+  changed?: string[];
 }
 
 /**
@@ -781,7 +783,7 @@ function usePromptEnhance(
       }
       const after = fromResult(res);
       setPrompt(after);
-      setState({ status: 'idle', before, after, missing: res.missingTokens, speech: res.speechNotes });
+      setState({ status: 'idle', before, after, missing: res.missingTokens, speech: res.speechNotes, changed: res.changedLines });
     } catch (e) {
       if (ctl.signal.aborted) return;
       setState({ status: 'error', error: e instanceof Error ? e.message : String(e) });
@@ -1020,7 +1022,28 @@ function EnhanceNote({ enhance }: { enhance: ReturnType<typeof usePromptEnhance>
       </p>
     );
   }
+  if (enhance.canUndo && state.changed && state.changed.length > 0) {
+    notes.push(
+      <p key="changed" className="ts-note warn">
+        The prompt does not have {state.changed.length > 1 ? 'these lines' : 'this line'} as the dialogue was written:{' '}
+        {state.changed.map((l) => `“${l}”`).join(' ')}. Fix the wording in the prompt or enhance again.
+      </p>
+    );
+  }
   return notes.length > 0 ? <>{notes}</> : null;
+}
+
+/** "Dialogue first" beside a video prompt's Enhance: the same setting the review step's Enhance first uses. */
+function DialogueFirstBox({ checked, disabled, onChange }: { checked: boolean; disabled?: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <label
+      className="ts-enhance-first ts-dialogue-first"
+      title="For videos with speech you need right: the text model writes the spoken lines first and on their own, then adds each line's delivery and pauses, then builds the prompt around them word for word. Three passes, so it takes about three times as long. Skipped when nobody speaks."
+    >
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      Dialogue first
+    </label>
+  );
 }
 
 /** POST /api/transform/prompt's answer (media-server/tasks/prompt_preview.go). */
@@ -1524,6 +1547,13 @@ function ShapeView(props: FlowViewProps & { def: ReturnType<typeof intentById> }
             }
             action={
               <>
+                {target && target.task === 'video' && (
+                  <DialogueFirstBox
+                    checked={s.enhanceDialogue}
+                    disabled={enhance.state.status === 'running'}
+                    onChange={(on) => onSettings({ enhanceDialogue: on })}
+                  />
+                )}
                 {target && <EnhanceButton target={target} enhance={enhance} disabled={!hasPrompt} onRun={runEnhance} />}
                 <SavePrompt intent={def.id} settings={s} />
                 <ClearPrompt settings={s} onSettings={onSettings} />
@@ -2393,6 +2423,9 @@ function ReviewView(props: FlowViewProps & { def: ReturnType<typeof intentById> 
                 <input type="checkbox" checked={s.autoEnhance} disabled={busy} onChange={(e) => props.onSettings({ autoEnhance: e.target.checked })} />
                 <GlyphSparkle /> Enhance first
               </label>
+            ) : null}
+            {enhanceFor && enhanceFor.task === 'video' && s.autoEnhance ? (
+              <DialogueFirstBox checked={s.enhanceDialogue} disabled={busy} onChange={(on) => props.onSettings({ enhanceDialogue: on })} />
             ) : null}
             {def.engine === 'reshoot' ? (
               <label

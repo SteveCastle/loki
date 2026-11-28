@@ -313,16 +313,25 @@ func enhancePromptTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error
 type enhanceProgress struct {
 	task string
 	last int
+	// a rewrite in several passes (dialogue first) announces each one: the
+	// bar is shared out between them
+	pass, passes int
 }
 
 var (
 	enhanceLayersRe = regexp.MustCompile(`layers (\d+)/(\d+)`)
 	enhanceTokensRe = regexp.MustCompile(`(\d+) tokens so far`)
+	enhancePassRe   = regexp.MustCompile(`^pass (\d+) of (\d+):`)
 )
 
 func (p *enhanceProgress) update(line string) (int, bool) {
 	v := -1
 	switch {
+	case enhancePassRe.MatchString(line):
+		m := enhancePassRe.FindStringSubmatch(line)
+		p.pass, _ = strconv.Atoi(m[1])
+		p.passes, _ = strconv.Atoi(m[2])
+		v = 0
 	case enhanceLayersRe.MatchString(line):
 		m := enhanceLayersRe.FindStringSubmatch(line)
 		i, _ := strconv.Atoi(m[1])
@@ -341,6 +350,9 @@ func (p *enhanceProgress) update(line string) (int, bool) {
 			typical = 450
 		}
 		v = 35 + int(60*(1-math.Exp(-float64(n)/typical)))
+	}
+	if v >= 0 && p.passes > 1 && p.pass >= 1 {
+		v = (100*(p.pass-1) + v) / p.passes
 	}
 	if v <= p.last {
 		return 0, false // never backwards (a warm engine skips the load)

@@ -46,6 +46,11 @@ export interface EnhanceRequestBody {
    */
   chunks?: number[];
   segments?: string[];
+  /**
+   * Video: write the rewrite in three passes (the spoken lines alone, then their delivery and pauses, then the prompt
+   * around them). The server ignores it when nobody speaks. See settings.enhanceDialogue.
+   */
+  dialogueFirst?: boolean;
 }
 
 export interface EnhanceResult {
@@ -57,6 +62,10 @@ export interface EnhanceResult {
   missingTokens?: string[];
   /** Runs whose dialogue is longer than they can speak, e.g. "chunk 2's dialogue has 31 words, about 19 fit". */
   speechNotes?: string[];
+  /** A dialogue-first rewrite: the script it was built on, one spoken line each. */
+  dialogue?: string[];
+  /** Lines of that script the prompt does not speak word for word. */
+  changedLines?: string[];
 }
 
 // loki-dream architecture → guide key.
@@ -136,6 +145,7 @@ export function withChunks(body: EnhanceRequestBody, intent: IntentId, s: Transf
       return r;
     }),
   };
+  if (s.enhanceDialogue) body = { ...body, dialogueFirst: true };
   // one run: its length alone, which the server sizes the dialogue to
   if (chunks.length < 2) return { ...body, chunks };
   return {

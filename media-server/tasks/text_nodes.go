@@ -50,6 +50,7 @@ var promptEnhanceOptions = []TaskOption{
 	{Name: "duration", Label: "Video Length (s)", Type: "number", Default: 0.0, Description: "Video prompts: the video's length, which sizes the dialogue and decides the chunks. 0 = the wired Reshoot node's Duration (else 5)"},
 	{Name: "chunkseconds", Label: "Chunk Length (s)", Type: "number", Default: 0.0, Description: "Video prompts: the longest chunk of a long video. 0 = the wired Reshoot node's (else the engine's default)"},
 	{Name: "chunkparts", Label: "Chunk Notes", Type: "string", Default: "", Description: "Long videos: your own text for chunks 1, 2, ..., separated by lines of ---. Empty parts are written for you"},
+	{Name: "dialoguefirst", Label: "Write the Dialogue First", Type: "bool", Default: false, Description: "Video prompts with speech: three passes instead of one. The spoken lines are written alone, then given their delivery and pauses, then the prompt is built around them word for word. Slower; ignored when nobody speaks"},
 	{Name: "sounduse", Label: "Sound Track Use", Type: "enum", Choices: append([]string{""}, soundUses...), Default: "", Description: "With a sound track wired in: what the video takes from it. Empty = the wired Reshoot node's"},
 	{Name: "soundstart", Label: "Sound Track Start (s)", Type: "number", Default: 0.0, Description: "Where in the sound track the video starts"},
 	{Name: "motioncamera", Label: "Follow the Motion Track's Camera", Type: "bool", Default: false, Description: "With a motion track wired in: the camera move is the track's too"},
@@ -251,6 +252,7 @@ func promptEnhanceRequest(opts map[string]any, files []string, logf func(string)
 			cs = clampFloat(cs, 5.2, 15.08)
 		}
 		req.Chunks = reshootChunks(reshootFrames(d), cs)
+		req.DialogueFirst = optBool(opts, "dialoguefirst")
 		if len(req.Chunks) > 1 {
 			parts := splitChunkParts(optString(opts, "chunkparts"))
 			req.Segments = make([]string, len(req.Chunks))

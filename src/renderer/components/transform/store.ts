@@ -82,6 +82,7 @@ const REMEMBER_KEYS: Array<keyof TransformSettings> = [
   'aspect',
   'strength',
   'autoEnhance',
+  'enhanceDialogue',
   'upscale4k',
   'fixFaces',
 ];
