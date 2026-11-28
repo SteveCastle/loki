@@ -18,7 +18,21 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 0.5rem;
   opacity: 0.8;
+}
+
+.JobQueue .jq-grouped {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.JobQueue .jq-grouped input {
+  margin: 0;
 }
 
 /* Filters: search + type + state (jobMatches). */
@@ -225,14 +239,13 @@
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.04);
   margin-bottom: 0.25rem;
-  border-left: 2px solid rgba(110, 168, 254, 0.6);
 }
 .JobQueue .jq-group-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0.4rem 0.5rem 0.4rem 0.35rem;
+  padding: 0.4rem 0.5rem;
 }
 .JobQueue .jq-group-fold {
   display: flex;
@@ -286,11 +299,18 @@
   display: block;
   height: 100%;
 }
+/* its jobs: plain rows under the header, set in from it, a hairline between */
 .JobQueue .jq-group-jobs {
-  padding: 0 0.3rem 0.3rem 1.1rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 0.15rem 0 0.15rem 1.2rem;
 }
-.JobQueue .jq-group-jobs .jq-job:last-child {
+.JobQueue .jq-group-jobs .jq-job {
   margin-bottom: 0;
+  border-radius: 0;
+  background: none;
+}
+.JobQueue .jq-group-jobs .jq-job + .jq-job {
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .JobQueue .jq-job-text {

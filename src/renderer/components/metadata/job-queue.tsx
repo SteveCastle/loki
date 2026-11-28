@@ -214,6 +214,17 @@ function saveFilter(f: JobFilter) {
   }
 }
 
+// Whether workflow runs are shown as groups: also kept in this browser only.
+const GROUPED_KEY = 'lowkey.jobQueue.grouped';
+
+function loadGrouped(): boolean {
+  try {
+    return window.localStorage.getItem(GROUPED_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
 /** The type filter's button text: every type, the checked ones, or every type but them. */
 export function typesLabel(f: Pick<JobFilter, 'types' | 'typeMode'>): string {
   if (!f.types.length) return 'All types';
@@ -336,6 +347,15 @@ export default function JobQueue() {
   const [loaded, setLoaded] = useState(false);
   // workflow runs are folded until opened
   const [openGroups, setOpenGroups] = useState<Set<string>>(() => new Set());
+  const [grouped, setGroupedState] = useState<boolean>(loadGrouped);
+  const setGrouped = useCallback((on: boolean) => {
+    setGroupedState(on);
+    try {
+      window.localStorage.setItem(GROUPED_KEY, on ? '1' : '0');
+    } catch {
+      // not kept
+    }
+  }, []);
   const [filter, setFilterState] = useState<JobFilter>(loadFilter);
   // the search box updates at once; the list follows a moment later (fast typing over thousands of jobs)
   const [search, setSearch] = useState(filter.q);
@@ -491,8 +511,10 @@ export default function JobQueue() {
   // A workflow run is one entry: among the active ones while any of its jobs
   // is, among the finished ones after.
   const { active, finished, finishedTotal, activeJobs, finishedJobs } = useMemo(() => {
-    const entries = groupJobs(jobs, shownJobs);
     type E = JobEntry<QueueJob>;
+    const entries: E[] = grouped
+      ? groupJobs(jobs, shownJobs)
+      : shownJobs.map((job) => ({ kind: 'job', job }));
     const isActive = (e: E) => (e.kind === 'group' ? e.group.active : ACTIVE.has(e.job.state));
     const running = (e: E) =>
       e.kind === 'group' ? e.group.running > 0 : e.job.state === 'in_progress';
@@ -514,7 +536,7 @@ export default function JobQueue() {
       activeJobs: shownJobs.filter((j) => ACTIVE.has(j.state)).length,
       finishedJobs: shownJobs.length - shownJobs.filter((j) => ACTIVE.has(j.state)).length,
     };
-  }, [jobs, shownJobs]);
+  }, [jobs, shownJobs, grouped]);
 
   const openFile = useCallback(
     (path: string) => navigateToMedia(libraryService as any, path),
@@ -693,6 +715,17 @@ export default function JobQueue() {
         <span>
           {activeJobs} active · {finishedJobs} finished
         </span>
+        <label
+          className="jq-grouped"
+          title="Show a workflow run's jobs as one entry (off: every job on its own)"
+        >
+          <input
+            type="checkbox"
+            checked={grouped}
+            onChange={(e) => setGrouped(e.target.checked)}
+          />
+          Group workflows
+        </label>
         {canWrite && finishedTotal > 0 && (
           <button
             type="button"

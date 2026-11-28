@@ -26,13 +26,16 @@ import (
 const jobsPageSize = 50
 
 // jobsQuery is the list's filters, as the page keeps them in its URL:
-// ?q=words&type=a,b&typeMode=hide&state=active|<n>&page=<n> (1-based).
+// ?q=words&type=a,b&typeMode=hide&state=active|<n>&page=<n> (1-based), and
+// group=off to list every job on its own instead of under its workflow run.
 type jobsQuery struct {
 	Words     []string
 	Types     []string
 	HideTypes bool
 	State     string
 	Page      int
+	// Flat: no groups, every job is a row of its own.
+	Flat bool
 }
 
 func parseJobsQuery(v url.Values) jobsQuery {
@@ -40,6 +43,7 @@ func parseJobsQuery(v url.Values) jobsQuery {
 		Words:     strings.Fields(strings.ToLower(v.Get("q"))),
 		HideTypes: v.Get("typeMode") == "hide",
 		State:     strings.TrimSpace(v.Get("state")),
+		Flat:      v.Get("group") == "off",
 		Page:      1,
 	}
 	for _, t := range strings.Split(v.Get("type"), ",") {
@@ -177,7 +181,7 @@ func buildJobsPage(jobs []jobqueue.Job, q jobsQuery) jobsPage {
 		}
 	}
 	for id, idx := range members {
-		if len(idx) < 2 {
+		if q.Flat || len(idx) < 2 {
 			continue
 		}
 		g := &jobsGroup{ID: id, Total: len(idx)}

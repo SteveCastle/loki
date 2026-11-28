@@ -144,6 +144,16 @@ func TestJobsPageGroupsWorkflowRuns(t *testing.T) {
 	if len(f.Entries) != 1 || f.Entries[0].Group == nil || f.Entries[0].Group.Shown != 1 || f.Entries[0].Group.Total != 3 {
 		t.Errorf("filtered = %+v", f.Entries)
 	}
+	// group=off: every job on its own row, in the list's order
+	flat := buildJobsPage(jobs, parseJobsQuery(url.Values{"group": {"off"}}))
+	if len(flat.Entries) != 12 {
+		t.Fatalf("flat: %d entries", len(flat.Entries))
+	}
+	for i, e := range flat.Entries {
+		if e.Group != nil || len(e.Jobs) != 1 || e.Jobs[0].ID != jobs[i].ID {
+			t.Errorf("flat entry %d = %+v", i, e)
+		}
+	}
 	// the group renders with its header and rows
 	var b bytes.Buffer
 	if err := renderer.Templates().ExecuteTemplate(&b, "jobEntry", &p.Entries[2]); err != nil {

@@ -52,6 +52,17 @@
       }
 
       /* a workflow run: its jobs under one header that folds them away */
+      .jobs-group-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        font-size: 0.85rem;
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      .jobs-group-toggle input {
+        margin: 0;
+      }
       .jobs-group {
         border-bottom: 1px solid var(--border-subtle);
         border-left: 3px solid var(--accent-primary);
@@ -591,6 +602,9 @@
             <option value="4">Error</option>
             <option value="3">Cancelled</option>
           </select>
+          <label class="jobs-group-toggle" title="Show a workflow run's jobs under one header (off: every job on its own row)">
+            <input type="checkbox" id="jobsGrouped" checked /> Group workflows
+          </label>
           <button type="button" id="jobsFilterClear" class="btn--ghost" hidden>Clear filters</button>
           <span class="jobs-count" id="jobsCount" aria-live="polite"></span>
         </div>
@@ -756,6 +770,9 @@
               }
             }, 20000);
             es.onopen = () => {
+              // a reconnect: whatever happened while the stream was down was missed
+              if (sseState.everOpened) jobsRefreshSoon();
+              sseState.everOpened = true;
               sseState.isConnecting = false;
               clearConnectingTimer();
               onActivity();
@@ -818,13 +835,17 @@
           window.addEventListener('offline', () => {
             cleanupES(false);
           });
+          // back in view: the stream may have dropped updates while the tab was
+          // hidden (it is closed then), so the page is fetched again
           document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {
               resetBackoff();
               connect();
+              jobsRefreshSoon();
             }
           });
           window.addEventListener('focus', () => {
+            jobsRefreshSoon();
             resetBackoff();
             if (!sseState.es || sseState.es.readyState === EventSource.CLOSED) {
               connect();
@@ -835,7 +856,9 @@
               }
             }
           });
-          window.addEventListener('pageshow', () => {
+          window.addEventListener('pageshow', (e) => {
+            // (restored from the back/forward cache: what it shows is old)
+            if (e.persisted) jobsRefreshSoon();
             resetBackoff();
             connect();
           });
@@ -1057,7 +1080,9 @@
       // jobs, newest first, with the counts. Kept in the URL (?q=&type=a,b&typeMode=hide&state=&page=) so a
       // reload or a shared link keeps them. The checked types are shown (typeMode show) or hidden (hide); none
       // checked = every type. The stream's new and removed jobs fetch the page again (once per burst).
-      const jobsFilter = { q: '', types: [], typeMode: 'show', state: '', page: 1 };
+      const jobsFilter = { q: '', types: [], typeMode: 'show', state: '', page: 1, flat: false };
+      // grouping off is remembered in this browser, and carried in the URL (?group=off)
+      const FLAT_KEY = 'jobs.flat';
       let jobsData = window.jobsPageData || { page: 1, pages: 1, total: 0, matched: 0, types: [] };
 
       function filtering() {
@@ -1070,6 +1095,7 @@
           type: jobsFilter.types.join(','),
           typeMode: jobsFilter.types.length && jobsFilter.typeMode === 'hide' ? 'hide' : '',
           state: jobsFilter.state,
+          group: jobsFilter.flat ? 'off' : '',
           page: jobsFilter.page > 1 ? String(jobsFilter.page) : '',
         };
       }
@@ -1233,6 +1259,26 @@
         jobsFilter.typeMode = params.get('typeMode') === 'hide' ? 'hide' : 'show';
         jobsFilter.state = params.get('state') || '';
         jobsFilter.page = jobsData.page || 1;
+        const urlFlat = params.get('group') === 'off';
+        let keptFlat = false;
+        try {
+          keptFlat = localStorage.getItem(FLAT_KEY) === '1';
+        } catch {}
+        jobsFilter.flat = urlFlat || keptFlat;
+        const grouped = document.getElementById('jobsGrouped');
+        grouped.checked = !jobsFilter.flat;
+        grouped.addEventListener('change', () => {
+          jobsFilter.flat = !grouped.checked;
+          try {
+            localStorage.setItem(FLAT_KEY, jobsFilter.flat ? '1' : '0');
+          } catch {}
+          filterJobs();
+        });
+        // the page was rendered grouped: fetch it again without
+        if (jobsFilter.flat && !urlFlat) {
+          saveFilterToURL();
+          loadJobsPage();
+        }
         const search = document.getElementById('jobsSearch');
         const state = document.getElementById('jobsState');
         const typesBox = document.getElementById('jobsTypes');
