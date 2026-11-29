@@ -20,6 +20,7 @@ import {
   saveTemplate,
   savePins,
   loadRemembered,
+  rememberDreamModel,
   templateSettings,
 } from '../renderer/components/transform/store';
 import {
@@ -905,6 +906,19 @@ describe('Transform: pinned references', () => {
     expect(loadRemembered('edit').pinned).toEqual([R1]);
     expect(loadRemembered('direct').pinned).toEqual([]);
     expect(loadRemembered('restore').pinned).toBeUndefined();
+  });
+
+  it('a picked image model is remembered without a run, per intent', () => {
+    rememberDreamModel('generate', { dreamModel: 'krea2.safetensors', dreamLabel: 'Krea 2', dreamTurbo: false, dreamDistilled: false, dreamSteps: 28 });
+    const s = settingsFor('generate', loadRemembered('generate'));
+    expect(s.dreamModel).toBe('krea2.safetensors');
+    expect(s.dreamLabel).toBe('Krea 2');
+    expect(s.dreamTurbo).toBe(false);
+    expect(s.dreamSteps).toBe(28);
+    expect(settingsFor('reimagine', loadRemembered('reimagine')).dreamModel).toBe('');
+    // the server's default again
+    rememberDreamModel('generate', { dreamModel: '', dreamLabel: '' });
+    expect(loadRemembered('generate').dreamModel).toBe('');
   });
 
   it('a saved prompt keeps its pins', () => {

@@ -25,6 +25,7 @@ import {
   saveLastRun,
   savePins,
   saveRemembered,
+  rememberDreamModel,
   templateSettings,
   submitJobs,
   useFlowRequest,
@@ -132,7 +133,14 @@ function FlowSession({ req }: { req: NonNullable<ReturnType<typeof useFlowReques
     setPhase('shape');
   }, []);
 
-  const patch = useCallback((p: Partial<TransformSettings>) => setSettings((prev) => ({ ...prev, ...p })), []);
+  const patch = useCallback(
+    (p: Partial<TransformSettings>) => {
+      // A model picked in the dropdown is the one the intent opens with next time, run or not.
+      if (intent && p.dreamModel !== undefined) rememberDreamModel(intent, p);
+      setSettings((prev) => ({ ...prev, ...p }));
+    },
+    [intent]
+  );
 
   // The chosen image model's recipe follows the server's list (and '' the server's default model, whatever it is
   // now), so a remembered or saved choice samples the way its model needs.

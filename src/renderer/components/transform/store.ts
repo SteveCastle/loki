@@ -85,7 +85,31 @@ const REMEMBER_KEYS: Array<keyof TransformSettings> = [
   'enhanceDialogue',
   'upscale4k',
   'fixFaces',
+  'dreamModel',
+  'dreamLabel',
+  'dreamTurbo',
+  'dreamDistilled',
+  'dreamSteps',
 ];
+
+// The image model (with its recipe) is remembered the moment it is picked, not only when a run is queued.
+const DREAM_MODEL_KEYS: Array<keyof TransformSettings> = ['dreamModel', 'dreamLabel', 'dreamTurbo', 'dreamDistilled', 'dreamSteps'];
+
+/** Generate / Reimagine: keep a model picked in the dropdown for the next time the intent opens. */
+export function rememberDreamModel(id: IntentId, s: Partial<TransformSettings>): void {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const all: Remembered = raw ? JSON.parse(raw) : {};
+    const kept: Record<string, unknown> = { ...(all[id] || {}) };
+    DREAM_MODEL_KEYS.forEach((k) => {
+      if (s[k] !== undefined) kept[k] = s[k];
+    });
+    all[id] = kept as Partial<TransformSettings>;
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
+  } catch {
+    // storage unavailable: the choice lasts for this flow only
+  }
+}
 
 export function loadRemembered(id: IntentId): Partial<TransformSettings> {
   const pins = pinnable(id) ? { pinned: loadPins(id) } : {};
