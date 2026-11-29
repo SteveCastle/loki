@@ -20,7 +20,7 @@
       {{ if .Group.Active }}
       <button type="button" class="btn--danger" data-group="{{ .Group.ID }}" data-action="cancel" data-count="{{ .Group.Total }}" onclick="groupAction(event)">Cancel all</button>
       {{ else }}
-      <button type="button" class="btn--danger" data-group="{{ .Group.ID }}" data-action="remove" data-count="{{ .Group.Total }}" onclick="groupAction(event)">Remove all</button>
+      <button type="button" class="btn--danger job-icon-btn" data-group="{{ .Group.ID }}" data-action="remove" data-count="{{ .Group.Total }}" onclick="groupAction(event)" title="Remove all of this run's jobs from the list" aria-label="Remove all of this run's jobs from the list">{{ template "jobTrashIcon" }}</button>
       {{ end }}
     </span>
   </div>
@@ -30,6 +30,7 @@
 </div>
 {{ else }}{{ range .Jobs }}{{ template "jobRow" . }}{{ end }}{{ end }}
 {{ end }}
+{{ define "jobTrashIcon" }}<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.6 9.5h6.8L12 4M6.6 6.5v4.5M9.4 6.5v4.5" /></svg>{{ end }}
 {{ define "jobRow" }}
 <div
   class="jobs-row"
@@ -92,9 +93,11 @@
       Cancel
     </button>
     {{ else }}
-    <button data-id="{{ .ID }}" onclick="restart(event)">Restart</button>
-    <button data-id="{{ .ID }}" class="btn--danger" onclick="removeJob(event)">
-      Remove
+    <button data-id="{{ .ID }}" class="job-icon-btn" onclick="restart(event)" title="Run this job again" aria-label="Run this job again">
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 2.5v11l9-5.5z" fill="currentColor" /></svg>
+    </button>
+    <button data-id="{{ .ID }}" class="btn--danger job-icon-btn" onclick="removeJob(event)" title="Remove this job from the list" aria-label="Remove this job from the list">
+      {{ template "jobTrashIcon" }}
     </button>
     {{ end }}
   </div>

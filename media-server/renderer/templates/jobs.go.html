@@ -271,6 +271,18 @@
         padding: var(--space-1) var(--space-3);
       }
 
+      .job-icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        line-height: 1;
+      }
+
+      .job-icon-btn svg {
+        display: block;
+        pointer-events: none;
+      }
+
       #uri {
         width: 100%;
         padding: var(--space-3) var(--space-4);
@@ -943,7 +955,7 @@
 
       function restart(e) {
         e.preventDefault();
-        const id = e.target.getAttribute('data-id');
+        const id = e.currentTarget.getAttribute('data-id');
         fetch(`/job/${id}/copy`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -957,7 +969,7 @@
 
       function removeJob(e) {
         e.preventDefault();
-        const id = e.target.getAttribute('data-id');
+        const id = e.currentTarget.getAttribute('data-id');
         fetch(`/job/${id}/remove`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
