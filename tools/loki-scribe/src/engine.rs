@@ -6,8 +6,9 @@
 //! token per decode step, all in one batched forward. Each finishes on its own (stop token or token limit) and is
 //! reported through `on_done` at once.
 use crate::chat::{self, Piece, Think};
+use crate::decoder::{Decoder, State};
 use crate::gguf::Gguf;
-use crate::model::{SeqState, TextModel, MAX_BATCH, PREFILL_CHUNK};
+use crate::model::{TextModel, MAX_BATCH};
 use crate::tokenizer::Tokenizer;
 use crate::vision::{self, Prepared, Vision};
 use anyhow::{bail, Context, Result};
@@ -87,7 +88,7 @@ struct Ready {
 
 struct Active {
     job: Job,
-    state: SeqState,
+    state: State,
     next_pos: i64,
     last: u32,
     generated: Vec<u32>,
@@ -110,7 +111,7 @@ struct Stats {
 
 pub struct Engine {
     stats: std::cell::RefCell<Stats>,
-    pub model: TextModel,
+    pub model: Decoder,
     pub vision: Option<Vision>,
     pub tok: Tokenizer,
     pub name: String,
@@ -126,9 +127,9 @@ impl Engine {
         let g = Arc::new(Gguf::open(model_path)?);
         let tok = Tokenizer::from_gguf(&g)?;
         let name = g.s("general.name").unwrap_or("").to_string();
-        crate::info!("loading {} ({:.1} GB) ...", model_path.display(), std::fs::metadata(model_path).map(|m| m.len()).unwrap_or(0) as f64 / 1e9);
+        crate::info!("loading {} ({:.1} GB) ...", model_path.display(), g.file_bytes() as f64 / 1e9);
         let last = std::cell::Cell::new(0usize);
-        let model = TextModel::load(dev.clone(), g.clone(), max_ctx, &|i, n| {
+        let model = Decoder::load(dev.clone(), g.clone(), max_ctx, &|i, n| {
             let pct = i * 100 / n;
             if pct / 25 != last.get() / 25 && !crate::log::quiet() {
                 eprintln!("  layers {i}/{n}");
@@ -143,7 +144,7 @@ impl Engine {
             None => None,
         };
         dev.sync()?;
-        crate::info!("loaded in {:.1}s ({} layers, {:.1} GB on the GPU{})", t0.elapsed().as_secs_f64(), model.cfg.n_layer, (model.vram_bytes + vision.as_ref().map(|v| v.vram_bytes).unwrap_or(0)) as f64 / 1e9, if vision.is_some() { ", vision on" } else { ", text only" });
+        crate::info!("loaded in {:.1}s ({} layers, {:.1} GB on the GPU{})", t0.elapsed().as_secs_f64(), model.n_layer(), (model.vram_bytes() + vision.as_ref().map(|v| v.vram_bytes).unwrap_or(0)) as f64 / 1e9, if vision.is_some() { ", vision on" } else { ", text only" });
         let mut stops = vec![tok.eos];
         for s in ["<|im_end|>", "<|endoftext|>"] {
             if let Ok(id) = tok.special(s) {
@@ -161,7 +162,8 @@ impl Engine {
         if !images.is_empty() && self.vision.is_none() {
             bail!("this model has no vision projector (mmproj); it cannot read images");
         }
-        chat::prompt(&self.tok, job.system.as_deref(), images.len(), &job.prompt, job.params.think)
+        let style = if self.model.is_qwen4() { chat::Style::Qwen4 } else { chat::Style::Qwen35 };
+        chat::prompt(&self.tok, style, job.system.as_deref(), images.len(), &job.prompt, job.params.think)
     }
 
     /// Run jobs with up to `parallel` sequences at once; `on_done` gets each result as it finishes.
@@ -267,7 +269,7 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return Ok(Admit::Finished(fail(&job, e, started))),
         };
-        let e = self.model.cfg.n_embd;
+        let e = self.model.n_embd();
         // embedding rows and M-RoPE positions
         let mut embeds: Vec<Vec<f32>> = Vec::with_capacity(images.len());
         if let Some(v) = &self.vision {
@@ -279,18 +281,19 @@ impl Engine {
         }
         let n_rows: usize = pieces.iter().map(|p| if let Piece::Image(i) = p { images[*i].tokens() } else { 1 }).sum();
         let cap = n_rows + job.params.max_tokens + 1;
-        if cap > self.model.max_ctx {
-            return Ok(Admit::Finished(fail(&job, anyhow::anyhow!("prompt of {n_rows} tokens + {} new exceeds the context of {} (raise --ctx or lower --max-image-tokens)", job.params.max_tokens, self.model.max_ctx), started)));
+        if cap > self.model.max_ctx() {
+            return Ok(Admit::Finished(fail(&job, anyhow::anyhow!("prompt of {n_rows} tokens + {} new exceeds the context of {} (raise --ctx or lower --max-image-tokens)", job.params.max_tokens, self.model.max_ctx()), started)));
         }
-        let mut state = match SeqState::new(&self.model.dev, &self.model.cfg, cap) {
+        let mut state = match self.model.new_state(cap) {
             Ok(s) => s,
             Err(_) => {
-                self.model.dev.trim_pool();
+                self.model.dev().trim_pool();
                 return Ok(Admit::NoMemory(Ready { job, images: Ok(images) }));
             }
         };
         let mut x = vec![0f32; n_rows * e];
         let mut pos: Vec<[i64; 3]> = Vec::with_capacity(n_rows);
+        let mut toks: Vec<Option<u32>> = Vec::with_capacity(n_rows);
         let mut p: i64 = 0;
         let mut row = 0;
         for piece in &pieces {
@@ -298,6 +301,7 @@ impl Engine {
                 Piece::Tok(t) => {
                     self.model.embed(*t, &mut x[row * e..(row + 1) * e])?;
                     pos.push([p, p, p]);
+                    toks.push(Some(*t));
                     p += 1;
                     row += 1;
                 }
@@ -308,6 +312,7 @@ impl Engine {
                     for yy in 0..gy {
                         for xx in 0..gx {
                             pos.push([p, p + yy as i64, p + xx as i64]);
+                            toks.push(None);
                         }
                     }
                     row += gy * gx;
@@ -322,10 +327,10 @@ impl Engine {
         while r0 < n_rows {
             crate::worker::check_cancel()?;
             // a short prompt is cheaper as a few 8-row passes over the quantized weights than one dequantized GEMM pass
-            let chunk = if n_rows <= SMALL_PROMPT { MAX_BATCH } else { PREFILL_CHUNK };
+            let chunk = if n_rows <= SMALL_PROMPT { MAX_BATCH } else { self.model.prefill_chunk() };
             let r1 = (r0 + chunk).min(n_rows);
             let last = r1 == n_rows;
-            logits = self.model.forward(&x[r0 * e..r1 * e], &pos[r0..r1], &mut [&mut state], true, last)?;
+            logits = self.model.forward(&x[r0 * e..r1 * e], &toks[r0..r1], &pos[r0..r1], &mut [&mut state], true, last)?;
             r0 = r1;
         }
         let logits = logits.context("prefill produced no logits")?;
@@ -363,20 +368,22 @@ impl Engine {
 
     fn step(&self, active: &mut [Active]) -> Result<()> {
         let t_step = Instant::now();
-        let e = self.model.cfg.n_embd;
+        let e = self.model.n_embd();
         let live: Vec<usize> = (0..active.len()).filter(|&i| !self.is_done(&active[i])).collect();
         if live.is_empty() {
             return Ok(());
         }
         let mut x = vec![0f32; live.len() * e];
         let mut pos = Vec::with_capacity(live.len());
+        let mut toks = Vec::with_capacity(live.len());
         for (r, &i) in live.iter().enumerate() {
             self.model.embed(active[i].last, &mut x[r * e..(r + 1) * e])?;
             let p = active[i].next_pos;
             pos.push([p, p, p]);
+            toks.push(Some(active[i].last));
         }
         let logits = {
-            let mut states: Vec<&mut SeqState> = Vec::with_capacity(live.len());
+            let mut states: Vec<&mut State> = Vec::with_capacity(live.len());
             // split borrows: collect &mut to each live sequence's state
             let mut rest: &mut [Active] = active;
             let mut base = 0;
@@ -386,7 +393,7 @@ impl Engine {
                 rest = tail;
                 base = i + 1;
             }
-            self.model.forward(&x, &pos, &mut states, false, true)?.context("decode produced no logits")?
+            self.model.forward(&x, &toks, &pos, &mut states, false, true)?.context("decode produced no logits")?
         };
         let v = self.model.output_n();
         for (r, &i) in live.iter().enumerate() {
@@ -407,7 +414,7 @@ impl Engine {
     }
 
     fn is_done(&self, a: &Active) -> bool {
-        a.generated.last().map(|t| self.stops.contains(t)).unwrap_or(false) || a.generated.len() >= a.job.params.max_tokens || a.state.len + 1 >= a.state.cap
+        a.generated.last().map(|t| self.stops.contains(t)).unwrap_or(false) || a.generated.len() >= a.job.params.max_tokens || a.state.len() + 1 >= a.state.cap()
     }
 
     fn finished(&self, a: &Active) -> Option<Output> {
@@ -422,6 +429,10 @@ impl Engine {
             None => (None, &toks[..]),
         };
         let secs = a.started.elapsed().as_secs_f64();
+        if std::env::var("LOKI_SCRIBE_DEBUG_TOP").is_ok() {
+            let shown: Vec<String> = a.generated.iter().map(|t| format!("{t}:{:?}", self.tok.token_bytes(*t))).collect();
+            eprintln!("  generated {}", shown.join(" "));
+        }
         crate::info!("[{}] {} tokens in {:.1}s ({})", a.job.input.as_deref().or(a.job.id.as_deref()).unwrap_or("request"), a.generated.len(), secs, if stopped { "done" } else { "token limit" });
         Some(Output {
             index: a.job.index,

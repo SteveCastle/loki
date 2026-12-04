@@ -1,12 +1,16 @@
-//! loki-scribe: Qwen3.5 / Qwen3.8 ("qwen35" GGUF) multimodal text generation on a standalone CUDA engine.
+//! loki-scribe: Qwen3.5 / Qwen3.8 ("qwen35" GGUF) and Qwen4 ("qwen4exp") multimodal text generation on a
+//! standalone CUDA engine.
 pub mod chat;
 pub mod cuda;
+pub mod decoder;
 pub mod engine;
 pub mod gguf;
+pub mod iq_tables;
 pub mod model;
 pub mod models;
 pub mod ops;
 pub mod quant;
+pub mod qwen4;
 pub mod tensor;
 pub mod tokenizer;
 pub mod vision;

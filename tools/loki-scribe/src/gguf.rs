@@ -55,6 +55,9 @@ pub enum GgmlType {
     Q4K,
     Q5K,
     Q6K,
+    IQ3S,
+    IQ4XS,
+    IQ4NL,
     Other(u32),
 }
 
@@ -67,6 +70,9 @@ impl GgmlType {
             12 => GgmlType::Q4K,
             13 => GgmlType::Q5K,
             14 => GgmlType::Q6K,
+            20 => GgmlType::IQ4NL,
+            21 => GgmlType::IQ3S,
+            23 => GgmlType::IQ4XS,
             30 => GgmlType::BF16,
             o => GgmlType::Other(o),
         }
@@ -80,6 +86,9 @@ impl GgmlType {
             GgmlType::Q4K => (256, 144),
             GgmlType::Q5K => (256, 176),
             GgmlType::Q6K => (256, 210),
+            GgmlType::IQ3S => (256, 110),
+            GgmlType::IQ4XS => (256, 136),
+            GgmlType::IQ4NL => (32, 18),
             GgmlType::Other(id) => bail!("unsupported GGML tensor type {} ({id})", ggml_type_name(id)),
         })
     }
@@ -92,6 +101,9 @@ impl GgmlType {
             GgmlType::Q4K => "Q4_K".into(),
             GgmlType::Q5K => "Q5_K".into(),
             GgmlType::Q6K => "Q6_K".into(),
+            GgmlType::IQ3S => "IQ3_S".into(),
+            GgmlType::IQ4XS => "IQ4_XS".into(),
+            GgmlType::IQ4NL => "IQ4_NL".into(),
             GgmlType::Other(id) => ggml_type_name(id).into(),
         }
     }
@@ -126,7 +138,9 @@ pub struct TensorInfo {
     /// GGML order: dims[0] is the innermost (contiguous) dimension.
     pub dims: Vec<usize>,
     pub ty: GgmlType,
-    /// absolute byte offset in the file
+    /// which file of a split model holds it (0 = the one opened)
+    pub file: usize,
+    /// absolute byte offset in that file
     pub offset: usize,
     pub bytes: usize,
 }
@@ -141,11 +155,23 @@ impl TensorInfo {
     }
 }
 
+/// A GGUF model: one file, or every part of a split model (`name-00001-of-00003.gguf` ...), opened from its first
+/// part. Metadata comes from the first part; tensors from all of them.
 pub struct Gguf {
     pub path: PathBuf,
-    map: Mmap,
+    maps: Vec<Mmap>,
     pub kv: HashMap<String, Value>,
     pub tensors: HashMap<String, TensorInfo>,
+}
+
+/// The parts of a split model, given any of them: (part paths in order) or None for a single file.
+pub fn split_parts(path: &Path) -> Option<Vec<PathBuf>> {
+    let name = path.file_name()?.to_str()?;
+    let re = regex::Regex::new(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$").ok()?;
+    let c = re.captures(name)?;
+    let n: usize = c[3].parse().ok()?;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    Some((1..=n).map(|i| dir.join(format!("{}-{i:05}-of-{n:05}.gguf", &c[1]))).collect())
 }
 
 struct Rd<'a> {
@@ -199,6 +225,29 @@ impl<'a> Rd<'a> {
 
 impl Gguf {
     pub fn open(path: &Path) -> Result<Gguf> {
+        let (map, kv, infos) = Self::open_one(path, 0)?;
+        let mut maps = vec![map];
+        let mut tensors: HashMap<String, TensorInfo> = infos.into_iter().map(|t| (t.name.clone(), t)).collect();
+        let count = kv.get("split.count").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+        if count > 1 {
+            let parts = split_parts(path).with_context(|| format!("{}: a split model (split.count = {count}) must be named NAME-00001-of-{count:05}.gguf", path.display()))?;
+            ensure!(parts.len() == count && parts[0].file_name() == path.file_name(), "{}: open a split model by its first part ({})", path.display(), parts[0].display());
+            for (i, p) in parts.iter().enumerate().skip(1) {
+                ensure!(p.is_file(), "{}: part {} of {count} is missing ({})", path.display(), i + 1, p.display());
+                let (m, _, infos) = Self::open_one(p, i)?;
+                maps.push(m);
+                for t in infos {
+                    tensors.insert(t.name.clone(), t);
+                }
+            }
+            if let Some(n) = kv.get("split.tensors.count").and_then(|v| v.as_u64()) {
+                ensure!(tensors.len() == n as usize, "{}: split model lists {n} tensors, found {}", path.display(), tensors.len());
+            }
+        }
+        Ok(Gguf { path: path.to_path_buf(), maps, kv, tensors })
+    }
+
+    fn open_one(path: &Path, file: usize) -> Result<(Mmap, HashMap<String, Value>, Vec<TensorInfo>)> {
         let f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
         let map = unsafe { Mmap::map(&f) }.with_context(|| format!("mapping {}", path.display()))?;
         let mut r = Rd { b: &map, p: 0 };
@@ -228,7 +277,7 @@ impl Gguf {
             infos.push((name, dims, ty, off));
         }
         let base = (r.p + align - 1) / align * align;
-        let mut tensors = HashMap::new();
+        let mut tensors = Vec::with_capacity(infos.len());
         for (name, dims, ty, off) in infos {
             let numel: usize = dims.iter().product();
             let bytes = match ty.block() {
@@ -237,9 +286,9 @@ impl Gguf {
             };
             let offset = base + off;
             ensure!(offset + bytes <= map.len(), "{}: tensor {name} runs past the end of the file (truncated download?)", path.display());
-            tensors.insert(name.clone(), TensorInfo { name, dims, ty, offset, bytes });
+            tensors.push(TensorInfo { name, dims, ty, file, offset, bytes });
         }
-        Ok(Gguf { path: path.to_path_buf(), map, kv, tensors })
+        Ok((map, kv, tensors))
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {
@@ -261,7 +310,11 @@ impl Gguf {
         self.tensors.contains_key(name)
     }
     pub fn data(&self, t: &TensorInfo) -> &[u8] {
-        &self.map[t.offset..t.offset + t.bytes]
+        &self.maps[t.file][t.offset..t.offset + t.bytes]
+    }
+    /// Bytes of every file of the model.
+    pub fn file_bytes(&self) -> usize {
+        self.maps.iter().map(|m| m.len()).sum()
     }
     /// f32 copy of a float tensor (F32 / F16 / BF16).
     pub fn f32(&self, name: &str) -> Result<Vec<f32>> {

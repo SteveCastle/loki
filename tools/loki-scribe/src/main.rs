@@ -26,11 +26,15 @@ OUTPUT
   stderr: progress. Exit status 0 ok, 1 a request failed (with --json failures are reported in their objects instead).
 
 MODELS
-  --model takes a .gguf path, a Hugging Face publisher/repo[/file.gguf] (LM Studio's folder layout; downloaded when
-  missing), or a name matched against the model folders (binary dir, models/, $LOKI_MODELS, ~/.lmstudio/models).
+  --model takes a .gguf path (a split model: its -00001-of-N part), a Hugging Face publisher/repo[/file.gguf] or
+  publisher/repo:QUANT (LM Studio's folder layout; downloaded when missing, every part of a split model), or a name
+  matched against the model folders (binary dir, models/, $LOKI_MODELS, ~/.lmstudio/models).
   Default: $LOKI_SCRIBE_MODEL, else lmstudio-community/Qwen3.8-27B-GGUF (Q4_K_M, ~17 GB). The vision projector is
-  the mmproj*.gguf beside the model unless --mmproj says otherwise. Architecture: qwen35 (Qwen3.5 / Qwen3.8 dense);
-  weights Q4_K, Q5_K, Q6_K, Q8_0, F16, BF16. Needs an NVIDIA GPU with room for the weights (24 GB for 27B Q4_K_M).
+  the mmproj*.gguf beside the model (or in the folder above a quant folder) unless --mmproj says otherwise.
+  Architectures: qwen35 (Qwen3.5 / Qwen3.8 dense) and qwen4exp (Qwen4 MoE, e.g. Qwen4-35B-A3B; its n-gram table
+  stays in system RAM). Weights Q4_K, Q5_K, Q6_K, Q8_0, IQ3_S, IQ4_XS, F16, BF16 (IQ4_NL for embeddings).
+  Needs an NVIDIA GPU with room for the weights (24 GB for 27B Q4_K_M or Qwen4-35B-A3B UD-Q3_K_XL).
+  --think takes off / low / medium / high / xhigh (Qwen4 distinguishes high and xhigh; medium = high there).
 
 EXAMPLES
   loki-scribe photo.jpg                                       describe a picture
@@ -39,10 +43,11 @@ EXAMPLES
   loki-scribe -p \"What changed between these?\" --together a.jpg b.jpg
   loki-scribe --think high -p \"Is this chart misleading? Why?\" chart.png
   generate-requests | loki-scribe --batch - --json > results.jsonl     a long-running queue
-  loki-scribe --model JonathanColetti/Qwen3.8-27B-Uncensored-GGUF -p hi   another qwen35 GGUF (downloaded if missing)";
+  loki-scribe --model JonathanColetti/Qwen3.8-27B-Uncensored-GGUF -p hi   another qwen35 GGUF (downloaded if missing)
+  loki-scribe --model unsloth/Qwen4-35B-A3B-GGUF:UD-Q3_K_XL photo.jpg    Qwen4 (the quant that fits 24 GB)";
 
 #[derive(Parser, Clone, Debug)]
-#[command(name = "loki-scribe", version, about = "Image -> text and text -> text with Qwen3.5/3.8 GGUF models (standalone CUDA engine)", after_help = AFTER_HELP)]
+#[command(name = "loki-scribe", version, about = "Image -> text and text -> text with Qwen3.5/3.8 and Qwen4 GGUF models (standalone CUDA engine)", after_help = AFTER_HELP)]
 struct Cli {
     /// Images (one request each) or text files (appended to the prompt); `-` reads one input from stdin
     inputs: Vec<String>,
@@ -355,10 +360,11 @@ fn run(argv: Vec<String>) -> Result<()> {
     if cli.show_prompt {
         let g = loki_scribe::gguf::Gguf::open(&model)?;
         let tok = loki_scribe::tokenizer::Tokenizer::from_gguf(&g)?;
+        let style = if g.s("general.architecture") == Some("qwen4exp") { chat::Style::Qwen4 } else { chat::Style::Qwen35 };
         for j in jobs {
             let imgs = j.images.iter().map(|p| engine::load_image(p, &j.params)).collect::<Result<Vec<_>>>()?;
             let counts: Vec<usize> = imgs.iter().map(|i| i.tokens()).collect();
-            let pieces = chat::prompt(&tok, j.system.as_deref(), imgs.len(), &j.prompt, j.params.think)?;
+            let pieces = chat::prompt(&tok, style, j.system.as_deref(), imgs.len(), &j.prompt, j.params.think)?;
             worker::out_line(&chat::render(&tok, &pieces, &counts));
         }
         return Ok(());
@@ -450,7 +456,7 @@ fn run(argv: Vec<String>) -> Result<()> {
     for (_, o) in std::mem::take(&mut buffered) {
         emit(o, &mut out_file)?;
     }
-    eng.model.dev.trim_pool();
+    eng.model.dev().trim_pool();
     res?;
     if failed > 0 && !cli.json {
         bail!("{failed} request(s) failed");

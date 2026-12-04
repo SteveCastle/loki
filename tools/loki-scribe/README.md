@@ -1,6 +1,6 @@
 # loki-scribe
 
-Image → text and text → text with Qwen3.5 / Qwen3.8 GGUF models, on a standalone CUDA engine (Rust + CUDA, no
+Image → text and text → text with Qwen3.5 / Qwen3.8 and Qwen4 GGUF models, on a standalone CUDA engine (Rust + CUDA, no
 Python, no llama.cpp). It powers the Lowkey Media Server's descriptions and every other text-generation job, and is
 just as usable from a shell or an agent. It follows the toolkit [conventions](../CONVENTIONS.md) (streams, flags,
 `--worker`).
@@ -21,11 +21,23 @@ fourth layer, interleaved M-RoPE) with its Qwen3-VL style vision projector (`mmp
 Q5_K, Q6_K, Q8_0, F16, BF16, F32. The default is `lmstudio-community/Qwen3.8-27B-GGUF` (Q4_K_M, 16.8 GB, with the
 BF16 projector, 0.9 GB), downloaded on first use.
 
-`--model` takes a `.gguf` path, a Hugging Face `publisher/repo[/file.gguf]` (LM Studio's folder layout; downloaded
-when missing, resumable), or a name matched against the model folders: next to the binary, its `models/`,
-`$LOKI_MODELS`, `./models`, `~/.lmstudio/models` and `~/.cache/lm-studio/models`. So a model already in LM Studio
-is used where it is (`--model qwen3.8-27b-uncensored`). The projector is the `mmproj*.gguf` beside the model (F16
-preferred) unless `--mmproj` says otherwise; `--mmproj none` runs text only.
+Architecture `qwen4exp` (Qwen4 MoE, e.g. `unsloth/Qwen4-35B-A3B-GGUF`; implemented after llama.cpp's
+`src/models/qwen4exp.cpp`): the same DeltaNet / gated attention layout plus 4 hyper-connection residual streams in
+place of the layer norms, a 256-expert MoE FFN (top 8 + a gated shared expert), PLE n-gram hash embeddings on one
+layer, and QSA sparse attention (each query attends to its top 512 blocks of 4 cells by an indexer score plus its own
+incomplete block, i.e. exact causal attention up to 2051 tokens). Its n-gram table (~11 GB, the second file of each
+split quant) is read from the memory-mapped file on the CPU and never goes to the GPU. UD-Q3_K_XL (IQ3_S / IQ4_XS
+experts) fits a 24 GB card with vision: ~19.7 GB; ~50-65 tokens/s decode for one request on an RTX 4090. Its chat
+template always names a reasoning effort: `--think off|low|high|xhigh` (medium = high).
+
+`--model` takes a `.gguf` path (a split model by its `-00001-of-N` part; the others are found beside it), a Hugging
+Face `publisher/repo[/file.gguf]` or `publisher/repo:QUANT` (llama.cpp's form, e.g.
+`unsloth/Qwen4-35B-A3B-GGUF:UD-Q3_K_XL`; LM Studio's folder layout; downloaded when missing, resumable, every part of
+a split model), or a name matched against the model folders: next to the binary, its `models/`, `$LOKI_MODELS`,
+`./models`, `~/.lmstudio/models` and `~/.cache/lm-studio/models` (a folder with no model file is searched one level
+down, for repos with one folder per quant). So a model already in LM Studio is used where it is
+(`--model qwen3.8-27b-uncensored`, `--model qwen4-35b`). The projector is the `mmproj*.gguf` beside the model or in
+the folder above a quant folder (F16 preferred) unless `--mmproj` says otherwise; `--mmproj none` runs text only.
 
 A 27B Q4_K_M needs ~17 GB of VRAM for the weights plus ~0.3 GB per concurrent request (DeltaNet state + KV cache
 for its context): 24 GB cards run 8 requests at once.
@@ -69,9 +81,15 @@ tokens finished on its own at ~400.
 
 `src/bin/scribe_check.rs` (developer checks, needs a GPU and a model): `tokenize` (ids, compared against
 `llama-tokenize`), `quant` (GEMV / dequant / GEMM of one weight against an f64 CPU reference), `bench` (GEMV
-bandwidth), `logits` (prefill + greedy decode). Against llama.cpp on the same GGUF the top next-token
-probabilities agree to ~0.002 and greedy continuations (text and vision) match token for token.
+bandwidth), `logits` (prefill + greedy decode; `@FILE` token ids, `SCRIBE_CHUNK=N` prefill chunk, `<= 8` = the
+GEMV path, `SCRIBE_CTX`). Qwen3.5/3.8: against llama.cpp on the same GGUF the top next-token probabilities agree to
+~0.002 and greedy continuations (text and vision) match token for token. Qwen4: its sigmoid hyper-connection gates
+amplify activation rounding, so two implementations (or llama.cpp at two batch sizes) differ by ~0.02-0.08 in
+top-token probability on short prompts; there loki-scribe's 8-row path gives the same top-token probability as
+llama.cpp's small-batch path to ~0.0005 (and the same 12/16 greedy tokens against llama.cpp's default run), and 3000 / 6000-token prompts (chunked prefill, sparse attention) match llama.cpp's greedy continuation token
+for token. The tokenizer (`qwen4` = the qwen35 split with whole-word lookups) matches `llama-tokenize`.
 `cargo test --test tokenizer` runs llama.cpp's qwen35 tokenizer fixtures (GPU-free).
 
 Environment: `LOKI_SCRIBE_MODEL` (default model), `LOKI_MODELS`, `LOKI_MODELS_DOWNLOAD`, `LOKI_PROFILE=1`
-(per-category GPU timing), `LOKI_SCRIBE_DEBUG_TOP=N` (first-token probabilities on stderr).
+(per-category GPU timing), `LOKI_SCRIBE_DEBUG_TOP=N` (first-token probabilities and the generated token ids on
+stderr).

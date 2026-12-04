@@ -1,14 +1,20 @@
 //! Model files: GGUF language models and their vision projectors (mmproj), found locally or downloaded.
 //!
 //! A model is named by (first match wins):
-//!   * a path to a `.gguf` file;
-//!   * a Hugging Face style `publisher/repo/file.gguf` (also LM Studio's on-disk layout): looked up as that relative
-//!     path in every model folder, else downloaded from huggingface.co/publisher/repo;
+//!   * a path to a `.gguf` file (a split model: its first part, `NAME-00001-of-0000N.gguf`; the others are found
+//!     beside it);
+//!   * a Hugging Face style `publisher/repo/file.gguf` (also LM Studio's on-disk layout; `file` may sit in a quant
+//!     folder, `publisher/repo/UD-Q3_K_XL/file.gguf`): looked up as that relative path in every model folder, else
+//!     downloaded from huggingface.co/publisher/repo (every part of a split model);
+//!   * `publisher/repo:QUANT` (llama.cpp's `-hf` form, e.g. `unsloth/Qwen4-35B-A3B-GGUF:UD-Q3_K_XL`): that quant of
+//!     the repo, locally or downloaded;
 //!   * `publisher/repo`: the repo's Q4_K_M file (or its only model file), locally or downloaded;
 //!   * a bare name such as `qwen3.8-27b-uncensored`: the model folder or file whose name contains it (case-insensitive).
 //! Model folders: next to the binary, its `models/`, `$LOKI_MODELS` (a path list), `./models`, and LM Studio's
-//! (`~/.lmstudio/models`, `~/.cache/lm-studio/models`).
-//! The vision projector is `--mmproj`, else the `mmproj*.gguf` beside the model (F16 preferred).
+//! (`~/.lmstudio/models`, `~/.cache/lm-studio/models`). A folder holding no model file itself is searched one level
+//! down (repos that keep each quant in its own folder).
+//! The vision projector is `--mmproj`, else the `mmproj*.gguf` beside the model or in the folder above it (a quant
+//! folder's repo), F16 preferred.
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 
@@ -61,14 +67,53 @@ fn norm(s: &str) -> String {
     s.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == '.').collect()
 }
 
-/// The language-model GGUF in a folder: Q4_K_M if several, else the largest (never an mmproj or a split part > 1).
+/// Part 2.. of a split model (`NAME-00002-of-00003.gguf`): never a model to open by itself.
+fn is_split_tail(name: &str) -> bool {
+    let re = regex::Regex::new(r"-(\d{5})-of-\d{5}\.gguf$").unwrap();
+    re.captures(&name.to_lowercase()).map(|c| &c[1] != "00001").unwrap_or(false)
+}
+
+/// A file that can be opened as the language model.
+fn is_model_file(p: &Path) -> bool {
+    let name = p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    // MTP heads (llama.cpp's speculative-decoding drafts) ship beside some models
+    p.is_file() && is_gguf(p) && !is_mmproj(p) && !is_split_tail(&name) && !name.to_lowercase().starts_with("mtp-")
+}
+
+/// The language-model GGUF in a folder: Q4_K_M if several, else the largest (never an mmproj, an MTP head or a
+/// split part > 1). A folder with none looks one level down (one folder per quant).
 fn pick_in_dir(dir: &Path) -> Option<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file() && is_gguf(p) && !is_mmproj(p)).collect();
+    pick_in_dir_q(dir, "q4_k_m")
+}
+
+fn pick_in_dir_q(dir: &Path, quant: &str) -> Option<PathBuf> {
+    let quant = quant.to_lowercase();
+    let entries: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    let mut files: Vec<PathBuf> = entries.iter().filter(|p| is_model_file(p)).cloned().collect();
+    if files.is_empty() {
+        for sub in entries.iter().filter(|p| p.is_dir()) {
+            if let Ok(rd) = std::fs::read_dir(sub) {
+                files.extend(rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| is_model_file(p)));
+            }
+        }
+    }
     files.sort();
-    if let Some(q) = files.iter().find(|p| p.file_name().unwrap().to_string_lossy().to_lowercase().contains("q4_k_m")) {
+    let name_of = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().to_lowercase();
+    if let Some(q) = files.iter().find(|p| name_of(p).contains(&quant)) {
         return Some(q.clone());
     }
     files.into_iter().max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+}
+
+/// Split `publisher/repo:QUANT` into the repo spec and the quant (None for anything else, including drive letters).
+fn split_quant(spec: &str) -> (String, Option<String>) {
+    if let Some((repo, q)) = spec.rsplit_once(':') {
+        let parts: Vec<&str> = repo.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+        if parts.len() == 2 && !q.is_empty() && !q.contains(['/', '\\']) && !Path::new(repo).is_absolute() {
+            return (repo.to_string(), Some(q.to_string()));
+        }
+    }
+    (spec.to_string(), None)
 }
 
 /// Model folders (or files) up to three levels deep under the search dirs whose name contains `name`.
@@ -129,11 +174,13 @@ pub fn resolve_model(spec: Option<&str>) -> Result<PathBuf> {
     if p.is_dir() {
         return pick_in_dir(p).with_context(|| format!("no model .gguf in {}", p.display()));
     }
+    let (spec, quant) = split_quant(&spec);
+    let p = Path::new(&spec);
     let parts: Vec<&str> = spec.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
     if parts.len() >= 2 && !p.is_absolute() {
         for d in search_dirs() {
             let cand = d.join(&spec);
-            if cand.is_file() {
+            if cand.is_file() && quant.is_none() {
                 return Ok(cand);
             }
             // a managed copy keeps the files flat in its folder ($LOKI_MODELS)
@@ -141,17 +188,30 @@ pub fn resolve_model(spec: Option<&str>) -> Result<PathBuf> {
                 return Ok(d.join(parts[parts.len() - 1]));
             }
             if cand.is_dir() {
-                if let Some(f) = pick_in_dir(&cand) {
+                let found = match &quant {
+                    Some(q) => pick_in_dir_q(&cand, q).filter(|f| f.to_string_lossy().to_lowercase().contains(&q.to_lowercase())),
+                    None => pick_in_dir(&cand),
+                };
+                if let Some(f) = found {
                     return Ok(f);
                 }
             }
         }
         let repo = format!("{}/{}", parts[0], parts[1]);
-        let file = if parts.len() > 2 { parts[2..].join("/") } else { pick_remote(&repo, false)? };
-        let dest = download_dir().join(parts[0]).join(parts[1]).join(&file);
-        if !dest.is_file() {
-            crate::info!("model {spec} not found locally; downloading {repo}/{file} from Hugging Face to {}", dest.display());
-            download(&format!("https://huggingface.co/{repo}/resolve/main/{file}"), &dest)?;
+        let file = if parts.len() > 2 { parts[2..].join("/") } else { pick_remote(&repo, false, quant.as_deref())? };
+        let base = download_dir().join(parts[0]).join(parts[1]);
+        let dest = base.join(&file);
+        // a split model: every part, into the same folder
+        let files: Vec<String> = match crate::gguf::split_parts(Path::new(&file)) {
+            Some(ps) => ps.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect(),
+            None => vec![file.clone()],
+        };
+        for f in &files {
+            let d = base.join(f);
+            if !d.is_file() {
+                crate::info!("model {spec} not found locally; downloading {repo}/{f} from Hugging Face to {}", d.display());
+                download(&format!("https://huggingface.co/{repo}/resolve/main/{f}"), &d)?;
+            }
         }
         return Ok(dest);
     }
@@ -188,9 +248,6 @@ pub fn resolve_mmproj(explicit: Option<&str>, model: &Path) -> Result<Option<Pat
         }
         bail!("--mmproj {e}: not found");
     }
-    let dir = model.parent().unwrap_or(Path::new("."));
-    let mut cands: Vec<PathBuf> = std::fs::read_dir(dir).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file() && is_gguf(p) && is_mmproj(p)).collect()).unwrap_or_default();
-    cands.sort();
     let rank = |p: &PathBuf| {
         let f = p.file_name().unwrap().to_string_lossy().to_lowercase();
         if f.contains("f16") && !f.contains("bf16") {
@@ -203,17 +260,24 @@ pub fn resolve_mmproj(explicit: Option<&str>, model: &Path) -> Result<Option<Pat
             3
         }
     };
-    if let Some(p) = cands.iter().min_by_key(|p| rank(p)) {
-        return Ok(Some(p.clone()));
+    // beside the model, then the folder above it (a repo keeping each quant in its own folder)
+    let dir = model.parent().unwrap_or(Path::new("."));
+    for d in [Some(dir), dir.parent()].into_iter().flatten() {
+        let mut cands: Vec<PathBuf> = std::fs::read_dir(d).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file() && is_gguf(p) && is_mmproj(p)).collect()).unwrap_or_default();
+        cands.sort();
+        if let Some(p) = cands.iter().min_by_key(|p| rank(p)) {
+            return Ok(Some(p.clone()));
+        }
     }
-    // a model downloaded into <download>/<publisher>/<repo>/: fetch the repo's projector too
-    if let (Some(repo_dir), Ok(dl)) = (model.parent(), download_dir().canonicalize()) {
-        if let Ok(rd) = repo_dir.canonicalize() {
+    // a model downloaded into <download>/<publisher>/<repo>/[<quant>/]: fetch the repo's projector too
+    if let (Some(model_dir), Ok(dl)) = (model.parent(), download_dir().canonicalize()) {
+        if let Ok(rd) = model_dir.canonicalize() {
             if let Ok(rel) = rd.strip_prefix(&dl) {
                 let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-                if parts.len() == 2 {
+                if parts.len() == 2 || parts.len() == 3 {
                     let repo = format!("{}/{}", parts[0], parts[1]);
-                    if let Ok(f) = pick_remote(&repo, true) {
+                    let repo_dir = dl.join(&parts[0]).join(&parts[1]);
+                    if let Ok(f) = pick_remote(&repo, true, None) {
                         let dest = repo_dir.join(&f);
                         crate::info!("downloading the vision projector {repo}/{f}");
                         download(&format!("https://huggingface.co/{repo}/resolve/main/{f}"), &dest)?;
@@ -226,13 +290,37 @@ pub fn resolve_mmproj(explicit: Option<&str>, model: &Path) -> Result<Option<Pat
     Ok(None)
 }
 
-/// A file of a Hugging Face repo: the Q4_K_M model (`mmproj` false) or the F16/BF16 projector.
-fn pick_remote(repo: &str, mmproj: bool) -> Result<String> {
+/// A file of a Hugging Face repo: the model (`mmproj` false; the `quant` asked for, else Q4_K_M or the next best;
+/// the first part of a split model) or the F16/BF16 projector.
+fn pick_remote(repo: &str, mmproj: bool, quant: Option<&str>) -> Result<String> {
     let url = format!("https://huggingface.co/api/models/{repo}");
     let resp = ureq::get(&url).call().with_context(|| format!("listing {repo} on Hugging Face"))?;
     let body: serde_json::Value = serde_json::from_reader(resp.into_reader())?;
     let files: Vec<String> = body.get("siblings").and_then(|s| s.as_array()).map(|a| a.iter().filter_map(|f| f.get("rfilename").and_then(|v| v.as_str()).map(str::to_string)).collect()).unwrap_or_default();
-    let ggufs: Vec<&String> = files.iter().filter(|f| f.to_lowercase().ends_with(".gguf") && f.to_lowercase().contains("mmproj") == mmproj).collect();
+    choose_remote(repo, &files, mmproj, quant)
+}
+
+/// `pick_remote`'s choice among a repo's file names.
+fn choose_remote(repo: &str, files: &[String], mmproj: bool, quant: Option<&str>) -> Result<String> {
+    let base = |f: &str| f.rsplit('/').next().unwrap_or(f).to_lowercase();
+    let ggufs: Vec<&String> = files.iter().filter(|f| f.to_lowercase().ends_with(".gguf") && f.to_lowercase().contains("mmproj") == mmproj && !is_split_tail(&base(f)) && !base(f).starts_with("mtp-")).collect();
+    if let Some(q) = quant {
+        let q = q.to_lowercase();
+        // the quant as a whole tag: its folder's name, or the end of the file name (without a split suffix), and never
+        // the tail of a longer tag (`Q3_K_XL` is not `UD-Q3_K_XL`)
+        let split_re = regex::Regex::new(r"-\d{5}-of-\d{5}$").unwrap();
+        let want = |f: &String| {
+            let lf = f.to_lowercase();
+            let folder = lf.rsplit_once('/').map(|(d, _)| d.rsplit('/').next().unwrap_or(d).to_string());
+            if let Some(d) = folder.filter(|d| d.contains('_') || d.starts_with('q') || d.starts_with("ud") || d.starts_with("iq") || d.starts_with("bf") || d.starts_with('f')) {
+                return d == q;
+            }
+            let stem = base(f).trim_end_matches(".gguf").to_string();
+            let stem = split_re.replace(&stem, "").into_owned();
+            stem.ends_with(&format!("-{q}")) && !stem.ends_with(&format!("-ud-{q}"))
+        };
+        return ggufs.iter().find(|f| want(f)).map(|f| (*f).clone()).with_context(|| format!("{repo} has no {} model file", q.to_uppercase()));
+    }
     let pref: &[&str] = if mmproj { &["f16", "bf16", "f32"] } else { &["q4_k_m", "q5_k_m", "q6_k", "q8_0"] };
     for p in pref {
         if let Some(f) = ggufs.iter().find(|f| {
@@ -243,6 +331,58 @@ fn pick_remote(repo: &str, mmproj: bool) -> Result<String> {
         }
     }
     ggufs.first().map(|f| (*f).clone()).with_context(|| format!("{repo} has no {} .gguf", if mmproj { "mmproj" } else { "model" }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quant_suffix() {
+        assert_eq!(split_quant("unsloth/Qwen4-35B-A3B-GGUF:UD-Q3_K_XL"), ("unsloth/Qwen4-35B-A3B-GGUF".into(), Some("UD-Q3_K_XL".into())));
+        assert_eq!(split_quant("unsloth/Qwen4-35B-A3B-GGUF"), ("unsloth/Qwen4-35B-A3B-GGUF".into(), None));
+        // drive letters and paths are never a quant
+        assert_eq!(split_quant(r"C:\models\x.gguf").1, None);
+        assert_eq!(split_quant("C:/models/x.gguf").1, None);
+        assert_eq!(split_quant("a/b/c.gguf:Q4").1, None);
+    }
+
+    #[test]
+    fn split_tails() {
+        assert!(!is_split_tail("qwen4-35b-a3b-ud-q3_k_xl-00001-of-00002.gguf"));
+        assert!(is_split_tail("qwen4-35b-a3b-ud-q3_k_xl-00002-of-00002.gguf"));
+        assert!(!is_split_tail("qwen3.8-27b-q4_k_m.gguf"));
+        let parts = crate::gguf::split_parts(Path::new("UD-Q3_K_XL/M-UD-Q3_K_XL-00001-of-00002.gguf")).unwrap();
+        assert_eq!(parts, vec![PathBuf::from("UD-Q3_K_XL/M-UD-Q3_K_XL-00001-of-00002.gguf"), PathBuf::from("UD-Q3_K_XL/M-UD-Q3_K_XL-00002-of-00002.gguf")]);
+        assert!(crate::gguf::split_parts(Path::new("model-Q4_K_M.gguf")).is_none());
+    }
+
+    #[test]
+    fn remote_choice() {
+        // part of unsloth/Qwen4-35B-A3B-GGUF's file list
+        let files: Vec<String> = [
+            "BF16/Qwen4-35B-A3B-BF16-00001-of-00003.gguf",
+            "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
+            "Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+            "Q8_0/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
+            "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+            "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
+            "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+            "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+            "engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file",
+            "mmproj-BF16.gguf",
+            "mmproj-F16.gguf",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let r = "unsloth/Qwen4-35B-A3B-GGUF";
+        assert_eq!(choose_remote(r, &files, false, Some("UD-Q3_K_XL")).unwrap(), "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf");
+        assert_eq!(choose_remote(r, &files, false, Some("q8_0")).unwrap(), "Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf");
+        assert_eq!(choose_remote(r, &files, false, None).unwrap(), "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf");
+        assert_eq!(choose_remote(r, &files, true, None).unwrap(), "mmproj-F16.gguf");
+        assert!(choose_remote(r, &files, false, Some("Q3_K_XL")).is_err(), "Q3_K_XL is not UD-Q3_K_XL");
+    }
 }
 
 /// Download `url` to `dest`, resuming a partial `.part` file; one process at a time per file (a `.lock` beside it).

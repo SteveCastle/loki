@@ -12,6 +12,7 @@ const FATBINS: &[(&str, &[u8])] = &[
     ("vision", include_bytes!(concat!(env!("OUT_DIR"), "/vision.fatbin"))),
     ("quant", include_bytes!(concat!(env!("OUT_DIR"), "/quant.fatbin"))),
     ("llm", include_bytes!(concat!(env!("OUT_DIR"), "/llm.fatbin"))),
+    ("qwen4", include_bytes!(concat!(env!("OUT_DIR"), "/qwen4.fatbin"))),
 ];
 
 /// Kernel argument value. Pointers are passed as raw 64-bit device addresses.

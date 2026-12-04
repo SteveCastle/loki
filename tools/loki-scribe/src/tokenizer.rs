@@ -15,6 +15,9 @@ pub struct Tokenizer {
     byte_tok: [u32; 256],
     pub specials: HashMap<String, u32>,
     pub eos: u32,
+    /// `ignore_merges` (Qwen4, `tokenizer.ggml.pre = qwen4`): a pre-token that is itself in the vocabulary is that
+    /// token, without running the merges (byte-level piece -> id)
+    whole: Option<HashMap<Vec<u8>, u32>>,
 }
 
 fn bytes_to_unicode() -> [char; 256] {
@@ -42,9 +45,11 @@ impl Tokenizer {
             bail!("tokenizer model {model:?} unsupported (want gpt2 byte-level BPE)");
         }
         let pre = g.s("tokenizer.ggml.pre").unwrap_or("");
-        if pre != "qwen35" {
+        // qwen4 splits like qwen35 but looks whole pre-tokens up first (llama.cpp: ignore_merges)
+        if pre != "qwen35" && pre != "qwen4" {
             crate::info!("warning: pre-tokenizer {pre:?}; using the qwen35 rules");
         }
+        let ignore_merges = pre == "qwen4";
         let toks = g.get("tokenizer.ggml.tokens").and_then(|v| v.as_arr()).context("missing tokenizer.ggml.tokens")?;
         let types = g.get("tokenizer.ggml.token_type").and_then(|v| v.as_arr());
         let merges = g.get("tokenizer.ggml.merges").and_then(|v| v.as_arr()).context("missing tokenizer.ggml.merges")?;
@@ -85,7 +90,18 @@ impl Tokenizer {
             byte_tok[b] = *encoder.get(&b2u[b].to_string()).with_context(|| format!("byte token {b} missing"))?;
         }
         let eos = g.get("tokenizer.ggml.eos_token_id").and_then(|v| v.as_u64()).map(|v| v as u32).or_else(|| specials.get("<|im_end|>").copied()).context("no eos token")?;
-        Ok(Tokenizer { merges: mm, bytes, byte_tok, specials, eos })
+        let whole = ignore_merges.then(|| {
+            let mut m = HashMap::with_capacity(bytes.len());
+            for (i, b) in bytes.iter().enumerate() {
+                let ty = types.and_then(|a| a.get(i)).and_then(|v| v.as_u64()).unwrap_or(1);
+                // normal tokens only: control / user-defined tokens never come out of plain text
+                if let (Some(b), 1) = (b, ty) {
+                    m.entry(b.clone()).or_insert(i as u32);
+                }
+            }
+            m
+        });
+        Ok(Tokenizer { merges: mm, bytes, byte_tok, specials, eos, whole })
     }
 
     pub fn special(&self, s: &str) -> Result<u32> {
@@ -100,6 +116,10 @@ impl Tokenizer {
     pub fn encode(&self, text: &str) -> Vec<u32> {
         let mut out = Vec::new();
         for piece in pretokenize(text) {
+            if let Some(&id) = self.whole.as_ref().and_then(|w| w.get(piece.as_bytes())) {
+                out.push(id);
+                continue;
+            }
             let mut ids: Vec<u32> = piece.bytes().map(|b| self.byte_tok[b as usize]).collect();
             while ids.len() >= 2 {
                 let mut best: Option<(u32, usize, u32)> = None;

@@ -92,23 +92,40 @@ fn quant_check(model: &str, name: &str, m: usize) -> Result<()> {
 }
 
 /// Run a token sequence through the model (prefill) and print the top logits of the last position, then
-/// greedy-continue a few tokens through the decode path.
+/// greedy-continue a few tokens through the decode path. TOKEN_IDS is a comma list or @FILE (ids separated by commas
+/// or whitespace). SCRIBE_CHUNK=N prefills in chunks of N rows (default: the model's chunk; <= 8 = the GEMV path),
+/// SCRIBE_CTX sets the context (default 8192).
 fn logits(model: &str, ids: &str, topk: usize) -> Result<()> {
     let dev = Device::new(0)?;
     loki_scribe::ops::init(&dev)?;
     let g = Arc::new(Gguf::open(Path::new(model))?);
     let tok = Tokenizer::from_gguf(&g)?;
-    let m = loki_scribe::model::TextModel::load(dev.clone(), g.clone(), 4096, &|_, _| {})?;
-    let ids: Vec<u32> = ids.split(',').map(|s| s.trim().parse().context("token id")).collect::<Result<_>>()?;
-    let e = m.cfg.n_embd;
-    let mut st = loki_scribe::model::SeqState::new(&dev, &m.cfg, 4096)?;
+    let ctx: usize = std::env::var("SCRIBE_CTX").ok().and_then(|v| v.parse().ok()).unwrap_or(8192);
+    let m = loki_scribe::decoder::Decoder::load(dev.clone(), g.clone(), ctx, &|_, _| {})?;
+    let text = match ids.strip_prefix('@') {
+        Some(f) => std::fs::read_to_string(f).with_context(|| format!("reading {f}"))?,
+        None => ids.to_string(),
+    };
+    let ids: Vec<u32> = text.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).map(|s| s.trim().parse().context("token id")).collect::<Result<_>>()?;
+    let e = m.n_embd();
+    let mut st = m.new_state(ids.len() + 64)?;
     let mut x = vec![0f32; ids.len() * e];
     for (i, t) in ids.iter().enumerate() {
         m.embed(*t, &mut x[i * e..(i + 1) * e])?;
     }
     let pos: Vec<[i64; 3]> = (0..ids.len() as i64).map(|p| [p, p, p]).collect();
+    let toks: Vec<Option<u32>> = ids.iter().map(|t| Some(*t)).collect();
+    let chunk: usize = std::env::var("SCRIBE_CHUNK").ok().and_then(|v| v.parse().ok()).unwrap_or(m.prefill_chunk());
     let t0 = std::time::Instant::now();
-    let lg = m.forward(&x, &pos, &mut [&mut st], true, true)?.unwrap();
+    let mut lg = Vec::new();
+    let mut r0 = 0;
+    while r0 < ids.len() {
+        let r1 = (r0 + chunk).min(ids.len());
+        if let Some(l) = m.forward(&x[r0 * e..r1 * e], &toks[r0..r1], &pos[r0..r1], &mut [&mut st], true, r1 == ids.len())? {
+            lg = l;
+        }
+        r0 = r1;
+    }
     dev.sync()?;
     println!("prefill {} tokens: {:.3}s", ids.len(), t0.elapsed().as_secs_f64());
     let show = |lg: &[f32]| {
@@ -128,7 +145,7 @@ fn logits(model: &str, ids: &str, topk: usize) -> Result<()> {
     for _ in 0..16 {
         let mut x = vec![0f32; e];
         m.embed(next, &mut x)?;
-        let lg = m.forward(&x, &[[p, p, p]], &mut [&mut st], false, true)?.unwrap();
+        let lg = m.forward(&x, &[Some(next)], &[[p, p, p]], &mut [&mut st], false, true)?.unwrap();
         p += 1;
         let mut best = 0;
         for i in 0..lg.len() {

@@ -6,22 +6,51 @@
 //   Q5_K  176 B  {f16 d, f16 dmin, u8 scales[12], u8 qh[32], u8 qs[128]}             (verbatim)
 //   Q6_K  224 B  {u8 ql[128], u8 qh[64], i8 scales[16], f16 d, pad[14]}               (repacked from 210 B)
 //   Q8_0   36 B  {f16 d, pad[2], i8 qs[32]}                    32 elements per block  (repacked from 34 B)
+//   IQ3_S 112 B  {f16 d, pad[2], u8 qs[64], u8 qh[8], u8 signs[32], u8 scales[4]}     (repacked from 110 B)
+//   IQ4_XS 136 B {f16 d, u16 scales_h, u8 scales_l[4], u8 qs[128]}                     (verbatim)
+// The IQ formats decode a lane's 32 elements into 8 int8 words with one scale, the same unit shape as Q8_0.
 //
 // Decoding: activations are quantized per 32-element block to int8 with an f32 scale (q8, like llama.cpp's MMVQ),
 // and each warp computes one output row for up to MAXM activation rows with dp4a. Every lane owns a 32-element
 // slice of one weight block per step (8 lanes per K-quant block, 4 blocks per warp step).
 //   out[m, n] (=|+=) sum_k x[m, k] * W[n, k]
 #include "common.cuh"
+#include "iq_tables.cuh"
 
 namespace {
 
-constexpr int Q4K = 0, Q5K = 1, Q6K = 2, Q80 = 3;
+constexpr int Q4K = 0, Q5K = 1, Q6K = 2, Q80 = 3, IQ3S = 4, IQ4XS = 5;
 
 template <int T> struct BlockInfo;
 template <> struct BlockInfo<Q4K> { static constexpr int BYTES = 144, ELEMS = 256; };
 template <> struct BlockInfo<Q5K> { static constexpr int BYTES = 176, ELEMS = 256; };
 template <> struct BlockInfo<Q6K> { static constexpr int BYTES = 224, ELEMS = 256; };
 template <> struct BlockInfo<Q80> { static constexpr int BYTES = 36, ELEMS = 32; };
+template <> struct BlockInfo<IQ3S> { static constexpr int BYTES = 112, ELEMS = 256; };
+template <> struct BlockInfo<IQ4XS> { static constexpr int BYTES = 136, ELEMS = 256; };
+
+// 8 four-bit indices (q4: one per nibble) looked up in a 16-entry int8 table: .x = the low nibbles' values,
+// .y = the high nibbles' values, in byte order (ggml-cuda vecdotq.cuh get_int_from_table_16, MIT).
+DEVI int2 table16(int q4, const int8_t* table) {
+    const uint32_t* t = reinterpret_cast<const uint32_t*>(table);
+    const uint32_t t0 = t[0], t1 = t[1], t2 = t[2], t3 = t[3];
+    uint32_t tmp[2];
+    const uint32_t sel = 0x32103210 | ((q4 & 0x88888888) >> 1);
+#pragma unroll
+    for (uint32_t i = 0; i < 2; ++i) {
+        const uint32_t shift = 16 * i;
+        const uint32_t lo = __byte_perm(t0, t1, q4 >> shift);
+        const uint32_t hi = __byte_perm(t2, t3, q4 >> shift);
+        tmp[i] = __byte_perm(lo, hi, sel >> shift);
+    }
+    return make_int2(__byte_perm(tmp[0], tmp[1], 0x6420), __byte_perm(tmp[0], tmp[1], 0x7531));
+}
+
+// 4 unsigned grid bytes with the low 4 bits of `s` as their signs (bit j set = byte j negated).
+DEVI int signed4(uint32_t g, uint32_t s) {
+    const uint32_t m = ((s & 1) ? 0xFFu : 0u) | ((s & 2) ? 0xFF00u : 0u) | ((s & 4) ? 0xFF0000u : 0u) | ((s & 8) ? 0xFF000000u : 0u);
+    return (int)__vsub4(g ^ m, m);
+}
 
 DEVI float h2f(uint16_t h) { return __half2float(__ushort_as_half(h)); }
 
@@ -111,16 +140,68 @@ struct Unit<Q6K> {
     }
 };
 
-// Q8_0 unit: the whole 32-element block.
+// Q8_0 unit: the whole 32-element block. The "32 int8 values + one scale" units (Q8_0, IQ3_S, IQ4_XS) cover the
+// elements e0 .. e0+32 of their block.
 template <>
 struct Unit<Q80> {
     int q[8];
     float d;
+    static constexpr int e0 = 0;
     DEVI void load(const uint8_t* blk, int) {
         d = h2f(*reinterpret_cast<const uint16_t*>(blk));
         const int* p = reinterpret_cast<const int*>(blk + 4);
 #pragma unroll
         for (int i = 0; i < 8; ++i) q[i] = p[i];
+    }
+};
+
+// IQ4_XS unit: sub-block u (elements u*32 .. +32): 16 bytes of nibbles, low nibbles = the first 16 elements.
+template <>
+struct Unit<IQ4XS> {
+    int q[8];
+    float d;
+    int e0;
+    DEVI void load(const uint8_t* blk, int u) {
+        const uint32_t hdr = *reinterpret_cast<const uint32_t*>(blk);
+        const int sh = hdr >> 16;
+        const int sl = blk[4 + u / 2];
+        const int ls = ((sl >> (4 * (u & 1))) & 0xF) | (((sh >> (2 * u)) & 3) << 4);
+        d = h2f(hdr & 0xFFFF) * (float)(ls - 32);
+        e0 = u * 32;
+        const uint2 a = *reinterpret_cast<const uint2*>(blk + 8 + u * 16);
+        const uint2 b = *reinterpret_cast<const uint2*>(blk + 16 + u * 16);
+        const int w[4] = {(int)a.x, (int)a.y, (int)b.x, (int)b.y};
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int2 v = table16(w[i], KVALUES_IQ4NL);
+            q[i] = v.x;      // elements 4i .. 4i+4
+            q[4 + i] = v.y;  // elements 16 + 4i ..
+        }
+    }
+};
+
+// IQ3_S unit: sub-block u: 8 grid entries of 4 values (two per qs pair), the 9th index bit in qh, one sign bit each.
+template <>
+struct Unit<IQ3S> {
+    int q[8];
+    float d;
+    int e0;
+    DEVI void load(const uint8_t* blk, int u) {
+        const float dd = h2f(*reinterpret_cast<const uint16_t*>(blk));
+        const int sc = (blk[108 + u / 2] >> (4 * (u & 1))) & 0xF;
+        d = dd * (float)(1 + 2 * sc);
+        e0 = u * 32;
+        const uint8_t* qs = blk + 4 + u * 8;
+        const uint32_t qh = blk[68 + u];
+        const uint32_t sg = *reinterpret_cast<const uint32_t*>(blk + 76 + u * 4);
+#pragma unroll
+        for (int l = 0; l < 4; ++l) {
+            const uint32_t g1 = IQ3S_GRID[qs[2 * l] | ((qh << (8 - 2 * l)) & 256)];
+            const uint32_t g2 = IQ3S_GRID[qs[2 * l + 1] | ((qh << (7 - 2 * l)) & 256)];
+            const uint32_t s = sg >> (8 * l);
+            q[2 * l] = signed4(g1, s & 0xF);
+            q[2 * l + 1] = signed4(g2, (s >> 4) & 0xF);
+        }
     }
 };
 
@@ -199,14 +280,16 @@ __device__ void gemv_kernel(const uint8_t* __restrict__ W, const int8_t* __restr
                 }
             }
         } else {
+            // Q8_0 / IQ3_S / IQ4_XS: 32 consecutive int8 values from element e0 of the block
+            const int e = base + w[0].e0;
 #pragma unroll
             for (int m = 0; m < MAXM; ++m) {
                 if (m >= M) break;
-                const int* xr = reinterpret_cast<const int*>(xq + (size_t)m * K + base);
+                const int* xr = reinterpret_cast<const int*>(xq + (size_t)m * K + e);
                 int xv[8];
 #pragma unroll
                 for (int i = 0; i < 8; ++i) xv[i] = xr[i];
-                const float dx = xd[(size_t)m * kb32 + base / 32];
+                const float dx = xd[(size_t)m * kb32 + e / 32];
 #pragma unroll
                 for (int r = 0; r < ROWS; ++r) {
                     int s = 0;
@@ -270,6 +353,28 @@ DEVI void dequant8(const uint8_t* __restrict__ blk, int o, float* v) {
             const int lo = (lw[i >> 2] >> (8 * (i & 3) + (g >= 2 ? 4 : 0))) & 0xF;
             const int h = (hw[i >> 2] >> (8 * (i & 3) + 2 * g)) & 3;
             v[i] = s * (float)((lo | (h << 4)) - 32);
+        }
+    } else if constexpr (T == IQ4XS) {
+        const int ib = o >> 5, c = o & 31, hi = c >> 4, j = c & 15;  // sub-block, high-nibble half, byte
+        const uint32_t hdr = *reinterpret_cast<const uint32_t*>(blk);
+        const int ls = ((blk[4 + ib / 2] >> (4 * (ib & 1))) & 0xF) | ((((hdr >> 16) >> (2 * ib)) & 3) << 4);
+        const float dl = h2f(hdr & 0xFFFF) * (float)(ls - 32);
+        const uint2 q = *reinterpret_cast<const uint2*>(blk + 8 + ib * 16 + j);
+        const uint32_t qw[2] = {q.x, q.y};
+#pragma unroll
+        for (int i = 0; i < 8; ++i) v[i] = dl * (float)KVALUES_IQ4NL[(qw[i >> 2] >> (8 * (i & 3) + 4 * hi)) & 0xF];
+    } else if constexpr (T == IQ3S) {
+        const int ib = o >> 5, l = (o & 31) >> 3;  // sub-block, group of 8 (= two grid entries)
+        const float d = h2f(*reinterpret_cast<const uint16_t*>(blk)) * (float)(1 + 2 * ((blk[108 + ib / 2] >> (4 * (ib & 1))) & 0xF));
+        const uint32_t qh = blk[68 + ib];
+        const uint8_t* qs = blk + 4 + ib * 8;
+        const uint32_t g1 = IQ3S_GRID[qs[2 * l] | ((qh << (8 - 2 * l)) & 256)];
+        const uint32_t g2 = IQ3S_GRID[qs[2 * l + 1] | ((qh << (7 - 2 * l)) & 256)];
+        const uint32_t s = blk[76 + ib * 4 + l];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            v[i] = d * (float)((g1 >> (8 * i)) & 0xFF) * ((s >> i) & 1 ? -1.f : 1.f);
+            v[4 + i] = d * (float)((g2 >> (8 * i)) & 0xFF) * ((s >> (4 + i)) & 1 ? -1.f : 1.f);
         }
     } else {
         const float d = h2f(*reinterpret_cast<const uint16_t*>(blk));
@@ -338,11 +443,38 @@ GEMV(k_gemv_q80_1, Q80, 1)
 GEMV(k_gemv_q80_2, Q80, 2)
 GEMV(k_gemv_q80_4, Q80, 4)
 GEMV(k_gemv_q80_8, Q80, 8)
+GEMV(k_gemv_iq3s_1, IQ3S, 1)
+GEMV(k_gemv_iq3s_2, IQ3S, 2)
+GEMV(k_gemv_iq3s_4, IQ3S, 4)
+GEMV(k_gemv_iq3s_8, IQ3S, 8)
+GEMV(k_gemv_iq4xs_1, IQ4XS, 1)
+GEMV(k_gemv_iq4xs_2, IQ4XS, 2)
+GEMV(k_gemv_iq4xs_4, IQ4XS, 4)
+GEMV(k_gemv_iq4xs_8, IQ4XS, 8)
+
+// Mixture-of-experts GEMV: pair p (blockIdx.y) multiplies activation row xrow[p] by expert ids[p]'s matrix (N rows
+// starting at ids[p]*N of the stacked weight) into out[p, :].
+#define GEMV_IDS(NAME, T)                                                                                            \
+    __global__ void __launch_bounds__(256) NAME(const uint8_t* W, const int8_t* xq, const float* xd, float* out,   \
+                                                int N, int K, const int* ids, const int* xrow, int64_t row_bytes) { \
+        const int p = blockIdx.y;                                                                                  \
+        const int r = xrow[p];                                                                                     \
+        gemv_kernel<T, 1>(W + (size_t)ids[p] * N * row_bytes, xq + (size_t)r * K, xd + (size_t)r * (K / 32),       \
+                          out + (size_t)p * N, N, K, 1, 0);                                                         \
+    }
+GEMV_IDS(k_gemv_ids_q4k, Q4K)
+GEMV_IDS(k_gemv_ids_q5k, Q5K)
+GEMV_IDS(k_gemv_ids_q6k, Q6K)
+GEMV_IDS(k_gemv_ids_q80, Q80)
+GEMV_IDS(k_gemv_ids_iq3s, IQ3S)
+GEMV_IDS(k_gemv_ids_iq4xs, IQ4XS)
 
 __global__ void k_dequant_q4k(const uint8_t* W, bf16* out, int N, int K) { dequant_kernel<Q4K>(W, out, N, K); }
 __global__ void k_dequant_q5k(const uint8_t* W, bf16* out, int N, int K) { dequant_kernel<Q5K>(W, out, N, K); }
 __global__ void k_dequant_q6k(const uint8_t* W, bf16* out, int N, int K) { dequant_kernel<Q6K>(W, out, N, K); }
 __global__ void k_dequant_q80(const uint8_t* W, bf16* out, int N, int K) { dequant_kernel<Q80>(W, out, N, K); }
+__global__ void k_dequant_iq3s(const uint8_t* W, bf16* out, int N, int K) { dequant_kernel<IQ3S>(W, out, N, K); }
+__global__ void k_dequant_iq4xs(const uint8_t* W, bf16* out, int N, int K) { dequant_kernel<IQ4XS>(W, out, N, K); }
 
 // bf16 weights, f32 activations: out[m, n] (=|+=) x[m, :] . W[n, :]. One warp per row, MAXM <= 8.
 __global__ void __launch_bounds__(256) k_gemv_bf16(const bf16* __restrict__ W, const float* __restrict__ x, float* __restrict__ out,
