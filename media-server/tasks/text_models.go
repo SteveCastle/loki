@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -23,12 +24,21 @@ type TextModel struct {
 	Name      string `json:"name"`
 	SizeBytes int64  `json:"sizeBytes"`
 	Arch      string `json:"arch"`
-	// Supported: loki-scribe runs this architecture (qwen35).
+	// Family: the model family of a supported architecture ("Qwen3.5 / 3.8", "Qwen4").
+	Family string `json:"family,omitempty"`
+	// Supported: loki-scribe runs this architecture (scribeArchs).
 	Supported bool `json:"supported"`
-	// Vision: a vision projector (mmproj*.gguf) sits beside it.
+	// Vision: a vision projector (mmproj*.gguf) sits beside it, or in the
+	// folder above a quant folder (publisher/repo/QUANT/file.gguf).
 	Vision bool `json:"vision"`
 	// Managed: the dependency-managed default model.
 	Managed bool `json:"managed"`
+}
+
+// scribeArchs are the GGUF architectures loki-scribe runs, by family name.
+var scribeArchs = map[string]string{
+	"qwen35":   "Qwen3.5 / 3.8",
+	"qwen4exp": "Qwen4",
 }
 
 // splitShard matches the second and later files of a split GGUF
@@ -36,12 +46,16 @@ type TextModel struct {
 var splitShard = regexp.MustCompile(`-0*([2-9]|[1-9]\d+)-of-\d+\.gguf$`)
 
 // textModelDirs are the folders loki-scribe searches, as far as the server
-// can tell: the managed default model's folder, $LOKI_MODELS and LM Studio's.
+// can tell: the managed default model's folder, $LOKI_MODELS, the models
+// folder next to the loki-scribe on PATH, and LM Studio's.
 func textModelDirs() []string {
 	var dirs []string
 	dirs = append(dirs, models.ModelDir(scribeDefaultModel))
 	if v := os.Getenv("LOKI_MODELS"); v != "" {
 		dirs = append(dirs, filepath.SplitList(v)...)
+	}
+	if bin, err := exec.LookPath(scribeEngine); err == nil {
+		dirs = append(dirs, filepath.Join(filepath.Dir(bin), "models"))
 	}
 	if h, err := os.UserHomeDir(); err == nil {
 		dirs = append(dirs, filepath.Join(h, ".lmstudio", "models"), filepath.Join(h, ".cache", "lm-studio", "models"))
@@ -50,7 +64,8 @@ func textModelDirs() []string {
 }
 
 // LocalTextModels lists the GGUF models in the text-model folders (up to
-// three levels deep, which covers LM Studio's publisher/repo/file layout).
+// four levels deep: LM Studio's publisher/repo/file layout, and repos that keep
+// each quant in its own folder, publisher/repo/QUANT/file).
 func LocalTextModels() []TextModel {
 	var out []TextModel
 	seen := map[string]bool{}
@@ -63,13 +78,14 @@ func LocalTextModels() []TextModel {
 			}
 			rel, _ := filepath.Rel(root, p)
 			if d.IsDir() {
-				if rel != "." && strings.Count(filepath.ToSlash(rel), "/") >= 2 {
+				if rel != "." && strings.Count(filepath.ToSlash(rel), "/") >= 3 {
 					return filepath.SkipDir
 				}
 				return nil
 			}
 			name := strings.ToLower(d.Name())
-			if !strings.HasSuffix(name, ".gguf") || strings.Contains(name, "mmproj") || seen[p] || splitShard.MatchString(name) {
+			// MTP heads are speculative-decoding drafts that ship beside some models
+			if !strings.HasSuffix(name, ".gguf") || strings.Contains(name, "mmproj") || strings.HasPrefix(name, "mtp-") || seen[p] || splitShard.MatchString(name) {
 				return nil
 			}
 			seen[p] = true
@@ -78,18 +94,37 @@ func LocalTextModels() []TextModel {
 				return nil
 			}
 			arch, _ := ggufArch(p)
-			m := TextModel{Path: p, Name: d.Name(), SizeBytes: st.Size(), Arch: arch, Supported: arch == "qwen35", Managed: filepath.Dir(p) == managedDir}
+			family, supported := scribeArchs[arch]
+			m := TextModel{Path: p, Name: d.Name(), SizeBytes: st.Size(), Arch: arch, Family: family, Supported: supported, Managed: filepath.Dir(p) == managedDir}
+			// a split model's size is all of its parts
+			if strings.Contains(name, "-00001-of-") {
+				if parts, _ := filepath.Glob(filepath.Join(filepath.Dir(p), splitPartsGlob(d.Name()))); len(parts) > 1 {
+					m.SizeBytes = 0
+					for _, sp := range parts {
+						if s, err := os.Stat(sp); err == nil {
+							m.SizeBytes += s.Size()
+						}
+					}
+				}
+			}
 			parts := strings.Split(filepath.ToSlash(rel), "/")
 			switch {
 			case m.Managed:
 				m.Spec = ""
-			case len(parts) == 3:
+			case len(parts) == 3 || len(parts) == 4:
+				// publisher/repo[/QUANT]/file.gguf: loki-scribe finds it in its folders, a worker downloads it
 				m.Spec = strings.Join(parts, "/")
 			default:
 				m.Spec = p
 			}
-			if mm, _ := filepath.Glob(filepath.Join(filepath.Dir(p), "*mmproj*.gguf")); len(mm) > 0 {
-				m.Vision = true
+			for _, dir := range []string{filepath.Dir(p), filepath.Dir(filepath.Dir(p))} {
+				if len(parts) < 4 && dir != filepath.Dir(p) {
+					break
+				}
+				if mm, _ := filepath.Glob(filepath.Join(dir, "*mmproj*.gguf")); len(mm) > 0 {
+					m.Vision = true
+					break
+				}
 			}
 			out = append(out, m)
 			return nil
@@ -102,6 +137,16 @@ func LocalTextModels() []TextModel {
 		return strings.ToLower(out[a].Spec+out[a].Path) < strings.ToLower(out[b].Spec+out[b].Path)
 	})
 	return out
+}
+
+// splitPartsGlob is the glob of every part of the split model whose first
+// part is named first (`M-00001-of-00002.gguf` -> `M-*-of-00002.gguf`).
+func splitPartsGlob(first string) string {
+	i := strings.LastIndex(strings.ToLower(first), "-00001-of-")
+	if i < 0 {
+		return first
+	}
+	return first[:i] + "-*" + first[i+len("-00001"):]
 }
 
 // ggufArch reads general.architecture from a GGUF header (it is the first

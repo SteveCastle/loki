@@ -408,7 +408,8 @@ func scribeSupportedArgs(ctx context.Context, tool aiToolRun, args []string, onL
 // remoteScribeArgs keeps a worker from being sent this machine's model
 // files: a --model / --mmproj that is a local file becomes the name the
 // worker resolves on its own (LM Studio / Hugging Face layout
-// publisher/repo/file.gguf when the path has it, else the file name).
+// publisher/repo/file.gguf or publisher/repo/QUANT/file.gguf when the path has
+// it, else the file name).
 func remoteScribeArgs(args []string) []string {
 	out := append([]string(nil), args...)
 	for i := 0; i+1 < len(out); i++ {
@@ -422,6 +423,8 @@ func remoteScribeArgs(args []string) []string {
 		parts := strings.Split(filepath.ToSlash(filepath.Clean(p)), "/")
 		if len(parts) >= 4 && strings.EqualFold(parts[len(parts)-4], "models") {
 			out[i+1] = strings.Join(parts[len(parts)-3:], "/")
+		} else if len(parts) >= 5 && strings.EqualFold(parts[len(parts)-5], "models") {
+			out[i+1] = strings.Join(parts[len(parts)-4:], "/")
 		} else {
 			out[i+1] = filepath.Base(p)
 		}

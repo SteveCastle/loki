@@ -1031,29 +1031,33 @@
             </div>
 
             <div class="config-card config-card--purple">
-              <div class="section-title">📝 Descriptions &amp; text</div>
+              <div class="section-title">📝 Text model (descriptions, prompts)</div>
               <div class="section-subtitle">
-                Image descriptions, text read from images and LoRA captions run
-                on loki-scribe with a Qwen3.5 / Qwen3.8 model (vision included).
+                The language model behind every text job on loki-scribe: image
+                descriptions, text capture, prompt enhancement (Enhance and
+                Enhance first), the Judge node, Generate Text and LoRA captions.
+                Qwen3.5 / Qwen3.8 and Qwen4 models (vision included); a job that
+                names its own model still uses that one.
               </div>
               <div class="ai-status" id="ai-text-status">Checking…</div>
               <div class="fields">
                 <div class="field">
-                  <label class="label" for="text-model-pick">Model</label>
+                  <label class="label" for="text-model-pick">Text model</label>
                   <select id="text-model-pick" class="input"></select>
                   <input
                     id="text-model"
                     class="input"
                     type="text"
                     style="margin-top: var(--space-2)"
-                    placeholder="a .gguf path, a Hugging Face publisher/repo[/file.gguf], or a model name"
+                    placeholder="a .gguf path, a Hugging Face publisher/repo[/file.gguf] or publisher/repo:QUANT, or a model name"
                     value="{{.Config.TextModel}}"
                     hidden
                   />
                   <small class="hint" id="text-model-hint">
                     Models downloaded in LM Studio are found automatically. A
                     Hugging Face repo downloads on first use, here and on
-                    workers.
+                    workers (e.g. unsloth/Qwen4-35B-A3B-GGUF:UD-Q3_K_XL, which
+                    fits a 24 GB GPU). Takes effect on the next text job.
                   </small>
                 </div>
                 <div class="field">
@@ -2612,7 +2616,7 @@
         const statusEl = document.getElementById('ai-text-status');
         const OTHER = '\u0000other';
         const NAMES = {
-          'loki-scribe': 'Descriptions',
+          'loki-scribe': 'Text (descriptions, prompts)',
           'loki-retouch': 'Image editing',
           'loki-reshoot': 'Video',
           'loki-dream': 'Image generation',
@@ -2629,6 +2633,14 @@
         function matchModel(v) {
           if (!v) return models.find((m) => m.managed) || null;
           const n = norm(v);
+          // publisher/repo:QUANT (llama.cpp's form): that repo's file of that quant
+          const q = /^([^/\\:]+\/[^/\\:]+):([^/\\]+)$/.exec(v);
+          if (q) {
+            const repo = q[1].toLowerCase() + '/';
+            const quant = q[2].toLowerCase();
+            const hit = models.find((m) => m.spec && m.spec.toLowerCase().startsWith(repo) && m.spec.toLowerCase().split('/').some((p) => p === quant || p.replace(/\.gguf$/, '').replace(/-\d{5}-of-\d{5}$/, '').endsWith('-' + quant)));
+            if (hit) return hit;
+          }
           return (
             models.find((m) => m.spec && m.spec.toLowerCase() === v.toLowerCase()) ||
             models.find((m) => norm(m.path) === n) ||
@@ -2655,12 +2667,12 @@
           let html = `<option value="">Default: Qwen3.8 27B Q4_K_M${managed ? ' (installed)' : ' (downloads on first use, 17.7 GB)'}</option>`;
           if (supported.length) {
             html += '<optgroup label="Found on this machine">' +
-              supported.map((m) => `<option value="${esc(m.spec)}">${esc(m.name.replace(/\.gguf$/i, ''))} · ${gb(m.sizeBytes)}${m.vision ? '' : ' · text only'}</option>`).join('') +
+              supported.map((m) => `<option value="${esc(m.spec)}">${esc(m.name.replace(/\.gguf$/i, '').replace(/-00001-of-\d+$/i, ''))} · ${esc(m.family || m.arch)} · ${gb(m.sizeBytes)}${m.vision ? '' : ' · text only'}</option>`).join('') +
               '</optgroup>';
           }
           if (other.length) {
             const archs = [...new Set(other.map((m) => m.arch || 'unknown'))].join(', ');
-            html += `<option disabled>${other.length} other GGUF model(s) found but not supported (${esc(archs)}): needs Qwen3.5 / Qwen3.8</option>`;
+            html += `<option disabled>${other.length} other GGUF model(s) found but not supported (${esc(archs)}): needs Qwen3.5 / Qwen3.8 or Qwen4</option>`;
           }
           html += `<option value="${OTHER}">Another model (path, Hugging Face repo or name)…</option>`;
           pick.innerHTML = html;

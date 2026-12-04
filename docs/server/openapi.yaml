@@ -15377,7 +15377,10 @@ paths:
         `~/.cache/lm-studio/models`, three levels deep) for `.gguf` models and
         reads each file's architecture from its header. `spec` is the value for
         `textModel` (empty for the managed default). Supported models (arch
-        `qwen35`) sort first.
+        `qwen35` = Qwen3.5 / 3.8, `qwen4exp` = Qwen4; `family` names them) sort first.
+        Also scans the `models` folder next to `loki-scribe` on PATH, four levels
+        deep (repos with one folder per quant: `publisher/repo/QUANT/file.gguf`);
+        a split model is listed once, by its first part, with the size of all parts.
       x-access: admin
       responses:
         '200':
@@ -15402,6 +15405,9 @@ paths:
                           type: integer
                         arch:
                           type: string
+                        family:
+                          type: string
+                          description: Qwen3.5 / 3.8 or Qwen4 (supported architectures only)
                         supported:
                           type: boolean
                         vision:

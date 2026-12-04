@@ -597,7 +597,7 @@
         </ul>
         <h4>LLM &amp; Vision</h4>
         <ul>
-          <li><strong>textModel</strong> - loki-scribe's GGUF model (path, Hugging Face <code>publisher/repo[/file.gguf]</code>, or a model name in LM Studio's folders); empty = Qwen3.8 27B Q4_K_M</li>
+          <li><strong>textModel</strong> - the language model of every text job (descriptions, text capture, prompt enhancement, Judge, Generate Text, LoRA captions): loki-scribe's GGUF model (path, Hugging Face <code>publisher/repo[/file.gguf]</code> or <code>publisher/repo:QUANT</code>, or a model name in LM Studio's folders), Qwen3.5 / 3.8 or Qwen4 (e.g. <code>unsloth/Qwen4-35B-A3B-GGUF:UD-Q3_K_XL</code>); empty = Qwen3.8 27B Q4_K_M</li>
           <li><strong>textMmproj</strong> - vision projector override (default: beside the model)</li>
           <li><strong>textParallel / textBatch / textMaxImageTokens</strong> - requests decoded together (8), requests per engine run (16), vision tokens per image (2048)</li>
           <li><strong>describePrompt</strong> - Prompt used for image descriptions</li>
