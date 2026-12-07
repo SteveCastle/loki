@@ -268,7 +268,8 @@ __global__ void k_ple_gate(const float* __restrict__ key, const float* __restric
 // xn, gated, res f32 [S*T, C]; hist[s] -> f32 [9][C] (oldest first), updated to the last 9 inputs; w f32 [C, 4].
 // Thread per (sequence, channel).
 __global__ void k_ple_conv(const float* __restrict__ xn, const float* __restrict__ gated, float* __restrict__ res,
-                           float* const* __restrict__ hist, const float* __restrict__ w, int S, int T, int C) {
+                           float* const* __restrict__ hist, const float* __restrict__ w, int S, int T, int C,
+                           float* const* __restrict__ snaps, int64_t sstride) {
     constexpr int H = 9;
     const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= (int64_t)S * C) return;
@@ -287,6 +288,11 @@ __global__ void k_ple_conv(const float* __restrict__ xn, const float* __restrict
 #pragma unroll
         for (int j = 0; j < H - 1; ++j) h[j] = h[j + 1];
         h[H - 1] = v;
+        if (snaps && t < T - 1) {
+            float* sp = snaps[s] + t * sstride;
+#pragma unroll
+            for (int j = 0; j < H; ++j) sp[(int64_t)j * C + c] = h[j];
+        }
     }
 #pragma unroll
     for (int j = 0; j < H; ++j) hs[(int64_t)j * C + c] = h[j];
@@ -429,16 +435,37 @@ __global__ void __launch_bounds__(1024) k_qsa_select(const float* __restrict__ s
             __syncthreads();
         }
         // s_prefix = the threshold key; take every key above it and s_need keys equal to it (lowest blocks first)
+        // in block order (a ballot prefix scan per 1024 blocks), so the attention sums in the same order every run
         const unsigned int thr = s_prefix, need_eq = s_need;
+        __shared__ unsigned int wsum[32];
+        const int lane = t & 31, w = t >> 5;
         if (t == 0) { s_cnt_gt = 0; s_cnt_eq = 0; }
         __syncthreads();
-        for (int j = t; j < n; j += blockDim.x) {
-            if (key(sc[j]) > thr) {
-                const unsigned int at = atomicAdd(&s_cnt_gt, 1u);
+        for (int j0 = 0; j0 < n; j0 += blockDim.x) {
+            const int j = j0 + t;
+            const bool f = j < n && key(sc[j]) > thr;
+            const unsigned int bal = __ballot_sync(0xffffffffu, f);
+            if (lane == 0) wsum[w] = __popc(bal);
+            __syncthreads();
+            if (w == 0) {
+                const unsigned int own = lane < (int)(blockDim.x >> 5) ? wsum[lane] : 0u;
+                unsigned int inc = own;
+                for (int o = 1; o < 32; o <<= 1) {
+                    const unsigned int x = __shfl_up_sync(0xffffffffu, inc, o);
+                    if (lane >= o) inc += x;
+                }
+                wsum[lane] = inc - own;
+                if (lane == 31) s_cnt_eq = inc;  // this chunk's count (s_cnt_eq is free until the equal keys below)
+            }
+            __syncthreads();
+            if (f) {
+                const unsigned int at = s_cnt_gt + wsum[w] + __popc(bal & ((1u << lane) - 1u));
                 for (int m = 0; m < 4; ++m) out[at * 4 + m] = j * 4 + m;
             }
+            __syncthreads();
+            if (t == 0) s_cnt_gt += s_cnt_eq;
+            __syncthreads();
         }
-        __syncthreads();
         const unsigned int ngt = s_cnt_gt;
         // equal keys: a single thread keeps the choice deterministic (lowest block index first)
         if (t == 0) {
@@ -454,7 +481,8 @@ __global__ void __launch_bounds__(1024) k_qsa_select(const float* __restrict__ s
     __syncthreads();
     if (t == 0) {
         const int nt = ntail[r], me = last[r];
-        for (int k = 0; k < nt; ++k) out[nb * 4 + k] = me - k;
+        // ascending, so a row that sees every block lists exactly the cells 0 .. me, as the dense path reads them
+        for (int k = 0; k < nt; ++k) out[nb * 4 + k] = me - nt + 1 + k;
         nsel[r] = nb * 4 + nt;
     }
 }
@@ -547,4 +575,29 @@ __global__ void __launch_bounds__(128) k_attn_rows(const float* __restrict__ q, 
     }
 }
 
+// ------------------------------------------------------------------------------------------------ MTP head input
+
+// The MTP block's input rows: per stream s, [rmsnorm(e) * enorm ; rmsnorm(h over all hc*E) * hnorm, stream s].
+// e f32 [R, E] (token embeddings), h f32 [R, hc*E] (the trunk's residual one position back);
+// out f32 [R*hc, 2E]. One block per row.
+__global__ void k_mtp_in(const float* __restrict__ e, const float* __restrict__ h, const float* __restrict__ enorm,
+                         const float* __restrict__ hnorm, float* __restrict__ out, int R, int hc, int E, float eps) {
+    __shared__ float red[32];
+    const int64_t r = blockIdx.x;
+    if (r >= R) return;
+    const float* er = e + r * E;
+    const float* hr = h + r * (int64_t)hc * E;
+    float se = 0.f, sh = 0.f;
+    for (int i = threadIdx.x; i < E; i += blockDim.x) se += er[i] * er[i];
+    const float re = rsqrtf(block_sum(se, red) / E + eps);
+    for (int i = threadIdx.x; i < hc * E; i += blockDim.x) sh += hr[i] * hr[i];
+    const float rh = rsqrtf(block_sum(sh, red) / (hc * E) + eps);
+    for (int s = 0; s < hc; ++s) {
+        float* o = out + (r * hc + s) * 2 * (int64_t)E;
+        for (int i = threadIdx.x; i < E; i += blockDim.x) {
+            o[i] = er[i] * re * enorm[i];
+            o[E + i] = hr[s * E + i] * rh * hnorm[s * E + i];
+        }
+    }
+}
 }  // extern "C"

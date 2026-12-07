@@ -35,6 +35,10 @@ MODELS
   stays in system RAM). Weights Q4_K, Q5_K, Q6_K, Q8_0, IQ3_S, IQ4_XS, F16, BF16 (IQ4_NL for embeddings).
   Needs an NVIDIA GPU with room for the weights (24 GB for 27B Q4_K_M or Qwen4-35B-A3B UD-Q3_K_XL).
   --think takes off / low / medium / high / xhigh (Qwen4 distinguishes high and xhigh; medium = high there).
+  Qwen4 decodes speculatively with its MTP head (one or two requests at a time): --draft tokens are drafted and
+  checked by the full model in one pass, so the text is the same as without it. The head is an mtp-*.gguf beside
+  the model or in an MTP folder there or one up (unsloth's MTP/ folder: the updated head, Q8_0 preferred), else the
+  model's own; --mtp FILE / own / none picks it, --draft 0 turns drafting off.
 
 EXAMPLES
   loki-scribe photo.jpg                                       describe a picture
@@ -130,6 +134,13 @@ struct Cli {
     /// Vision projector (.gguf); `none` for text only
     #[arg(long)]
     mmproj: Option<String>,
+    /// Qwen4 MTP draft head for speculative decoding: an mtp-*.gguf, `own` (the model file's), or `none`.
+    /// Default: an mtp-*.gguf beside the model or in an MTP folder there or one up, else the model's own
+    #[arg(long)]
+    mtp: Option<String>,
+    /// Tokens the MTP head drafts per step (0 = plain decoding; used with 1 or 2 requests decoding at once)
+    #[arg(long, default_value_t = 3)]
+    draft: usize,
     /// Context limit per request (prompt + answer)
     #[arg(long, default_value_t = 16384)]
     ctx: usize,
@@ -241,8 +252,8 @@ fn main() {
     }
 }
 
-fn model_key(model: &Path, mmproj: Option<&Path>, ctx: usize) -> String {
-    format!("scribe:{}|{}|{ctx}", model.display(), mmproj.map(|p| p.display().to_string()).unwrap_or_default())
+fn model_key(model: &Path, mmproj: Option<&Path>, mtp: &models::MtpSource, ctx: usize) -> String {
+    format!("scribe:{}|{}|{}|{ctx}", model.display(), mmproj.map(|p| p.display().to_string()).unwrap_or_default(), mtp.key())
 }
 
 fn run(argv: Vec<String>) -> Result<()> {
@@ -261,8 +272,9 @@ fn run(argv: Vec<String>) -> Result<()> {
                 let spec = req.get("model").and_then(|m| m.as_str()).map(str::to_string).or(base.model.clone());
                 let model = models::resolve_model(spec.as_deref())?;
                 let mmproj = models::resolve_mmproj(base.mmproj.as_deref(), &model)?;
-                let key = model_key(&model, mmproj.as_deref(), base.ctx);
-                worker::load(&key, &model, || Engine::load(&model, mmproj.as_deref(), base.ctx)).map(|_| ())
+                let mtp = models::resolve_mtp(base.mtp.as_deref(), &model)?;
+                let key = model_key(&model, mmproj.as_deref(), &mtp, base.ctx);
+                worker::load(&key, &model, || Engine::load(&model, mmproj.as_deref(), &mtp, base.ctx)).map(|_| ())
             },
             custom: None,
         });
@@ -312,6 +324,7 @@ fn run(argv: Vec<String>) -> Result<()> {
     let base = Job { index: 0, id: None, system: system.clone(), prompt: prompt.trim().to_string(), images: Vec::new(), input: None, params: params.clone(), error: None };
     let model = models::resolve_model(cli.model.as_deref())?;
     let mmproj = models::resolve_mmproj(cli.mmproj.as_deref(), &model)?;
+    let mtp = models::resolve_mtp(cli.mtp.as_deref(), &model)?;
 
     // the jobs
     let positional = cli.batch.is_none();
@@ -370,8 +383,9 @@ fn run(argv: Vec<String>) -> Result<()> {
         return Ok(());
     }
 
-    let key = model_key(&model, mmproj.as_deref(), cli.ctx);
-    let eng = worker::load(&key, &model, || Engine::load(&model, mmproj.as_deref(), cli.ctx))?;
+    let key = model_key(&model, mmproj.as_deref(), &mtp, cli.ctx);
+    let eng = worker::load(&key, &model, || Engine::load(&model, mmproj.as_deref(), &mtp, cli.ctx))?;
+    eng.draft.set(cli.draft);
     let model_name = if eng.name.is_empty() { model.file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { eng.name.clone() };
 
     // output

@@ -121,7 +121,7 @@ fn logits(model: &str, ids: &str, topk: usize) -> Result<()> {
     let mut r0 = 0;
     while r0 < ids.len() {
         let r1 = (r0 + chunk).min(ids.len());
-        if let Some(l) = m.forward(&x[r0 * e..r1 * e], &toks[r0..r1], &pos[r0..r1], &mut [&mut st], true, r1 == ids.len())? {
+        if let Some(l) = m.forward(&x[r0 * e..r1 * e], &toks[r0..r1], &pos[r0..r1], &mut [&mut st], true, r1 == ids.len(), false)? {
             lg = l;
         }
         r0 = r1;
@@ -145,7 +145,7 @@ fn logits(model: &str, ids: &str, topk: usize) -> Result<()> {
     for _ in 0..16 {
         let mut x = vec![0f32; e];
         m.embed(next, &mut x)?;
-        let lg = m.forward(&x, &[Some(next)], &[[p, p, p]], &mut [&mut st], false, true)?.unwrap();
+        let lg = m.forward(&x, &[Some(next)], &[[p, p, p]], &mut [&mut st], false, true, false)?.unwrap();
         p += 1;
         let mut best = 0;
         for i in 0..lg.len() {

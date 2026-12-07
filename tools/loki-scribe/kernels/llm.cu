@@ -60,8 +60,9 @@ __global__ void k_layernorm_w32(const float* __restrict__ x, float* __restrict__
 // Causal depthwise conv over the qkv channels, then SiLU. x f32 [S*T, C] (row stride ldx), w f32 [C, 4],
 // states[s] -> f32 [3][C] (the last 3 inputs of sequence s, oldest first); out f32 [S*T, C].
 // out[t, c] = silu(w0*x[t-3] + w1*x[t-2] + w2*x[t-1] + w3*x[t]); the state is updated to the last 3 inputs.
+// snaps (optional, speculative verify): snaps[s] + t * sstride receives the state after row t, for t < T - 1.
 __global__ void k_conv_silu(const float* __restrict__ x, int ldx, const float* __restrict__ w, float* const* __restrict__ states,
-                            float* __restrict__ out, int S, int T, int C) {
+                            float* __restrict__ out, int S, int T, int C, float* const* __restrict__ snaps, int64_t sstride) {
     const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= (int64_t)S * C) return;
     const int s = i / C, c = i % C;
@@ -74,6 +75,10 @@ __global__ void k_conv_silu(const float* __restrict__ x, int ldx, const float* _
         const float o = w0 * a + w1 * b + w2 * d + w3 * v;
         out[r * C + c] = silu_f(o);
         a = b; b = d; d = v;
+        if (snaps && t < T - 1) {
+            float* sp = snaps[s] + t * sstride;
+            sp[c] = a; sp[C + c] = b; sp[2 * C + c] = d;
+        }
     }
     st[c] = a; st[C + c] = b; st[2 * C + c] = d;
 }
@@ -112,7 +117,8 @@ __global__ void k_gdn_gates(float* __restrict__ alpha, float* __restrict__ beta,
 // states[s] -> f32 [H][128][128], out f32 [S*T, H*128].
 __global__ void __launch_bounds__(128) k_gdn(const float* __restrict__ qkv, int ldq, const float* __restrict__ gate,
                                              const float* __restrict__ beta, float* const* __restrict__ states,
-                                             float* __restrict__ out, int T, int H, int nk, float scale) {
+                                             float* __restrict__ out, int T, int H, int nk, float scale,
+                                             float* const* __restrict__ snaps, int64_t sstride) {
     const int h = blockIdx.x, s = blockIdx.y, j = threadIdx.x;
     const int kh = h % nk;
     __shared__ float4 ks[32], qs[32];
@@ -155,6 +161,12 @@ __global__ void __launch_bounds__(128) k_gdn(const float* __restrict__ qkv, int 
             o = fmaf(S[i4 * 4 + 3], q4.w, o);
         }
         out[r * H * 128 + h * 128 + j] = o * scale;
+        // speculative verify: the state after each row but the last, to roll back to
+        if (snaps && t < T - 1) {
+            float* sp = snaps[s] + t * sstride + (int64_t)h * 128 * 128;
+#pragma unroll
+            for (int i = 0; i < 128; ++i) sp[i * 128 + j] = S[i];
+        }
     }
 #pragma unroll
     for (int i = 0; i < 128; ++i) st[i * 128 + j] = S[i];

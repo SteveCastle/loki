@@ -102,7 +102,7 @@ impl Decoder {
     pub fn new_state(&self, cap: usize) -> Result<State> {
         Ok(match self {
             Decoder::Qwen35(m) => State::Qwen35(model::SeqState::new(&m.dev, &m.cfg, cap)?),
-            Decoder::Qwen4(m) => State::Qwen4(qwen4::SeqState::new(&m.dev, &m.cfg, cap)?),
+            Decoder::Qwen4(m) => State::Qwen4(qwen4::SeqState::new(&m.dev, &m.cfg, cap, m.has_mtp())?),
         })
     }
     pub fn embed(&self, tok: u32, out: &mut [f32]) -> Result<()> {
@@ -111,17 +111,39 @@ impl Decoder {
             Decoder::Qwen4(m) => m.embed(tok, out),
         }
     }
-    /// Run rows through the decoder: `toks` is each row's token (None for image rows), the rest as model.rs.
-    pub fn forward(&self, x: &[f32], toks: &[Option<u32>], pos: &[[i64; 3]], states: &mut [&mut State], prefill: bool, want_logits: bool) -> Result<Option<Vec<f32>>> {
+    /// Run rows through the decoder: `toks` is each row's token (None for image rows), the rest as model.rs. Qwen4
+    /// also decodes several rows per sequence (a speculative verify, `snap` keeping the states to roll back to).
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward(&self, x: &[f32], toks: &[Option<u32>], pos: &[[i64; 3]], states: &mut [&mut State], prefill: bool, want_logits: bool, snap: bool) -> Result<Option<Vec<f32>>> {
         match self {
             Decoder::Qwen35(m) => {
+                anyhow::ensure!(!snap && (prefill || x.len() == states.len() * m.cfg.n_embd), "Qwen3.5 decodes one row per sequence");
                 let mut ss: Vec<&mut model::SeqState> = states.iter_mut().map(|s| match &mut **s { State::Qwen35(s) => s, State::Qwen4(_) => unreachable!("state of another decoder") }).collect();
                 m.forward(x, pos, &mut ss, prefill, want_logits)
             }
-            Decoder::Qwen4(m) => {
-                let mut ss: Vec<&mut qwen4::SeqState> = states.iter_mut().map(|s| match &mut **s { State::Qwen4(s) => s, State::Qwen35(_) => unreachable!("state of another decoder") }).collect();
-                m.forward(x, toks, pos, &mut ss, prefill, want_logits)
-            }
+            Decoder::Qwen4(m) => m.forward(x, toks, pos, &mut q4_states(states), prefill, want_logits, snap),
+        }
+    }
+
+    /// The MTP draft head, when one is loaded (Qwen4).
+    pub fn mtp_model(&self) -> Option<&qwen4::Qwen4Model> {
+        match self {
+            Decoder::Qwen4(m) if m.has_mtp() => Some(m),
+            _ => None,
+        }
+    }
+}
+
+/// The Qwen4 states of `states`.
+pub fn q4_states<'a>(states: &'a mut [&mut State]) -> Vec<&'a mut qwen4::SeqState> {
+    states.iter_mut().map(|s| match &mut **s { State::Qwen4(s) => s, State::Qwen35(_) => unreachable!("state of another decoder") }).collect()
+}
+
+impl State {
+    pub fn q4(&mut self) -> &mut qwen4::SeqState {
+        match self {
+            State::Qwen4(s) => s,
+            State::Qwen35(_) => unreachable!("not a Qwen4 state"),
         }
     }
 }

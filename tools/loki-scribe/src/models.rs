@@ -15,7 +15,7 @@
 //! down (repos that keep each quant in its own folder).
 //! The vision projector is `--mmproj`, else the `mmproj*.gguf` beside the model or in the folder above it (a quant
 //! folder's repo), F16 preferred.
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use std::path::{Path, PathBuf};
 
 /// The default model: Qwen3.8 27B, Q4_K_M with its BF16 vision projector.
@@ -290,6 +290,66 @@ pub fn resolve_mmproj(explicit: Option<&str>, model: &Path) -> Result<Option<Pat
     Ok(None)
 }
 
+/// Where a Qwen4 model's MTP draft head (speculative decoding) comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MtpSource {
+    /// none: plain decoding
+    Off,
+    /// the model file's own MTP block, if it has one
+    Own,
+    /// a standalone mtp-*.gguf (e.g. unsloth's MTP/ folder: an updated head for the same weights)
+    File(PathBuf),
+}
+
+impl MtpSource {
+    pub fn key(&self) -> String {
+        match self {
+            MtpSource::Off => "off".into(),
+            MtpSource::Own => "own".into(),
+            MtpSource::File(p) => p.display().to_string(),
+        }
+    }
+}
+
+fn is_mtp_file(p: &Path) -> bool {
+    p.is_file() && is_gguf(p) && p.file_name().map(|f| f.to_string_lossy().to_lowercase().starts_with("mtp-")).unwrap_or(false)
+}
+
+/// The MTP head for `model`: `explicit` (a file, `own` = the model's own block, `none`), else an mtp-*.gguf beside the
+/// model, in an MTP folder there or one folder up (a repo keeping each quant in its own folder), Q8_0 first; else the
+/// model's own block. Only Qwen4 models use it; the engine checks that it fits the model.
+pub fn resolve_mtp(explicit: Option<&str>, model: &Path) -> Result<MtpSource> {
+    if let Some(e) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(match e.to_ascii_lowercase().as_str() {
+            "none" | "off" => MtpSource::Off,
+            "own" | "auto" => MtpSource::Own,
+            _ => {
+                let p = Path::new(e);
+                ensure!(p.is_file(), "--mtp {e}: not found");
+                MtpSource::File(p.to_path_buf())
+            }
+        });
+    }
+    let rank = |p: &PathBuf| {
+        let f = p.file_name().unwrap().to_string_lossy().to_lowercase();
+        ["q8_0", "q6_k", "q5_k", "q4_k"].iter().position(|q| f.contains(q)).unwrap_or(9)
+    };
+    let dir = model.parent().unwrap_or(Path::new("."));
+    let mut dirs = vec![dir.to_path_buf(), dir.join("MTP")];
+    if let Some(up) = dir.parent() {
+        dirs.push(up.join("MTP"));
+        dirs.push(up.to_path_buf());
+    }
+    for d in dirs {
+        let mut cands: Vec<PathBuf> = std::fs::read_dir(&d).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| is_mtp_file(p)).collect()).unwrap_or_default();
+        cands.sort();
+        if let Some(p) = cands.iter().min_by_key(|p| rank(p)) {
+            return Ok(MtpSource::File(p.clone()));
+        }
+    }
+    Ok(MtpSource::Own)
+}
+
 /// A file of a Hugging Face repo: the model (`mmproj` false; the `quant` asked for, else Q4_K_M or the next best;
 /// the first part of a split model) or the F16/BF16 projector.
 fn pick_remote(repo: &str, mmproj: bool, quant: Option<&str>) -> Result<String> {
@@ -336,6 +396,32 @@ fn choose_remote(repo: &str, files: &[String], mmproj: bool, quant: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mtp_discovery() {
+        let root = std::env::temp_dir().join(format!("loki-scribe-mtp-{}", std::process::id()));
+        let touch = |p: &Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"GGUF").unwrap();
+        };
+        // a repo with a quant folder and the heads one folder up in MTP/: Q8_0 over the others
+        let repo = root.join("unsloth").join("Qwen4-35B-A3B-GGUF");
+        let model = repo.join("UD-Q3_K_XL").join("Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf");
+        touch(&model);
+        touch(&repo.join("MTP").join("mtp-Qwen4-35B-A3B-Q4_K.gguf"));
+        touch(&repo.join("MTP").join("mtp-Qwen4-35B-A3B-Q8_0.gguf"));
+        assert_eq!(resolve_mtp(None, &model).unwrap(), MtpSource::File(repo.join("MTP").join("mtp-Qwen4-35B-A3B-Q8_0.gguf")));
+        // one beside the model wins; none anywhere = the model's own block
+        let other = root.join("pub").join("repo").join("m.gguf");
+        touch(&other);
+        assert_eq!(resolve_mtp(None, &other).unwrap(), MtpSource::Own);
+        touch(&root.join("pub").join("repo").join("mtp-m-Q6_K.gguf"));
+        assert_eq!(resolve_mtp(None, &other).unwrap(), MtpSource::File(root.join("pub").join("repo").join("mtp-m-Q6_K.gguf")));
+        assert_eq!(resolve_mtp(Some("none"), &other).unwrap(), MtpSource::Off);
+        assert_eq!(resolve_mtp(Some("own"), &other).unwrap(), MtpSource::Own);
+        assert!(resolve_mtp(Some("missing.gguf"), &other).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn quant_suffix() {

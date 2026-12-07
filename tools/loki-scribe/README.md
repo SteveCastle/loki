@@ -30,6 +30,18 @@ split quant) is read from the memory-mapped file on the CPU and never goes to th
 experts) fits a 24 GB card with vision: ~19.7 GB; ~50-65 tokens/s decode for one request on an RTX 4090. Its chat
 template always names a reasoning effort: `--think off|low|high|xhigh` (medium = high).
 
+Qwen4 decodes speculatively with its MTP (multi-token prediction) head when one or two requests are active: the MTP
+block (one more QSA attention + MoE block with its own head mixer, fed the token embedding and the trunk's residual
+one cell back) drafts `--draft` tokens (default 3), the trunk checks the last token and the drafts in one pass, and
+the sampler walks those rows in order, sampling each exactly as plain decoding would and stopping at the first that
+differs from its draft. The text is therefore the same as with `--draft 0`, token for token at any temperature and
+seed; the DeltaNet / conv / PLE states of rejected rows are rolled back from per-row snapshots. With more requests
+active the steps are plain and the MTP cache catches up later. The head is an `mtp-*.gguf` beside the model, in an
+`MTP` folder there or one folder up (unsloth's `MTP/` folder holds the December 2026 update, ~49% of drafts accepted
+greedy vs ~40% for the head built into the original quants), Q8_0 first, else the model's own block (`--mtp FILE |
+own | none`). RTX 4090, Qwen4-35B-A3B IQ4_XS + the Q8_0 head (+1 GB): one image description 55 -> ~103 tokens/s,
+a short story at temperature 0.7 52 -> 82, four mixed requests 86 -> 133 tokens/s in aggregate.
+
 `--model` takes a `.gguf` path (a split model by its `-00001-of-N` part; the others are found beside it), a Hugging
 Face `publisher/repo[/file.gguf]` or `publisher/repo:QUANT` (llama.cpp's form, e.g.
 `unsloth/Qwen4-35B-A3B-GGUF:UD-Q3_K_XL`; LM Studio's folder layout; downloaded when missing, resumable, every part of
@@ -87,7 +99,10 @@ GEMV path, `SCRIBE_CTX`). Qwen3.5/3.8: against llama.cpp on the same GGUF the to
 amplify activation rounding, so two implementations (or llama.cpp at two batch sizes) differ by ~0.02-0.08 in
 top-token probability on short prompts; there loki-scribe's 8-row path gives the same top-token probability as
 llama.cpp's small-batch path to ~0.0005 (and the same 12/16 greedy tokens against llama.cpp's default run), and 3000 / 6000-token prompts (chunked prefill, sparse attention) match llama.cpp's greedy continuation token
-for token. The tokenizer (`qwen4` = the qwen35 split with whole-word lookups) matches `llama-tokenize`.
+for token. The tokenizer (`qwen4` = the qwen35 split with whole-word lookups) matches `llama-tokenize`. QSA picks its
+blocks in block order and lists the tail ascending, so a run is deterministic and a row that sees every block reads
+exactly what the dense path reads (speculative verify rows on either side of the 2051-cell switch agree with plain
+decoding).
 `cargo test --test tokenizer` runs llama.cpp's qwen35 tokenizer fixtures (GPU-free).
 
 Environment: `LOKI_SCRIBE_MODEL` (default model), `LOKI_MODELS`, `LOKI_MODELS_DOWNLOAD`, `LOKI_PROFILE=1`

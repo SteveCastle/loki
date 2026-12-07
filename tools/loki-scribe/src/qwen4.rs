@@ -24,6 +24,10 @@ use std::sync::Arc;
 pub const PREFILL_CHUNK: usize = 1024;
 /// Query rows per pass of the sparse (QSA) attention in prefill.
 const SPARSE_ROWS: usize = 128;
+/// Recurrent-state snapshots kept during a speculative verify: (rows per sequence - 1) x sequences at most.
+pub const SNAP_SLOTS: usize = 4;
+/// Rows per MTP pass (a prompt's catch-up runs in passes of this many).
+const MTP_CHUNK: usize = 512;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -55,6 +59,9 @@ pub struct Config {
     pub ple: Option<PleConfig>,
     pub vocab: usize,
     pub ctx_train: usize,
+    /// MTP (multi-token prediction) blocks after the trunk (`nextn_predict_layers`; their weights may also come from a
+    /// separate mtp-*.gguf)
+    pub nextn: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -80,7 +87,8 @@ impl Config {
         let k = |s: &str| format!("qwen4exp.{s}");
         let sections = arr_u64(g, &k("rope.dimension_sections"))?;
         ensure!(sections.len() >= 3, "missing rope.dimension_sections");
-        let n_layer = g.u(&k("block_count"))? - g.u(&k("nextn_predict_layers")).unwrap_or(0);
+        let nextn = g.u(&k("nextn_predict_layers")).unwrap_or(0);
+        let n_layer = g.u(&k("block_count"))? - nextn;
         let recurrent: Vec<bool> = match g.get(&k("attention.recurrent_layers")).and_then(|v| v.as_arr()) {
             Some(a) => a.iter().take(n_layer).map(|v| matches!(v, crate::gguf::Value::Bool(true))).collect(),
             None => {
@@ -155,6 +163,7 @@ impl Config {
             ple,
             vocab: g.tensor("token_embd.weight")?.dims[1],
             ctx_train: g.u(&k("context_length")).unwrap_or(262144),
+            nextn,
         };
         // the kernels are written for these shapes
         ensure!(c.head_dim == 256 && c.rope_dims == 64, "attention head dim {} / rope dims {} unsupported (want 256 / 64)", c.head_dim, c.rope_dims);
@@ -235,6 +244,66 @@ struct Layer {
     ple: Option<Ple>,
 }
 
+impl Layer {
+    fn bytes(&self) -> usize {
+        let m = &self.moe;
+        let mut b = self.hc_attn.bytes() + self.hc_ffn.bytes();
+        b += m.router_t.bytes() + m.gate.bytes() + m.up.bytes() + m.down.bytes() + m.sg.bytes() + m.su.bytes() + m.sd.bytes();
+        b += match &self.mixer {
+            Mixer::Attn { q, k, v, o, iq, ik, .. } => [q, k, v, o, iq, ik].iter().map(|x| x.bytes()).sum::<usize>(),
+            Mixer::Gdn { qkvz, ba, out, .. } => qkvz.bytes() + ba.bytes() + out.bytes(),
+        };
+        if let Some(p) = &self.ple {
+            b += p.key.bytes() + p.value.bytes();
+        }
+        b
+    }
+}
+
+/// The MTP block (multi-token prediction, llama.cpp's qwen4exp `graph_mtp`): one full-attention QSA block whose
+/// streams start as eh_proj([rmsnorm(embedding of token p) ; rmsnorm(trunk residual at p - 1) of the stream]), and its
+/// own head mixer before the shared LM head. It predicts the token after next; chained on its own output residual it
+/// drafts several tokens for the trunk to verify in one pass. Its attention has its own cache (cells as the trunk's).
+struct Mtp {
+    layer: Layer,
+    eh_proj: Linear,
+    enorm: Tensor,
+    hnorm: Tensor,
+    head: HcMix,
+}
+
+/// The recurrent layers' state after each row of a speculative verify but the last ([slot][...] like SeqState), so
+/// a sequence can be rolled back to the rows the sampler accepted.
+struct Snaps {
+    ssm: Tensor,
+    conv: Tensor,
+    ple: Tensor,
+}
+
+/// Device tables an attention block reads (per layer x sequence pointer tables, per-row cells and QSA counts).
+struct AttnTabs {
+    s_n: usize,
+    k: u64,
+    v: u64,
+    raw: u64,
+    pool: u64,
+    /// host copy of the k / v cache pointers, [layer][seq]
+    kv: Vec<(u64, u64)>,
+    rseq: u64,
+    rpos: u64,
+    nv: u64,
+    ntail: u64,
+    jobs: u64,
+    jrope: u64,
+    n_jobs: usize,
+    rope: u64,
+    sparse: bool,
+    /// one sequence's rows from this cell on (a prefill chunk): the dense causal kernel
+    dense_start: Option<usize>,
+    /// cells each row attends to (its cell + 1)
+    lens: Vec<i32>,
+}
+
 /// One sequence's decoder state.
 pub struct SeqState {
     conv: Tensor,  // f32 [n_gdn][3][C]
@@ -251,8 +320,9 @@ pub struct SeqState {
 }
 
 impl SeqState {
-    pub fn new(dev: &Device, c: &Config, cap: usize) -> Result<SeqState> {
-        let na = c.n_attn();
+    /// `mtp`: also a cache for the MTP block's attention (after the trunk's attention layers).
+    pub fn new(dev: &Device, c: &Config, cap: usize, mtp: bool) -> Result<SeqState> {
+        let na = c.n_attn() + mtp as usize;
         Ok(SeqState {
             conv: Tensor::zeros(dev, DType::F32, &[c.n_gdn() * 3 * c.conv_ch()])?,
             ssm: Tensor::zeros(dev, DType::F32, &[c.n_gdn() * c.n_vhead * 128 * 128])?,
@@ -341,6 +411,11 @@ pub struct Qwen4Model {
     embd_ty: GgmlType,
     ple_ty: GgmlType,
     sc: std::cell::RefCell<Option<Scratch>>,
+    mtp: Option<Mtp>,
+    snaps: std::cell::RefCell<Option<Snaps>>,
+    /// keep the trunk's last residual rows (`last_h`) after each forward, for the MTP block
+    capture_h: std::cell::Cell<bool>,
+    last_h: std::cell::RefCell<Vec<f32>>,
     pub max_ctx: usize,
     pub vram_bytes: usize,
 }
@@ -356,10 +431,6 @@ enum Src<'a> {
     Gemm(Tensor),
 }
 
-fn lin_bytes(l: &Linear) -> usize {
-    l.bytes()
-}
-
 impl HcMix {
     fn load(dev: &Device, g: &Gguf, c: &Config, norm: &str, down: &str, up: &str, inject: bool) -> Result<HcMix> {
         let down_l = Linear::load(dev, g, down).with_context(|| format!("loading {down}"))?;
@@ -373,6 +444,81 @@ impl HcMix {
     }
 }
 
+/// One decoder block `blk.{l}` from `g` (a trunk layer, or the MTP block): `attn` picks the mixer, `idx` is its index
+/// among the layers of that kind (into the per-sequence state).
+fn load_layer(dev: &Arc<Device>, g: &Gguf, c: &Config, l: usize, attn: bool, idx: usize) -> Result<Layer> {
+    let p = |s: &str| format!("blk.{l}.{s}");
+    let lin = |s: &str| Linear::load(&dev, &g, &p(s)).with_context(|| format!("loading blk.{l}.{s}"));
+    let f32t = |s: &str| f32_tensor(&dev, &g, &p(s));
+    let mixer = if attn {
+        Mixer::Attn {
+            q: lin("attn_q.weight")?,
+            k: lin("attn_k.weight")?,
+            v: lin("attn_v.weight")?,
+            o: lin("attn_output.weight")?,
+            q_norm: f32t("attn_q_norm.weight")?,
+            k_norm: f32t("attn_k_norm.weight")?,
+            iq: lin("indexer.q_proj.weight")?,
+            ik: lin("indexer.k_proj.weight")?,
+            iq_norm: f32t("indexer.q_norm.weight")?,
+            ik_norm: f32t("indexer.k_norm.weight")?,
+            idx,
+        }
+    } else {
+        if !g.has(&p("attn_qkv_gate.weight")) || !g.has(&p("ssm_beta_alpha.weight")) {
+            bail!("{}: blk.{l} needs the joint attn_qkv_gate / ssm_beta_alpha projections of llama.cpp's Qwen4 converter", g.path.display());
+        }
+        Mixer::Gdn {
+            qkvz: lin("attn_qkv_gate.weight")?,
+            ba: lin("ssm_beta_alpha.weight")?,
+            conv: f32t("ssm_conv1d.weight")?,
+            dt: f32t("ssm_dt.bias")?,
+            a: f32t("ssm_a")?,
+            norm: f32t("ssm_norm.weight")?,
+            out: lin("ssm_out.weight")?,
+            idx,
+        }
+    };
+    // the router stays f32 (expert choice is sensitive to rounding), transposed for coalesced reads
+    let router = g.f32(&p("ffn_gate_inp.weight"))?;
+    ensure!(router.len() == c.n_expert * c.n_embd, "blk.{l}.ffn_gate_inp.weight shape");
+    let mut rt = vec![0f32; router.len()];
+    for e in 0..c.n_expert {
+        for k in 0..c.n_embd {
+            rt[k * c.n_expert + e] = router[e * c.n_embd + k];
+        }
+    }
+    let moe = Moe {
+        router_t: Tensor::from_f32(&dev, &rt, &[c.n_embd, c.n_expert])?,
+        sh_gate: f32t("ffn_gate_inp_shexp.weight")?,
+        gate: lin("ffn_gate_exps.weight")?,
+        up: lin("ffn_up_exps.weight")?,
+        down: lin("ffn_down_exps.weight")?,
+        sg: lin("ffn_gate_shexp.weight")?,
+        su: lin("ffn_up_shexp.weight")?,
+        sd: lin("ffn_down_shexp.weight")?,
+    };
+    ensure!(moe.gate.n == c.n_expert * c.ff_exp && moe.down.n == c.n_expert * c.n_embd, "blk.{l}: expert tensor shapes");
+    let ple = match &c.ple {
+        Some(pc) if pc.layer == l => Some(Ple {
+            key: lin("ple_key.weight")?,
+            value: lin("ple_value.weight")?,
+            norm_key: f32t("ple_norm_key.weight")?,
+            norm_query: f32t("ple_norm_query.weight")?,
+            norm_conv: f32t("ple_norm_conv.weight")?,
+            conv: f32t("ple_conv1d.weight")?,
+        }),
+        _ => None,
+    };
+    Ok(Layer {
+        hc_attn: HcMix::load(&dev, &g, c, &p("hc_attn_norm.weight"), &p("hc_attn_down_inject.weight"), &p("hc_attn_up.weight"), true)?,
+        hc_ffn: HcMix::load(&dev, &g, c, &p("hc_ffn_norm.weight"), &p("hc_ffn_down_inject.weight"), &p("hc_ffn_up.weight"), true)?,
+        mixer,
+        moe,
+        ple,
+    })
+}
+
 impl Qwen4Model {
     pub fn load(dev: Arc<Device>, g: Arc<Gguf>, max_ctx: usize, progress: &dyn Fn(usize, usize)) -> Result<Qwen4Model> {
         let cfg = Config::from_gguf(&g)?;
@@ -380,80 +526,13 @@ impl Qwen4Model {
         let mut layers = Vec::with_capacity(c.n_layer);
         let (mut ai, mut gi) = (0, 0);
         for l in 0..c.n_layer {
-            let p = |s: &str| format!("blk.{l}.{s}");
-            let lin = |s: &str| Linear::load(&dev, &g, &p(s)).with_context(|| format!("loading blk.{l}.{s}"));
-            let f32t = |s: &str| f32_tensor(&dev, &g, &p(s));
-            let mixer = if c.is_attn(l) {
-                let m = Mixer::Attn {
-                    q: lin("attn_q.weight")?,
-                    k: lin("attn_k.weight")?,
-                    v: lin("attn_v.weight")?,
-                    o: lin("attn_output.weight")?,
-                    q_norm: f32t("attn_q_norm.weight")?,
-                    k_norm: f32t("attn_k_norm.weight")?,
-                    iq: lin("indexer.q_proj.weight")?,
-                    ik: lin("indexer.k_proj.weight")?,
-                    iq_norm: f32t("indexer.q_norm.weight")?,
-                    ik_norm: f32t("indexer.k_norm.weight")?,
-                    idx: ai,
-                };
+            let attn = c.is_attn(l);
+            layers.push(load_layer(&dev, &g, c, l, attn, if attn { ai } else { gi })?);
+            if attn {
                 ai += 1;
-                m
             } else {
-                if !g.has(&p("attn_qkv_gate.weight")) || !g.has(&p("ssm_beta_alpha.weight")) {
-                    bail!("{}: blk.{l} needs the joint attn_qkv_gate / ssm_beta_alpha projections of llama.cpp's Qwen4 converter", g.path.display());
-                }
-                let m = Mixer::Gdn {
-                    qkvz: lin("attn_qkv_gate.weight")?,
-                    ba: lin("ssm_beta_alpha.weight")?,
-                    conv: f32t("ssm_conv1d.weight")?,
-                    dt: f32t("ssm_dt.bias")?,
-                    a: f32t("ssm_a")?,
-                    norm: f32t("ssm_norm.weight")?,
-                    out: lin("ssm_out.weight")?,
-                    idx: gi,
-                };
                 gi += 1;
-                m
-            };
-            // the router stays f32 (expert choice is sensitive to rounding), transposed for coalesced reads
-            let router = g.f32(&p("ffn_gate_inp.weight"))?;
-            ensure!(router.len() == c.n_expert * c.n_embd, "blk.{l}.ffn_gate_inp.weight shape");
-            let mut rt = vec![0f32; router.len()];
-            for e in 0..c.n_expert {
-                for k in 0..c.n_embd {
-                    rt[k * c.n_expert + e] = router[e * c.n_embd + k];
-                }
             }
-            let moe = Moe {
-                router_t: Tensor::from_f32(&dev, &rt, &[c.n_embd, c.n_expert])?,
-                sh_gate: f32t("ffn_gate_inp_shexp.weight")?,
-                gate: lin("ffn_gate_exps.weight")?,
-                up: lin("ffn_up_exps.weight")?,
-                down: lin("ffn_down_exps.weight")?,
-                sg: lin("ffn_gate_shexp.weight")?,
-                su: lin("ffn_up_shexp.weight")?,
-                sd: lin("ffn_down_shexp.weight")?,
-            };
-            ensure!(moe.gate.n == c.n_expert * c.ff_exp && moe.down.n == c.n_expert * c.n_embd, "blk.{l}: expert tensor shapes");
-            let ple = match &c.ple {
-                Some(pc) if pc.layer == l => Some(Ple {
-                    key: lin("ple_key.weight")?,
-                    value: lin("ple_value.weight")?,
-                    norm_key: f32t("ple_norm_key.weight")?,
-                    norm_query: f32t("ple_norm_query.weight")?,
-                    norm_conv: f32t("ple_norm_conv.weight")?,
-                    conv: f32t("ple_conv1d.weight")?,
-                }),
-                _ => None,
-            };
-            layers.push(Layer {
-                hc_attn: HcMix::load(&dev, &g, c, &p("hc_attn_norm.weight"), &p("hc_attn_down_inject.weight"), &p("hc_attn_up.weight"), true)?,
-                hc_ffn: HcMix::load(&dev, &g, c, &p("hc_ffn_norm.weight"), &p("hc_ffn_down_inject.weight"), &p("hc_ffn_up.weight"), true)?,
-                mixer,
-                moe,
-                ple,
-            });
             progress(l + 1, c.n_layer);
         }
         let head = HcMix::load(&dev, &g, c, "output_hc_norm.weight", "output_hc_down.weight", "output_hc_up.weight", false)?;
@@ -471,21 +550,108 @@ impl Qwen4Model {
             }
             None => GgmlType::F32,
         };
-        let mut vram = output.bytes() + head.bytes();
-        for l in &layers {
-            vram += l.hc_attn.bytes() + l.hc_ffn.bytes();
-            let m = &l.moe;
-            vram += m.router_t.bytes() + m.gate.bytes() + m.up.bytes() + m.down.bytes() + m.sg.bytes() + m.su.bytes() + m.sd.bytes();
-            vram += match &l.mixer {
-                Mixer::Attn { q, k, v, o, iq, ik, .. } => [q, k, v, o, iq, ik].iter().map(|x| lin_bytes(x)).sum::<usize>(),
-                Mixer::Gdn { qkvz, ba, out, .. } => qkvz.bytes() + ba.bytes() + out.bytes(),
-            };
-            if let Some(p) = &l.ple {
-                vram += p.key.bytes() + p.value.bytes();
-            }
-        }
+        let vram = output.bytes() + head.bytes() + layers.iter().map(Layer::bytes).sum::<usize>();
         let max_ctx = max_ctx.min(cfg.ctx_train).max(256);
-        Ok(Qwen4Model { dev, cfg, g, layers, head, output, embd_ty, ple_ty, sc: std::cell::RefCell::new(None), max_ctx, vram_bytes: vram })
+        Ok(Qwen4Model {
+            dev,
+            cfg,
+            g,
+            layers,
+            head,
+            output,
+            embd_ty,
+            ple_ty,
+            sc: std::cell::RefCell::new(None),
+            mtp: None,
+            snaps: std::cell::RefCell::new(None),
+            capture_h: std::cell::Cell::new(false),
+            last_h: std::cell::RefCell::new(Vec::new()),
+            max_ctx,
+            vram_bytes: vram,
+        })
+    }
+
+    /// Whether this file carries the MTP block (`blk.{n_layer}.nextn.*`).
+    pub fn has_own_mtp(&self) -> bool {
+        self.cfg.nextn > 0 && self.g.has(&format!("blk.{}.nextn.eh_proj.weight", self.cfg.n_layer))
+    }
+
+    /// Load the MTP block from `file` (a standalone mtp-*.gguf of this model, e.g. unsloth's MTP/ folder), else from
+    /// the model's own file. False when there is none.
+    pub fn load_mtp(&mut self, file: Option<&Gguf>) -> Result<bool> {
+        let c = self.cfg.clone();
+        let g: &Gguf = file.unwrap_or(&self.g);
+        let l = c.n_layer;
+        let p = |s: &str| format!("blk.{l}.{s}");
+        if !g.has(&p("nextn.eh_proj.weight")) {
+            ensure!(file.is_none(), "{}: no MTP block (blk.{l}.nextn.*) for this {}-layer model", g.path.display(), c.n_layer);
+            return Ok(false);
+        }
+        if let Some(f) = file {
+            let k = |s: &str| f.u(&format!("qwen4exp.{s}")).unwrap_or(0);
+            ensure!(
+                f.s("general.architecture") == Some("qwen4exp") && k("embedding_length") == c.n_embd && k("hyper_connection.count") == c.hc && k("expert_count") == c.n_expert && k("block_count") == c.n_layer + 1,
+                "{}: the MTP head is not of this model's shape",
+                f.path.display()
+            );
+        }
+        let layer = load_layer(&self.dev, g, &c, l, true, 0)?;
+        let eh_proj = Linear::load(&self.dev, g, &p("nextn.eh_proj.weight")).with_context(|| format!("loading {}", p("nextn.eh_proj.weight")))?;
+        ensure!(eh_proj.n == c.n_embd && eh_proj.k == 2 * c.n_embd, "nextn.eh_proj shape {}x{}", eh_proj.n, eh_proj.k);
+        let enorm = f32_tensor(&self.dev, g, &p("nextn.enorm.weight"))?;
+        let hnorm = f32_tensor(&self.dev, g, &p("nextn.hnorm.weight"))?;
+        ensure!(enorm.numel() == c.n_embd && hnorm.numel() == c.hcw(), "nextn.enorm / hnorm sizes {} / {} (the MTP hidden norm spans all {} streams)", enorm.numel(), hnorm.numel(), c.hc);
+        let head = HcMix::load(&self.dev, g, &c, &p("nextn.hc_head_norm.weight"), &p("nextn.hc_head_down.weight"), &p("nextn.hc_head_up.weight"), false)?;
+        self.vram_bytes += layer.bytes() + eh_proj.bytes() + head.bytes();
+        self.mtp = Some(Mtp { layer, eh_proj, enorm, hnorm, head });
+        self.capture_h.set(true);
+        Ok(true)
+    }
+
+    pub fn has_mtp(&self) -> bool {
+        self.mtp.is_some()
+    }
+
+    /// The trunk's residual rows [rows, hc*E] of the last forward (with an MTP block loaded).
+    pub fn take_h(&self) -> Vec<f32> {
+        std::mem::take(&mut *self.last_h.borrow_mut())
+    }
+
+    fn snaps(&self) -> Result<std::cell::RefMut<'_, Snaps>> {
+        let mut sn = self.snaps.borrow_mut();
+        if sn.is_none() {
+            let c = &self.cfg;
+            let d = &self.dev;
+            *sn = Some(Snaps {
+                ssm: Tensor::new(d, DType::F32, &[SNAP_SLOTS * c.n_gdn() * c.n_vhead * 128 * 128])?,
+                conv: Tensor::new(d, DType::F32, &[SNAP_SLOTS * c.n_gdn() * 3 * c.conv_ch()])?,
+                ple: Tensor::new(d, DType::F32, &[SNAP_SLOTS * 9 * c.hcw()])?,
+            });
+        }
+        Ok(std::cell::RefMut::map(sn, |s| s.as_mut().unwrap()))
+    }
+
+    /// After a speculative verify (`forward` with `snap`, `t_n` rows per sequence), keep the first `keep` rows of the
+    /// sequence that was number `si` in that call: its recurrent state goes back to the snapshot after row keep - 1,
+    /// its length and history to those rows (attention caches are overwritten as it goes on).
+    pub fn rollback(&self, s: &mut SeqState, si: usize, t_n: usize, keep: usize) -> Result<()> {
+        ensure!(keep >= 1 && keep <= t_n && s.len >= t_n, "rollback of {keep} / {t_n} rows");
+        if keep < t_n {
+            let c = &self.cfg;
+            let sn = self.snaps()?;
+            let slot = si * (t_n - 1) + keep - 1;
+            ensure!(slot < SNAP_SLOTS, "no snapshot slot {slot}");
+            let ssm = c.n_gdn() * c.n_vhead * 128 * 128 * 4;
+            let conv = c.n_gdn() * 3 * c.conv_ch() * 4;
+            let ple = 9 * c.hcw() * 4;
+            self.dev.dtod(s.ssm.ptr, sn.ssm.ptr + (slot * ssm) as u64, ssm)?;
+            self.dev.dtod(s.conv.ptr, sn.conv.ptr + (slot * conv) as u64, conv)?;
+            self.dev.dtod(s.ple.ptr, sn.ple.ptr + (slot * ple) as u64, ple)?;
+            s.len -= t_n - keep;
+            s.toks.truncate(s.len);
+            s.pos.truncate(s.len);
+        }
+        Ok(())
     }
 
     fn widest_linear(&self) -> usize {
@@ -656,29 +822,33 @@ impl Qwen4Model {
     }
 
     /// Run rows through the decoder (see model.rs `forward`); `toks` holds each row's token (None for image rows).
-    pub fn forward(&self, x_host: &[f32], toks: &[Option<u32>], pos: &[[i64; 3]], seqs: &mut [&mut SeqState], prefill: bool, want_logits: bool) -> Result<Option<Vec<f32>>> {
+    /// Decode takes the same number of rows for every sequence (1, or a speculative verify's token + drafts), grouped
+    /// by sequence, and yields logits for every row. `snap` keeps the recurrent state after each row for `rollback`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward(&self, x_host: &[f32], toks: &[Option<u32>], pos: &[[i64; 3]], seqs: &mut [&mut SeqState], prefill: bool, want_logits: bool, snap: bool) -> Result<Option<Vec<f32>>> {
         let c = self.cfg.clone();
         let dev = &*self.dev;
         let e = c.n_embd;
         let hcw = c.hcw();
         let rows = x_host.len() / e;
         let s_n = seqs.len();
-        ensure!(rows > 0 && pos.len() == rows && toks.len() == rows);
-        let t_n = if prefill { rows } else { 1 };
+        ensure!(rows > 0 && s_n > 0 && pos.len() == rows && toks.len() == rows);
+        let t_n = if prefill { rows } else { rows / s_n };
         if prefill {
             ensure!(s_n == 1, "prefill takes one sequence");
         } else {
-            ensure!(rows == s_n && s_n <= MAX_BATCH, "decode takes one row per sequence (<= {MAX_BATCH})");
+            ensure!(rows == s_n * t_n && rows <= MAX_BATCH, "decode takes the same rows for every sequence (<= {MAX_BATCH} in all)");
         }
+        ensure!(!snap || (!prefill && t_n > 1 && s_n * (t_n - 1) <= SNAP_SLOTS), "a verify of {s_n} x {t_n} rows exceeds the {SNAP_SLOTS} state snapshots");
         for s in seqs.iter() {
             ensure!(s.len + t_n <= s.cap, "sequence exceeds its context ({} + {t_n} > {})", s.len, s.cap);
         }
         let sc = self.scratch()?;
         ensure!(rows <= sc.rows, "chunk of {rows} rows exceeds {}", sc.rows);
         let gemv = rows <= MAX_BATCH;
-        let row_seq_of = |r: usize| if prefill { 0 } else { r };
+        let row_seq_of = |r: usize| r / t_n;
         let len0: Vec<usize> = seqs.iter().map(|s| s.len).collect();
-        let row_pos_of = |r: usize| if prefill { len0[0] + r } else { len0[r] };
+        let row_pos_of = |r: usize| len0[r / t_n] + r % t_n;
 
         // host-side history: tokens and positions of the new rows
         for r in 0..rows {
@@ -718,9 +888,33 @@ impl Qwen4Model {
         let o_raw = sect(&mut blob, &b64(&per_seq(&|s, i| s.raw_ptr(i), n_attn)));
         let o_pool = sect(&mut blob, &b64(&per_seq(&|s, i| s.pool_ptr(i), n_attn)));
         let o_ple = sect(&mut blob, &b64(&seqs.iter().map(|s| s.ple.ptr).collect::<Vec<_>>()));
+        // snapshot tables: sequence si's rows go to slots si*(t_n-1) .. (one slot per row but its last)
+        let ssm_l = c.n_vhead * 128 * 128;
+        let conv_l = 3 * c.conv_ch();
+        let mut snap_strides = [0i64; 3];
+        let (o_sconv, o_sssm, o_sple) = if snap {
+            let sn = self.snaps()?;
+            let slot0 = |si: usize| si * (t_n - 1);
+            let (mut vc, mut vs) = (Vec::new(), Vec::new());
+            for i in 0..n_gdn {
+                for si in 0..s_n {
+                    vc.push(sn.conv.ptr + ((slot0(si) * n_gdn + i) * conv_l * 4) as u64);
+                    vs.push(sn.ssm.ptr + ((slot0(si) * n_gdn + i) * ssm_l * 4) as u64);
+                }
+            }
+            let vp: Vec<u64> = (0..s_n).map(|si| sn.ple.ptr + (slot0(si) * 9 * hcw * 4) as u64).collect();
+            snap_strides = [(n_gdn * conv_l) as i64, (n_gdn * ssm_l) as i64, (9 * hcw) as i64];
+            (Some(sect(&mut blob, &b64(&vc))), Some(sect(&mut blob, &b64(&vs))), Some(sect(&mut blob, &b64(&vp))))
+        } else {
+            (None, None, None)
+        };
         let row_seq: Vec<i32> = (0..rows).map(|r| row_seq_of(r) as i32).collect();
         let row_pos: Vec<i32> = (0..rows).map(|r| row_pos_of(r) as i32).collect();
         let gather: Vec<i32> = if prefill { vec![(rows - 1) as i32] } else { (0..rows as i32).collect() };
+        let kv_host: Vec<(u64, u64)> = {
+            let cr = &c;
+            (0..n_attn).flat_map(|i| seqs.iter().map(move |s| (s.kv_ptr(cr, i, 0), s.kv_ptr(cr, i, 1)))).collect()
+        };
         let o_rseq = sect(&mut blob, &b32(&row_seq));
         let o_rpos = sect(&mut blob, &b32(&row_pos));
         let o_gat = sect(&mut blob, &b32(&gather));
@@ -751,6 +945,7 @@ impl Qwen4Model {
         ensure!(blob.len() <= sc.blob.numel(), "step tables too large");
         dev.htod_at(sc.blob.ptr, &blob)?;
         let bp = |o: u64| sc.blob.ptr + o;
+        let snap_tab = |o: Option<u64>, idx: usize| o.map(|o| bp(o) + (idx * s_n * 8) as u64).unwrap_or(0);
         // rope of every row
         let mut rope = vec![0f32; rows * 64];
         for (r, p) in pos.iter().enumerate() {
@@ -762,6 +957,25 @@ impl Qwen4Model {
         let res = view(&sc.res, DType::F32, &[rows, hcw]);
         let rope_buf = view(&sc.rope, DType::F32, &[rows * 64]);
         dev.htod_at(rope_buf.ptr, bytes_of(&rope))?;
+        let at = AttnTabs {
+            s_n,
+            k: bp(o_k),
+            v: bp(o_v),
+            raw: bp(o_raw),
+            pool: bp(o_pool),
+            kv: kv_host,
+            rseq: bp(o_rseq),
+            rpos: bp(o_rpos),
+            nv: bp(o_nv),
+            ntail: bp(o_ntail),
+            jobs: bp(o_jobs),
+            jrope: bp(o_jrope),
+            n_jobs,
+            rope: rope_buf.ptr,
+            sparse,
+            dense_start: if prefill { Some(len0[0]) } else { None },
+            lens: row_pos.iter().map(|p| p + 1).collect(),
+        };
 
         for layer in &self.layers {
             // ---------------- PLE n-gram block (before the mixer's hyper-connection)
@@ -772,8 +986,8 @@ impl Qwen4Model {
                 if prefill {
                     self.ple_rows(seqs[0], rows, &mut emb)?;
                 } else {
-                    for (r, s) in seqs.iter().enumerate() {
-                        self.ple_rows(s, 1, &mut emb[r * w..(r + 1) * w])?;
+                    for (si, s) in seqs.iter().enumerate() {
+                        self.ple_rows(s, t_n, &mut emb[si * t_n * w..(si + 1) * t_n * w])?;
                     }
                 }
                 dev.htod_at(sc.ple_in.ptr, bytes_of(&emb))?;
@@ -787,7 +1001,7 @@ impl Qwen4Model {
                 dev.launch("k_ple_gate", ((rows * c.hc) as u32, 1, 1), (256, 1, 1), 0, &[Arg::Ptr(key.ptr), Arg::Ptr(res.ptr), Arg::Ptr(p.norm_key.ptr), Arg::Ptr(p.norm_query.ptr), Arg::Ptr(value.ptr), Arg::Ptr(gated.ptr), Arg::I32(rows as i32), Arg::I32(c.hc as i32), Arg::I32(e as i32), Arg::F32(c.eps)])?;
                 // the normalized gated value is the conv input (the key buffer is free again)
                 dev.launch("k_group_rmsnorm", ((rows * c.hc) as u32, 1, 1), (256, 1, 1), 0, &[Arg::Ptr(gated.ptr), Arg::Ptr(p.norm_conv.ptr), Arg::Ptr(key.ptr), Arg::Ptr(0), Arg::I32(rows as i32), Arg::I32(c.hc as i32), Arg::I32(e as i32), Arg::F32(c.eps)])?;
-                dev.launch_n("k_ple_conv", s_n * hcw, &[Arg::Ptr(key.ptr), Arg::Ptr(gated.ptr), Arg::Ptr(res.ptr), Arg::Ptr(bp(o_ple)), Arg::Ptr(p.conv.ptr), Arg::I32(s_n as i32), Arg::I32(t_n as i32), Arg::I32(hcw as i32)])?;
+                dev.launch_n("k_ple_conv", s_n * hcw, &[Arg::Ptr(key.ptr), Arg::Ptr(gated.ptr), Arg::Ptr(res.ptr), Arg::Ptr(bp(o_ple)), Arg::Ptr(p.conv.ptr), Arg::I32(s_n as i32), Arg::I32(t_n as i32), Arg::I32(hcw as i32), Arg::Ptr(o_sple.map(bp).unwrap_or(0)), Arg::I64(snap_strides[2])])?;
             }
 
             // ---------------- token mixer
@@ -810,7 +1024,7 @@ impl Qwen4Model {
                     dev.launch_n("k_split_ba", rows * hv, &[Arg::Ptr(bab.ptr), Arg::Ptr(be.ptr), Arg::Ptr(al.ptr), Arg::I32(rows as i32), Arg::I32(hv as i32)])?;
                     let cv = view(&sc.cv, DType::F32, &[rows, cc]);
                     let states_conv = bp(o_conv) + (idx * s_n * 8) as u64;
-                    dev.launch_n("k_conv_silu", s_n * cc, &[Arg::Ptr(qz.ptr), Arg::I32(ld as i32), Arg::Ptr(conv.ptr), Arg::Ptr(states_conv), Arg::Ptr(cv.ptr), Arg::I32(s_n as i32), Arg::I32(t_n as i32), Arg::I32(cc as i32)])?;
+                    dev.launch_n("k_conv_silu", s_n * cc, &[Arg::Ptr(qz.ptr), Arg::I32(ld as i32), Arg::Ptr(conv.ptr), Arg::Ptr(states_conv), Arg::Ptr(cv.ptr), Arg::I32(s_n as i32), Arg::I32(t_n as i32), Arg::I32(cc as i32), Arg::Ptr(snap_tab(o_sconv, *idx)), Arg::I64(snap_strides[0])])?;
                     let qk_heads = 2 * c.n_kgroup;
                     dev.launch_n("k_l2norm_heads", rows * qk_heads * 32, &[Arg::Ptr(cv.ptr), Arg::I32(cc as i32), Arg::I32(rows as i32), Arg::I32(qk_heads as i32), Arg::F32(c.eps)])?;
                     dev.launch_n("k_gdn_gates", rows * hv, &[Arg::Ptr(al.ptr), Arg::Ptr(be.ptr), Arg::Ptr(dt.ptr), Arg::Ptr(aa.ptr), Arg::I32(rows as i32), Arg::I32(hv as i32)])?;
@@ -822,7 +1036,7 @@ impl Qwen4Model {
                             (hv as u32, s_n as u32, 1),
                             (128, 1, 1),
                             0,
-                            &[Arg::Ptr(cv.ptr), Arg::I32(cc as i32), Arg::Ptr(al.ptr), Arg::Ptr(be.ptr), Arg::Ptr(states_ssm), Arg::Ptr(o.ptr), Arg::I32(t_n as i32), Arg::I32(hv as i32), Arg::I32(c.n_kgroup as i32), Arg::F32(1.0 / (c.d_state as f32).sqrt())],
+                            &[Arg::Ptr(cv.ptr), Arg::I32(cc as i32), Arg::Ptr(al.ptr), Arg::Ptr(be.ptr), Arg::Ptr(states_ssm), Arg::Ptr(o.ptr), Arg::I32(t_n as i32), Arg::I32(hv as i32), Arg::I32(c.n_kgroup as i32), Arg::F32(1.0 / (c.d_state as f32).sqrt()), Arg::Ptr(snap_tab(o_sssm, *idx)), Arg::I64(snap_strides[1])],
                         )
                     })?;
                     let y = view(&sc.cv, DType::F32, &[rows, c.d_inner]);
@@ -830,61 +1044,7 @@ impl Qwen4Model {
                     let ya = self.operand(&sc, &y, rows, c.d_inner, gemv)?;
                     self.lin(&sc, out, &ya, rows, &blk)?;
                 }
-                Mixer::Attn { q, k, v, o, q_norm, k_norm, iq, ik, iq_norm, ik_norm, idx } => {
-                    let (hq, hk, hd) = (c.n_head, c.n_head_kv, c.head_dim);
-                    let qg = view(&sc.big, DType::F32, &[rows, 2 * hq * hd]);
-                    let kk = view(&sc.kk, DType::F32, &[rows, hk * hd]);
-                    let vv = view_at(&sc.kk, rows * hk * hd, DType::F32, &[rows, hk * hd]);
-                    let iqv = view(&sc.iq, DType::F32, &[rows, c.idx_heads * 128]);
-                    let ikv = view(&sc.ik, DType::F32, &[rows, 128]);
-                    self.lin(&sc, q, &a, rows, &qg)?;
-                    self.lin(&sc, k, &a, rows, &kk)?;
-                    self.lin(&sc, v, &a, rows, &vv)?;
-                    self.lin(&sc, iq, &a, rows, &iqv)?;
-                    self.lin(&sc, ik, &a, rows, &ikv)?;
-                    let kps = bp(o_k) + (idx * s_n * 8) as u64;
-                    let vps = bp(o_v) + (idx * s_n * 8) as u64;
-                    let qf = view(&sc.cv, DType::F32, &[rows, hq * hd]);
-                    dev.launch_n(
-                        "k_qk_norm_rope",
-                        rows * (hq + hk) * 32,
-                        &[Arg::Ptr(qg.ptr), Arg::Ptr(kk.ptr), Arg::Ptr(vv.ptr), Arg::Ptr(q_norm.ptr), Arg::Ptr(k_norm.ptr), Arg::Ptr(rope_buf.ptr), Arg::Ptr(qf.ptr), Arg::Ptr(kps), Arg::Ptr(vps), Arg::Ptr(bp(o_rseq)), Arg::Ptr(bp(o_rpos)), Arg::I32(rows as i32), Arg::I32(hq as i32), Arg::I32(hk as i32), Arg::F32(c.eps)],
-                    )?;
-                    // indexer: store raw keys, pool completed blocks, rotate the queries
-                    let raws = bp(o_raw) + (idx * s_n * 8) as u64;
-                    let pools = bp(o_pool) + (idx * s_n * 8) as u64;
-                    dev.launch_n("k_idx_store", rows * 128, &[Arg::Ptr(ikv.ptr), Arg::Ptr(raws), Arg::Ptr(bp(o_rseq)), Arg::Ptr(bp(o_rpos)), Arg::I32(rows as i32)])?;
-                    if n_jobs > 0 {
-                        dev.launch_n("k_idx_pool", n_jobs * 32, &[Arg::Ptr(raws), Arg::Ptr(pools), Arg::Ptr(bp(o_jobs)), Arg::Ptr(bp(o_jrope)), Arg::Ptr(ik_norm.ptr), Arg::I32(n_jobs as i32), Arg::F32(c.eps)])?;
-                    }
-                    let ao = view(&sc.o, DType::F32, &[rows, hq * hd]);
-                    let scale_log2 = (1.0 / (hd as f32).sqrt()) * std::f32::consts::LOG2_E;
-                    if sparse {
-                        dev.launch_n("k_idx_q", rows * c.idx_heads * 32, &[Arg::Ptr(iqv.ptr), Arg::Ptr(iq_norm.ptr), Arg::Ptr(rope_buf.ptr), Arg::I32(rows as i32), Arg::I32(c.idx_heads as i32), Arg::F32(c.eps)])?;
-                        PROF.time(dev, "qsa", || self.attn_sparse(&sc, &qf, &iqv, &ao, rows, kps, vps, pools, bp(o_rseq), bp(o_nv), bp(o_ntail), bp(o_rpos), scale_log2))?;
-                    } else if prefill && !gemv {
-                        let s = &seqs[0];
-                        dev.launch(
-                            "k_attn_prefill",
-                            (((rows + 31) / 32) as u32, hq as u32, 1),
-                            (256, 1, 1),
-                            ops::ATTN_PREFILL_SMEM,
-                            &[Arg::Ptr(qf.ptr), Arg::Ptr(s.kv_ptr(&c, *idx, 0)), Arg::Ptr(s.kv_ptr(&c, *idx, 1)), Arg::Ptr(ao.ptr), Arg::I32(rows as i32), Arg::I32(s.len as i32), Arg::I32(hq as i32), Arg::I32(hk as i32), Arg::F32(scale_log2)],
-                        )?;
-                    } else {
-                        // a few rows (decode, or a short prefill chunk): one split-K pass per row over its causal cells
-                        let rl: Vec<i32> = (0..rows).map(|r| row_pos[r] + 1).collect();
-                        let maxlen = *rl.iter().max().unwrap() as usize;
-                        let ns = (maxlen + 255) / 256;
-                        ensure!(ns <= sc.nsplit, "context {maxlen} exceeds the attention split buffers");
-                        let lenb = view(&sc.nsel, DType::I32, &[rows]);
-                        dev.htod_at(lenb.ptr, &b32(&rl))?;
-                        self.attn_rows(&sc, &qf, &ao, rows, kps, vps, bp(o_rseq), lenb.ptr, 0, 0, ns, scale_log2)?;
-                    }
-                    dev.launch_n("k_attn_gate", rows * hq * hd, &[Arg::Ptr(ao.ptr), Arg::Ptr(qg.ptr), Arg::I32(rows as i32), Arg::I32(hq as i32)])?;
-                    let y = self.operand(&sc, &ao, rows, hq * hd, gemv)?;
-                    self.lin(&sc, o, &y, rows, &blk)?;
-                }
+                Mixer::Attn { .. } => self.attn_mixer(&sc, &layer.mixer, &a, rows, gemv, &at)?,
             }
             dev.launch_n("k_hc_combine", rows * hcw, &[Arg::Ptr(res.ptr), Arg::Ptr(blk.ptr), Arg::Ptr(sc.inj.ptr), Arg::I32(rows as i32), Arg::I32(c.hc as i32), Arg::I32(e as i32)])?;
 
@@ -895,6 +1055,9 @@ impl Qwen4Model {
         }
         for s in seqs.iter_mut() {
             s.len += t_n;
+        }
+        if self.capture_h.get() {
+            *self.last_h.borrow_mut() = dev.dtoh_at::<f32>(res.ptr, rows * hcw)?;
         }
         if !want_logits {
             return Ok(None);
@@ -911,6 +1074,232 @@ impl Qwen4Model {
         let lg = view(&sc.lg, DType::F32, &[nl, self.output.n]);
         self.lin(&sc, &self.output, &a, nl, &lg)?;
         Ok(Some(dev.dtoh_at::<f32>(lg.ptr, nl * self.output.n)?))
+    }
+
+    /// A full-attention block (QSA) on the operand `a` into sc.blk.
+    fn attn_mixer(&self, sc: &Scratch, m: &Mixer, a: &Src, rows: usize, gemv: bool, t: &AttnTabs) -> Result<()> {
+        let Mixer::Attn { q, k, v, o, q_norm, k_norm, iq, ik, iq_norm, ik_norm, idx } = m else { unreachable!() };
+        let c = &self.cfg;
+        let dev = &*self.dev;
+        let blk = view(&sc.blk, DType::F32, &[rows, c.n_embd]);
+        let (hq, hk, hd) = (c.n_head, c.n_head_kv, c.head_dim);
+        let qg = view(&sc.big, DType::F32, &[rows, 2 * hq * hd]);
+        let kk = view(&sc.kk, DType::F32, &[rows, hk * hd]);
+        let vv = view_at(&sc.kk, rows * hk * hd, DType::F32, &[rows, hk * hd]);
+        let iqv = view(&sc.iq, DType::F32, &[rows, c.idx_heads * 128]);
+        let ikv = view(&sc.ik, DType::F32, &[rows, 128]);
+        self.lin(sc, q, a, rows, &qg)?;
+        self.lin(sc, k, a, rows, &kk)?;
+        self.lin(sc, v, a, rows, &vv)?;
+        self.lin(sc, iq, a, rows, &iqv)?;
+        self.lin(sc, ik, a, rows, &ikv)?;
+        let tab = |base: u64| base + (idx * t.s_n * 8) as u64;
+        let (kps, vps) = (tab(t.k), tab(t.v));
+        let qf = view(&sc.cv, DType::F32, &[rows, hq * hd]);
+        dev.launch_n(
+            "k_qk_norm_rope",
+            rows * (hq + hk) * 32,
+            &[Arg::Ptr(qg.ptr), Arg::Ptr(kk.ptr), Arg::Ptr(vv.ptr), Arg::Ptr(q_norm.ptr), Arg::Ptr(k_norm.ptr), Arg::Ptr(t.rope), Arg::Ptr(qf.ptr), Arg::Ptr(kps), Arg::Ptr(vps), Arg::Ptr(t.rseq), Arg::Ptr(t.rpos), Arg::I32(rows as i32), Arg::I32(hq as i32), Arg::I32(hk as i32), Arg::F32(c.eps)],
+        )?;
+        // indexer: store raw keys, pool completed blocks, rotate the queries
+        let (raws, pools) = (tab(t.raw), tab(t.pool));
+        dev.launch_n("k_idx_store", rows * 128, &[Arg::Ptr(ikv.ptr), Arg::Ptr(raws), Arg::Ptr(t.rseq), Arg::Ptr(t.rpos), Arg::I32(rows as i32)])?;
+        if t.n_jobs > 0 {
+            dev.launch_n("k_idx_pool", t.n_jobs * 32, &[Arg::Ptr(raws), Arg::Ptr(pools), Arg::Ptr(t.jobs), Arg::Ptr(t.jrope), Arg::Ptr(ik_norm.ptr), Arg::I32(t.n_jobs as i32), Arg::F32(c.eps)])?;
+        }
+        let ao = view(&sc.o, DType::F32, &[rows, hq * hd]);
+        let scale_log2 = (1.0 / (hd as f32).sqrt()) * std::f32::consts::LOG2_E;
+        match t.dense_start {
+            _ if t.sparse => {
+                dev.launch_n("k_idx_q", rows * c.idx_heads * 32, &[Arg::Ptr(iqv.ptr), Arg::Ptr(iq_norm.ptr), Arg::Ptr(t.rope), Arg::I32(rows as i32), Arg::I32(c.idx_heads as i32), Arg::F32(c.eps)])?;
+                PROF.time(dev, "qsa", || self.attn_sparse(sc, &qf, &iqv, &ao, rows, kps, vps, pools, t.rseq, t.nv, t.ntail, t.rpos, scale_log2))?;
+            }
+            Some(start) if !gemv => {
+                let (kp, vp) = t.kv[idx * t.s_n];
+                dev.launch(
+                    "k_attn_prefill",
+                    (((rows + 31) / 32) as u32, hq as u32, 1),
+                    (256, 1, 1),
+                    ops::ATTN_PREFILL_SMEM,
+                    &[Arg::Ptr(qf.ptr), Arg::Ptr(kp), Arg::Ptr(vp), Arg::Ptr(ao.ptr), Arg::I32(rows as i32), Arg::I32(start as i32), Arg::I32(hq as i32), Arg::I32(hk as i32), Arg::F32(scale_log2)],
+                )?;
+            }
+            _ => {
+                // a few rows (decode, or a short prefill chunk): one split-K pass per row over its causal cells
+                let maxlen = *t.lens.iter().max().unwrap() as usize;
+                let ns = (maxlen + 255) / 256;
+                ensure!(ns <= sc.nsplit, "context {maxlen} exceeds the attention split buffers");
+                let lenb = view(&sc.nsel, DType::I32, &[rows]);
+                dev.htod_at(lenb.ptr, bytes_of(&t.lens))?;
+                self.attn_rows(sc, &qf, &ao, rows, kps, vps, t.rseq, lenb.ptr, 0, 0, ns, scale_log2)?;
+            }
+        }
+        dev.launch_n("k_attn_gate", rows * hq * hd, &[Arg::Ptr(ao.ptr), Arg::Ptr(qg.ptr), Arg::I32(rows as i32), Arg::I32(hq as i32)])?;
+        let y = self.operand(sc, &ao, rows, hq * hd, gemv)?;
+        self.lin(sc, o, &y, rows, &blk)
+    }
+
+    /// Run rows through the MTP block. Rows come grouped by sequence (`row_seq` in runs); row r pairs the embedding
+    /// x[r] of the token at cache cell `cells[r]` (M-RoPE position `pos[r]`) with h[r] [hc*E], the trunk's residual one
+    /// cell back (or, drafting, the previous MTP row's output). `want`: for the last row of each run, the logits of the
+    /// token after next ([runs * vocab]) and its output residual ([runs * hc*E], the next draft step's h).
+    #[allow(clippy::too_many_arguments)]
+    pub fn mtp(&self, x_host: &[f32], h_host: &[f32], pos: &[[i64; 3]], cells: &[usize], row_seq: &[usize], seqs: &mut [&mut SeqState], want: bool) -> Result<Option<(Vec<f32>, Vec<f32>)>> {
+        let c = self.cfg.clone();
+        let (e, hcw) = (c.n_embd, c.hcw());
+        let rows = cells.len();
+        ensure!(rows > 0 && x_host.len() == rows * e && h_host.len() == rows * hcw && pos.len() == rows && row_seq.len() == rows);
+        if rows > MTP_CHUNK {
+            ensure!(!want, "an MTP pass with outputs takes at most {MTP_CHUNK} rows");
+            let mut r0 = 0;
+            while r0 < rows {
+                let r1 = (r0 + MTP_CHUNK).min(rows);
+                self.mtp(&x_host[r0 * e..r1 * e], &h_host[r0 * hcw..r1 * hcw], &pos[r0..r1], &cells[r0..r1], &row_seq[r0..r1], seqs, false)?;
+                r0 = r1;
+            }
+            return Ok(None);
+        }
+        let mtp = self.mtp.as_ref().context("no MTP block loaded")?;
+        let dev = &*self.dev;
+        let s_n = seqs.len();
+        let na = c.n_attn();
+        for r in 0..rows {
+            ensure!(row_seq[r] < s_n && cells[r] < seqs[row_seq[r]].cap, "MTP row {r}: sequence {} cell {}", row_seq[r], cells[r]);
+            ensure!(r == 0 || row_seq[r] >= row_seq[r - 1], "MTP rows must come grouped by sequence");
+        }
+        let sc = self.scratch()?;
+        let gemv = rows <= MAX_BATCH;
+        // last row of each run
+        let gather: Vec<i32> = (0..rows).filter(|&r| r + 1 == rows || row_seq[r + 1] != row_seq[r]).map(|r| r as i32).collect();
+        ensure!(!want || gather.len() <= MAX_BATCH, "MTP outputs for more than {MAX_BATCH} sequences");
+        // ---- tables (the MTP block is the attention layer after the trunk's in each state)
+        let mut blob: Vec<u8> = Vec::new();
+        let mut sect = |bytes: &[u8]| -> u64 {
+            while blob.len() % 256 != 0 {
+                blob.push(0);
+            }
+            let off = blob.len();
+            blob.extend_from_slice(bytes);
+            off as u64
+        };
+        let b64 = |v: Vec<u64>| -> Vec<u8> { v.iter().flat_map(|p| p.to_le_bytes()).collect() };
+        let b32 = |v: &[i32]| -> Vec<u8> { v.iter().flat_map(|p| p.to_le_bytes()).collect() };
+        let o_k = sect(&b64(seqs.iter().map(|s| s.kv_ptr(&c, na, 0)).collect()));
+        let o_v = sect(&b64(seqs.iter().map(|s| s.kv_ptr(&c, na, 1)).collect()));
+        let o_raw = sect(&b64(seqs.iter().map(|s| s.raw_ptr(na)).collect()));
+        let o_pool = sect(&b64(seqs.iter().map(|s| s.pool_ptr(na)).collect()));
+        let rseq: Vec<i32> = row_seq.iter().map(|&s| s as i32).collect();
+        let rpos: Vec<i32> = cells.iter().map(|&p| p as i32).collect();
+        let o_rseq = sect(&b32(&rseq));
+        let o_rpos = sect(&b32(&rpos));
+        let o_gat = sect(&b32(&gather));
+        let pairs = rows * c.n_used;
+        let o_prow = sect(&b32(&(0..pairs).map(|p| (p / c.n_used) as i32).collect::<Vec<_>>()));
+        let o_pid = sect(&b32(&(0..pairs as i32).collect::<Vec<_>>()));
+        let nv: Vec<i32> = cells.iter().map(|&p| ((p + 1) / c.kpool) as i32).collect();
+        let ntail: Vec<i32> = cells.iter().map(|&p| ((p + 1) % c.kpool) as i32).collect();
+        let sparse = nv.iter().any(|&v| v as usize > c.top_blocks);
+        // a row on a block's last cell completes it: pool it (rotated at its first cell's position)
+        let mut jobs: Vec<i32> = Vec::new();
+        let mut jrope: Vec<f32> = Vec::new();
+        for r in 0..rows {
+            if (cells[r] + 1) % c.kpool != 0 {
+                continue;
+            }
+            let (si, b) = (row_seq[r], cells[r] / c.kpool);
+            let first = b * c.kpool;
+            let p0 = match seqs[si].pos.get(first) {
+                Some(p) => *p,
+                None => (0..rows).find(|&q| row_seq[q] == si && cells[q] == first).map(|q| pos[q]).unwrap_or([first as i64; 3]),
+            };
+            jobs.extend_from_slice(&[si as i32, b as i32]);
+            let mut rr = [0f32; 64];
+            self.rope_row(p0, &mut rr);
+            jrope.extend_from_slice(&rr);
+        }
+        let n_jobs = jobs.len() / 2;
+        let o_nv = sect(&b32(&nv));
+        let o_ntail = sect(&b32(&ntail));
+        let o_jobs = sect(&b32(&jobs));
+        let o_jrope = sect(bytes_of(&jrope));
+        ensure!(blob.len() <= sc.blob.numel(), "MTP tables too large");
+        dev.htod_at(sc.blob.ptr, &blob)?;
+        let bp = |o: u64| sc.blob.ptr + o;
+        let mut rope = vec![0f32; rows * 64];
+        for (r, p) in pos.iter().enumerate() {
+            self.rope_row(*p, &mut rope[r * 64..r * 64 + 64]);
+        }
+        dev.htod_at(sc.rope.ptr, bytes_of(&rope))?;
+        let contiguous = s_n == 1 && (1..rows).all(|r| cells[r] == cells[r - 1] + 1);
+        let at = AttnTabs {
+            s_n,
+            k: bp(o_k),
+            v: bp(o_v),
+            raw: bp(o_raw),
+            pool: bp(o_pool),
+            kv: seqs.iter().map(|s| (s.kv_ptr(&c, na, 0), s.kv_ptr(&c, na, 1))).collect(),
+            rseq: bp(o_rseq),
+            rpos: bp(o_rpos),
+            nv: bp(o_nv),
+            ntail: bp(o_ntail),
+            jobs: bp(o_jobs),
+            jrope: bp(o_jrope),
+            n_jobs,
+            rope: sc.rope.ptr,
+            sparse,
+            dense_start: if contiguous { Some(cells[0]) } else { None },
+            lens: rpos.iter().map(|p| p + 1).collect(),
+        };
+        ensure!(gemv || contiguous || sparse, "a long MTP pass must be one sequence's consecutive cells");
+        // ---- input streams: eh_proj([enorm(x) ; hnorm(h)_s]) for every row and stream
+        let xe = view(&sc.ple_in, DType::F32, &[rows, e]);
+        let hh = view(&sc.gate, DType::F32, &[rows, hcw]);
+        dev.htod_at(xe.ptr, bytes_of(x_host))?;
+        dev.htod_at(hh.ptr, bytes_of(h_host))?;
+        let ehin = view(&sc.big, DType::F32, &[rows * c.hc, 2 * e]);
+        dev.launch("k_mtp_in", (rows as u32, 1, 1), (256, 1, 1), 0, &[Arg::Ptr(xe.ptr), Arg::Ptr(hh.ptr), Arg::Ptr(mtp.enorm.ptr), Arg::Ptr(mtp.hnorm.ptr), Arg::Ptr(ehin.ptr), Arg::I32(rows as i32), Arg::I32(c.hc as i32), Arg::I32(e as i32), Arg::F32(c.eps)])?;
+        let res = view(&sc.res, DType::F32, &[rows, hcw]);
+        let n_in = rows * c.hc;
+        if gemv {
+            let mut r0 = 0;
+            while r0 < n_in {
+                let n = (n_in - r0).min(MAX_BATCH);
+                let xin = view_at(&sc.big, r0 * 2 * e, DType::F32, &[n, 2 * e]);
+                let a = self.operand(&sc, &xin, n, 2 * e, true)?;
+                self.lin(&sc, &mtp.eh_proj, &a, n, &view_at(&sc.res, r0 * e, DType::F32, &[n, e]))?;
+                r0 += n;
+            }
+        } else {
+            let a = self.operand(&sc, &ehin, n_in, 2 * e, false)?;
+            self.lin(&sc, &mtp.eh_proj, &a, n_in, &view(&sc.res, DType::F32, &[n_in, e]))?;
+        }
+        // ---- the block
+        let lay = &mtp.layer;
+        let blk = view(&sc.blk, DType::F32, &[rows, e]);
+        self.hc_mix(&sc, &lay.hc_attn, &res, rows, gemv)?;
+        let mix = view(&sc.mix, DType::F32, &[rows, e]);
+        let a = self.operand(&sc, &mix, rows, e, gemv)?;
+        self.attn_mixer(&sc, &lay.mixer, &a, rows, gemv, &at)?;
+        dev.launch_n("k_hc_combine", rows * hcw, &[Arg::Ptr(res.ptr), Arg::Ptr(blk.ptr), Arg::Ptr(sc.inj.ptr), Arg::I32(rows as i32), Arg::I32(c.hc as i32), Arg::I32(e as i32)])?;
+        self.hc_mix(&sc, &lay.hc_ffn, &res, rows, gemv)?;
+        self.moe(&sc, &lay.moe, rows, gemv, bp(o_prow), bp(o_pid))?;
+        dev.launch_n("k_hc_combine", rows * hcw, &[Arg::Ptr(res.ptr), Arg::Ptr(blk.ptr), Arg::Ptr(sc.inj.ptr), Arg::I32(rows as i32), Arg::I32(c.hc as i32), Arg::I32(e as i32)])?;
+        if !want {
+            return Ok(None);
+        }
+        // ---- the last row of each run: its residual (the next draft step's h), its head mixer and the LM head
+        let nl = gather.len();
+        let last = view(&sc.gate, DType::F32, &[nl, hcw]);
+        dev.launch_n("k_gather_rows", nl * hcw, &[Arg::Ptr(res.ptr), Arg::Ptr(bp(o_gat)), Arg::Ptr(last.ptr), Arg::I32(nl as i32), Arg::I32(hcw as i32)])?;
+        let h_out = dev.dtoh_at::<f32>(last.ptr, nl * hcw)?;
+        let lastc = view(&sc.res, DType::F32, &[nl, hcw]);
+        dev.dtod(lastc.ptr, last.ptr, nl * hcw * 4)?;
+        self.hc_mix(&sc, &mtp.head, &lastc, nl, true)?;
+        let hm = view(&sc.mix, DType::F32, &[nl, e]);
+        let a = self.operand(&sc, &hm, nl, e, true)?;
+        let lg = view(&sc.lg, DType::F32, &[nl, self.output.n]);
+        self.lin(&sc, &self.output, &a, nl, &lg)?;
+        Ok(Some((dev.dtoh_at::<f32>(lg.ptr, nl * self.output.n)?, h_out)))
     }
 
     /// A hyper-connection mixer over the streams `res` [rows, hc*E]: sc.mix = the block input, sc.inj = the

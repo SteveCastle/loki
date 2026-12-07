@@ -446,7 +446,7 @@ impl TextModel {
                     self.lin(&sc, beta, &a, rows, &be, false)?;
                     let cv = view(&sc.big2, DType::F32, &[rows, cc]);
                     let states_conv = bp(o_conv) + (idx * s_n * 8) as u64;
-                    dev.launch_n("k_conv_silu", s_n * cc, &[Arg::Ptr(qkv_o.ptr), Arg::I32(cc as i32), Arg::Ptr(conv.ptr), Arg::Ptr(states_conv), Arg::Ptr(cv.ptr), Arg::I32(s_n as i32), Arg::I32(t_n as i32), Arg::I32(cc as i32)])?;
+                    dev.launch_n("k_conv_silu", s_n * cc, &[Arg::Ptr(qkv_o.ptr), Arg::I32(cc as i32), Arg::Ptr(conv.ptr), Arg::Ptr(states_conv), Arg::Ptr(cv.ptr), Arg::I32(s_n as i32), Arg::I32(t_n as i32), Arg::I32(cc as i32), Arg::Ptr(0), Arg::I64(0)])?;
                     let qk_heads = 2 * c.n_kgroup;
                     dev.launch_n("k_l2norm_heads", rows * qk_heads * 32, &[Arg::Ptr(cv.ptr), Arg::I32(cc as i32), Arg::I32(rows as i32), Arg::I32(qk_heads as i32), Arg::F32(c.eps)])?;
                     dev.launch_n("k_gdn_gates", rows * hv, &[Arg::Ptr(al.ptr), Arg::Ptr(be.ptr), Arg::Ptr(dt.ptr), Arg::Ptr(aa.ptr), Arg::I32(rows as i32), Arg::I32(hv as i32)])?;
@@ -457,7 +457,7 @@ impl TextModel {
                         (hv as u32, s_n as u32, 1),
                         (128, 1, 1),
                         0,
-                        &[Arg::Ptr(cv.ptr), Arg::I32(cc as i32), Arg::Ptr(al.ptr), Arg::Ptr(be.ptr), Arg::Ptr(states_ssm), Arg::Ptr(o.ptr), Arg::I32(t_n as i32), Arg::I32(hv as i32), Arg::I32(c.n_kgroup as i32), Arg::F32(1.0 / (c.d_state as f32).sqrt())],
+                        &[Arg::Ptr(cv.ptr), Arg::I32(cc as i32), Arg::Ptr(al.ptr), Arg::Ptr(be.ptr), Arg::Ptr(states_ssm), Arg::Ptr(o.ptr), Arg::I32(t_n as i32), Arg::I32(hv as i32), Arg::I32(c.n_kgroup as i32), Arg::F32(1.0 / (c.d_state as f32).sqrt()), Arg::Ptr(0), Arg::I64(0)],
                     ))?;
                     // gated norm straight into the next GEMM's operand
                     let (yf, yb) = if gemv { (sc.xf.ptr, 0) } else { (0, sc.xb.ptr) };
