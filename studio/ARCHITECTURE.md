@@ -39,6 +39,8 @@ position. Both are called out where they appear.
 | `timeline.js` | 1.6k | The zoomable timeline: tracks, clips, keyframe lanes, all direct manipulation of the model. |
 | `driver.js` | 123 | Property drivers — oscillators and audio-reactive modulation. Pure functions. |
 | `audio-analysis.js` | 207 | Offline band-envelope + beat analysis feeding audio drivers. |
+| `beat-edit.js` | 220 | *Cut to the beat*: plans a track's re-edit onto the beat grid (allowed musical lengths × strategy, cuts pulled onto drum hits). Pure. |
+| `color-grade.js` | 260 | Track colour grading: the grade model, wheel → RGB maths, shader uniforms, `.cube` parsing and the LUT → GPU strip. Pure. |
 | `audio-fx.js` | 427 | The Web Audio effect catalogue (reverb, EQ, filters, …). |
 | `audio-widgets.js` | 323 | Draggable response-curve widgets for audio effects. |
 | `shader-editor.js` | 155 | Zero-dependency slang code editor (textarea over a highlighted `<pre>`). |
@@ -255,24 +257,66 @@ and retimes): `hits` (every drum onset as `[time, strength, band]`, band 0
 kick / 1 snare / 2 hat), `beats` (the tracked beat pulse) and the steady
 `bpm` + `offset`. `grid.mode` picks what the timeline snaps to:
 
-* **hits** — the detected onsets, placed on the attack to the millisecond.
-  A port of librosa's recipe: 128-band mel power spectrogram → dB → positive
-  spectral flux (`onset_strength`), `peak_pick` with onset_detect's
-  defaults, backtrack to the envelope minimum, then a 1 ms RMS envelope finds
-  where the level first climbs a quarter of the way to the hit's peak. The
-  kick / snare / hat call reads the power that *arrived* with the hit: share
-  under 120 Hz, else spectral centroid above or below 4 kHz. The inspector
-  filters by band and a strength floor.
+* **hits** — drum transcription, band by band, placed on the attack to the
+  millisecond. SuperFlux (log-magnitude rise over the previous frames'
+  neighbouring-bin max) is pooled in three bands — kick 30–150 Hz (mean,
+  from a 93 ms window on the decimated low band: 46 ms is two cycles of a
+  40 Hz bass), snare 150 Hz–5 kHz and hat 5–11 kHz (median across the
+  band, so a note's partials don't count, only a broadband rise). Each band
+  is peak-picked on its own against an adaptive threshold (local mean +
+  0.2 × the band's moving max over ±1.5 s), so a hat line can't hide a kick
+  and a quiet verse keeps its hits. Each candidate is timed on its own band
+  of the signal (kick < 150 Hz peak-hold, snare wires > 2 kHz, hat > 5 kHz)
+  and then judged on the spectrum that *arrived* at that attack
+  (`makeArrival`): a kick is a low rise that decays (a bass note holds); a
+  snare/clap is noise covering the 1–5 kHz bins (chords, leads and a kick's
+  leak cover few) and not as top-heavy as a hat; a hat is energy above
+  5 kHz. Drums landing together are separate hits (a snare on a kick stays
+  a snare); `activeHits` merges them back into one instant for "all hits".
+  Strength is relative to the band's local level. The inspector filters by
+  band and a strength floor.
 * **beats** — a port of librosa's dynamic-programming beat tracker on the
-  flux plus a kick term (low-band dB flux gated by linear low-band power
-  arriving, so hats can't claim the phase), each beat pulled onto the hit it
-  lands on. Follows tempo drift; divisions interpolate between consecutive
-  beats; bars come from `beatPhase` (a kick vote).
+  band onset functions (each over its local scale, hats at half weight)
+  plus the kick band again (so hats can't claim the phase), each beat
+  pulled onto the hit it lands on. Follows tempo drift; divisions
+  interpolate between consecutive beats; bars come from `beatPhase` (a kick
+  vote).
 * **grid** — the steady model from one bpm and a bar line, which is also
   what older projects have.
 
 `gridLines` / `nearestGridLine` / `nextGridLine` dispatch on the mode so the
 timeline, the magnet snap and *Stagger* never care which one is live.
+`grid.show` only hides the lines (snapping still follows the grid); the
+timeline toolbar's ▥ toggles it through the same undoable edit as the Snap
+grid section's *show lines* box.
+
+**Cut to the beat** (timeline toolbar ♩✂, or *Cut to beat…* in the Snap
+grid section; Shift+click ♩✂ re-runs the last settings) re-edits every
+picture track onto the grid in one undo step. `beatClock(grid, clip)` turns
+the grid into comp time ↔ beats from the bar anchor (tracked beats when
+there are any, so a bar follows tempo drift). `beat-edit.js` (UI-free,
+`planBeatEdit`) lays a track's clips back to back in their order, each cut
+to an allowed musical length (4 bars … 1/16) picked by a strategy —
+*Keep the edit's rhythm* (nearest to the clip's current length), *Repeat a
+pattern* (lengths take turns), *Shuffle* (seeded), *Follow the drums* (bar
+-ahead kick/snare density ranked across the song: busy → short) — never
+choosing a length longer than the clip's remaining footage when a shorter
+one fits. Each cut is then pulled onto a kick/snare hit within 1/8 beat.
+*Fill the song* repeats the clips (repeats carry on through their footage,
+new ids via `reidEffects`) until the snap clip ends, cutting the last one
+there. Clips are trimmed, never retimed. Tracks holding the snap clip,
+sound, adjustment layers or tracker nulls are left alone; settings persist
+per browser in `localStorage['slangfx.beatEdit']`. *Combine into one
+sequence* (the default — import gives every clip its own track) plans ALL
+picture clips as one sequence in timeline order (ties: top track first),
+puts it on the top picture track (renamed "beat edit") and removes the
+tracks it emptied; off, each picture track is cut on its own. A run is
+async behind `progressOverlay` (steps ✓, bar, elapsed; fades in late so a
+quick run never flashes it), yielding with `paint()` between grid, planning
+(per group), cutting and the timeline rebuild — and, when the new cut
+changed the mix audio drivers hear, awaiting their re-analysis
+(`audioDriveJob`, mirrored from `audioDrive.progress`), which the panel can
+leave running in the background. `beatEditBusy` refuses a second run.
 
 ### Undo
 
@@ -716,6 +760,26 @@ The processed result then composites as a full-frame quad wearing the
 clip's opacity, blend mode and mask — the transform already happened inside
 the isolate pass.
 
+**Track colour grade.** `track.grade` (see `color-grade.js`) rides this same
+path: `chainEffects(clip)` puts a synthetic `grade:<clipId>` entry
+(`shaders/color/grade/`) FIRST in every media clip's chain on a graded
+track, so footage is corrected before its creative effects, and a clip
+dropped onto the track is graded with no further step. It never joins the
+matte chain (colour can't move coverage; a grade-only clip's matte chain is
+empty, i.e. its silhouette). `applyParamsFor` fills its uniforms from the
+track (`gradeUniforms`), not from effect params; a neutral or disabled grade
+isn't in the chain at all. LUTs live once per project in `comp.luts`
+(`{name, size, dataURL}` — the 8-bit strip PNG: N tiles of N×N, sampled
+trilinearly by the shader) and tracks reference them by id; `lutBitmaps`
+decodes each once (no colour management), and `stackKey` includes whether
+it has, so a chain rebuilds with the LUT bound the moment it decodes. The
+sidebar's **◐ Color** mode (`renderColorPanel`; `renderInspector` routes to
+it while shown) edits the grade: four wheels (dot = Cb/Cr push on the
+vectorscope's axes, slider = level), the primaries, LUT load / mix / order
+(before the grade for log conversion, after it for a look), on/off, hold
+to compare, reset, copy to all tracks. Drags are one undo step each
+(`gradeGesture`).
+
 ---
 
 ## 7. Parameters, keyframes, drivers
@@ -860,6 +924,26 @@ scroll, selection, expansion — and mutates the comp directly, but defers all
 policy to a `host` interface provided by `app.js` (`propList`, `setPropValue`,
 `toggleAnim`, `onModelChange`, …). If you need the timeline to do something
 new to a property, the host contract is the seam.
+
+Selecting many: a drag from empty lane space draws a **marquee**
+(`_marqueeStart`) kept in content coordinates, selecting every clip and
+keyframe it touches live (Shift/Ctrl/⌘ add to the prior selection); near
+or past an edge of the lanes a per-frame loop scrolls that way, faster the
+further out, so the box reaches the whole comp. A press that never moves is
+still the old "click empty space clears". A **track head** click that never
+becomes a reorder drag selects by track (`selectTrackClips`): plain = that
+track's clips, Ctrl/⌘ = toggle the track in or out, Shift = every track from
+the last clicked head (anchored on the track object, so a reorder between
+clicks still ranges right). Heads whose clips are all selected get `.sel`.
+
+Edge drags come in three kinds, picked at pointerdown in `_clipPointerDown`:
+an edge that butts against a neighbour **rolls** the cut (both clips change,
+nothing else moves), Shift **ripples** (later clips on the track follow the
+clip's end), and Alt — or an edge with no neighbour — trims the one clip
+alone. All three go through `_setLeftEdge` / `_setRightEdge`, bounded by
+`_leftLimit` / `_rightLimit`. The **split tool** (`setTool('razor')`, toolbar
+🔪 or C) turns a press on the lanes into `cutAt`, and `_updateCutLine` draws
+the hover line at the time `_cutTarget` says that press would cut.
 
 **Inspector** (`app.js`, `renderInspector`) is rebuilt from the focused clip:
 identity header, source line, then sections (transform, mask, effect stacks).

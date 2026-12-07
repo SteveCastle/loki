@@ -656,3 +656,105 @@ test('staggering with a snap track active puts each clip on a grid line without 
   timeline.staggerSelection();
   assert.deepEqual(a.clips.map((c) => c.start), [1, 2, 3]);
 });
+
+/** Drag one of a clip's edge handles by `dt` seconds, with optional modifiers. */
+function dragEdge(timeline, comp, clip, edge, dt, mods = {}) {
+  timeline.snap = false;
+  timeline.render = noop;   // jsdom has no canvas; the drag math is what's under test
+  const handle = document.createElement('div');
+  handle.className = `tl-handle ${edge}`;
+  const at = (x) => ({ clientX: x, clientY: 5, bubbles: true, pointerId: 1, button: 0, buttons: 1 });
+  const track = comp.tracks.find((tr) => tr.clips.includes(clip));
+  timeline._clipPointerDown({ ...at(100), ...mods, target: handle, preventDefault: noop }, handle, track, clip, 0);
+  window.dispatchEvent(new window.MouseEvent('pointermove', at(100 + dt * timeline.pps)));
+  window.dispatchEvent(new window.MouseEvent('pointerup', at(100 + dt * timeline.pps)));
+}
+function cutSetup() {
+  const s = setup();
+  Object.assign(s.host, { looping: () => false, playing: () => false, setTrimPreview: noop, onSelect: noop });
+  const mk = (id, start, dur, inn) => ({ id, kind: 'media', assetId: id, start, dur, in: inn, rate: 1, props: {}, effects: [] });
+  s.a = mk('a', 0, 5, 2);
+  s.b = mk('b', 5, 5, 3);
+  s.c = mk('c', 12, 4, 0);
+  s.comp.tracks.push({ clips: [s.a, s.b, s.c] });
+  return s;
+}
+const near = (got, want, msg) => assert.ok(Math.abs(got - want) < 1e-6, `${msg}: ${got} vs ${want}`);
+
+test('dragging the cut between two clips rolls it: one gives what the other takes', () => {
+  for (const [grab, edge] of [['a', 'r'], ['b', 'l']]) {
+    for (const dt of [-1, 1]) {
+      const s = cutSetup();
+      const before = model.srcTime(s.b, 7);
+      dragEdge(s.timeline, s.comp, s[grab], edge, dt);
+      near(s.a.start, 0, 'a stays put');
+      near(s.a.dur, 5 + dt, 'a end follows the cut');
+      near(s.b.start, 5 + dt, 'b starts at the cut');
+      near(s.b.start + s.b.dur, 10, 'b end stays put');
+      near(s.b.in, 3 + dt, 'b source moves with its head');
+      near(s.c.start, 12, 'nothing else moves');
+      // Footage that was on screen away from the cut is still the same footage.
+      near(model.srcTime(s.b, 7), before, 'b picture unchanged');
+      near(model.srcTime(s.a, 2), 4, 'a picture unchanged');
+      const undone = s.history.undo(s.comp).tracks[0].clips;   // one undo step restores both clips
+      near(undone[0].dur, 5, 'undo: a');
+      near(undone[1].start, 5, 'undo: b');
+    }
+  }
+});
+
+test('a roll stops where the incoming clip runs out of footage', () => {
+  const s = cutSetup();
+  dragEdge(s.timeline, s.comp, s.a, 'r', -4.5);   // b has only 3s of head to give
+  near(s.b.start, 2, 'cut stops at b source start');
+  near(s.b.in, 0, 'b in');
+  near(s.a.dur, 2, 'a ends at the cut');
+});
+
+test('Alt trims one clip alone; Shift ripples the clips after it', () => {
+  let s = cutSetup();
+  dragEdge(s.timeline, s.comp, s.a, 'r', -1, { altKey: true });
+  near(s.a.dur, 4, 'alt: a shortened');
+  near(s.b.start, 5, 'alt: b untouched');
+  near(s.b.dur, 5, 'alt: b length');
+
+  s = cutSetup();
+  dragEdge(s.timeline, s.comp, s.a, 'r', -1, { shiftKey: true });
+  near(s.a.dur, 4, 'ripple: a shortened');
+  near(s.b.start, 4, 'ripple: b follows');
+  near(s.b.dur, 5, 'ripple: b keeps its length');
+  near(s.b.in, 3, 'ripple: b keeps its footage');
+  near(s.c.start, 11, 'ripple: c keeps its gap');
+
+  s = cutSetup();
+  dragEdge(s.timeline, s.comp, s.b, 'l', 1, { shiftKey: true });   // cut 1s off b's head
+  near(s.b.start, 5, 'ripple head: b stays butted to a');
+  near(s.b.dur, 4, 'ripple head: b shortened');
+  near(s.b.in, 4, 'ripple head: b footage advanced');
+  near(s.c.start, 11, 'ripple head: c follows');
+});
+
+test('the split tool cuts the clicked clip, or every track with no clip named', () => {
+  const s = cutSetup();
+  const d = { id: 'd', kind: 'media', assetId: 'd', start: 0, dur: 10, in: 0, rate: 1, props: {}, effects: [] };
+  s.comp.tracks.push({ clips: [d] });
+  assert.equal(s.timeline.cutAt(7, 'b'), 1);
+  assert.equal(s.comp.tracks[0].clips.length, 4);
+  assert.equal(s.comp.tracks[1].clips.length, 1);
+  near(s.b.dur, 2, 'b cut at 7');
+  assert.equal(s.timeline.cutAt(3), 2);            // a and d
+  assert.equal(s.comp.tracks[1].clips.length, 2);
+  assert.equal(s.history.undo(s.comp).tracks[1].clips.length, 1);  // one undo step per cut
+
+  // The hover line's time: snaps to frames, never onto the hovered clip's own edge.
+  s.timeline.snap = true;
+  s.timeline.scrollEl.getBoundingClientRect = () => ({ left: 0 });
+  const el = { dataset: { clipId: 'b' } };
+  const hit = s.timeline._cutTarget(5.02 * s.timeline.pps, el);
+  assert.equal(hit.clip.id, 'b');
+  near(hit.t, 5 + 1 / 30, 'first cuttable frame');
+  s.timeline.setTool('razor');
+  assert.ok(s.timeline.root.classList.contains('tool-razor'));
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(s.timeline.tool, 'select');
+});

@@ -2372,3 +2372,51 @@ body.offline-rendering #media-bin { opacity: 0.55; }
   border: 1px solid var(--border);
 }
 .depth-jump { display: block; width: 100%; text-align: left; margin-top: 4px; }
+
+/* ---- cuts: roll handles + the split tool ---- */
+
+/* An edge that butts against a neighbour drags the cut between the two. */
+.tl-handle.roll { cursor: col-resize; }
+.tl-handle.roll:hover { background: color-mix(in srgb, var(--accent) 70%, transparent); }
+
+.tl.tool-razor .tl-rows,
+.tl.tool-razor .tl-clip,
+.tl.tool-razor .tl-clip:active,
+.tl.tool-razor .tl-handle,
+.tl.tool-razor .tl-kf { cursor: crosshair; }
+.tl.tool-razor .tl-clip:hover .tl-handle,
+.tl.tool-razor .tl-handle.roll:hover { background: none; }
+
+/* Where a click will cut: faint across the lanes, solid over the clip it
+   will cut (or the whole way down with Shift, which cuts every track). */
+.tl-cutline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  border-left: 1px dashed rgba(255, 209, 102, 0.5);
+  z-index: 7;
+  pointer-events: none;
+}
+.tl-cutline.all { border-left: 2px solid #ffd166; margin-left: -1px; }
+.tl-cut-mark {
+  position: absolute;
+  left: -2px;
+  width: 2px;
+  background: #ffd166;
+  box-shadow: 0 0 5px rgba(255, 209, 102, 0.8);
+}
+.tl-cut-tag {
+  position: sticky;
+  top: 14px;
+  width: max-content;
+  transform: translateX(-50%);
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #ffd166;
+  color: #14161a;
+  font-size: 10px;
+  line-height: 13px;
+  font-variant-numeric: tabular-nums;
+}

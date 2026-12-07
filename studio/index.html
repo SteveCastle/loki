@@ -160,8 +160,12 @@
         </div>
         <div id="add-layer-list"></div>
       </div>
-      <h2>Inspector</h2>
+      <div id="panel-tabs" role="tablist">
+        <button class="panel-tab" data-mode="inspect" role="tab" title="the layer in focus — transform, masks, effects">Inspector</button>
+        <button class="panel-tab" data-mode="color" role="tab" title="colour correction for a whole track — wheels, primaries, LUTs">◐ Color</button>
+      </div>
       <div id="inspector"></div>
+      <div id="color-panel" hidden></div>
       <div id="status">loading toolchain…</div>
     </aside>
   </main>

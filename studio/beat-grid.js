@@ -6,9 +6,11 @@
  * keyframe and drop snaps to. Three kinds of grid come out of one analysis,
  * and the snap track picks which one is live (`grid.mode`):
  *
- *   hits   the DRUM HITS themselves — every detected onset, tagged kick /
- *          snare / hat and weighted by how hard it lands. Snapping to a hit
- *          is sample-accurate to the attack, which no tempo grid can be.
+ *   hits   the DRUM HITS themselves — onsets detected separately in the
+ *          kick, snare and hat bands (a kick and a snare together are two
+ *          hits), weighted by how hard each lands against its band's local
+ *          level. Snapping to a hit is ms-accurate to the attack, which no
+ *          tempo grid can be.
  *   beats  the TRACKED BEATS: the beat pulse followed through the track by
  *          a dynamic-programming beat tracker (a port of librosa's), each
  *          beat pulled onto the drum hit it lands on. Follows tempo drift;
@@ -30,9 +32,9 @@
  *   clip.start + (src − clip.in) / rate, the same mapping the player uses.
  *
  * This module is UI-free (no DOM, no Web Audio) so it can run under node.
- * The analysis is a port of the librosa recipe the sibling Python tooling
- * uses (onset_strength → peak_pick / beat_track), kept in this one file so
- * the test harnesses can load it from a data: URL.
+ * Drum hits are band-wise SuperFlux onset detection (see detectHits); the
+ * beat tracker is a port of librosa's beat_track. All kept in this one file
+ * so the test harnesses can load it from a data: URL.
  */
 
 /** Snap granularities. `beats` is in quarter-note beats; bars scale with the
@@ -238,18 +240,50 @@ export function analyzeBeats(samples, sr, { beatsPerBar = 4, minBpm = 70, maxBpm
   };
 }
 
-/* ---- drum hits: mel spectral flux + peak picking (librosa port) ----------
- * librosa.onset.onset_strength: a 128-band mel power spectrogram in dB,
- * first-differenced along time, rectified and averaged over bands.
- * librosa.onset.onset_detect: peak_pick on that envelope, backtracked to the
- * preceding energy minimum. On top of that, each hit is then refined to the
- * millisecond with a fine RMS envelope — a 11.6 ms analysis frame is too
- * coarse to cut video on. */
+/* ---- drum hits: band-wise onset detection --------------------------------
+ * This is drum transcription, not generic onset detection. A kick lives in
+ * a handful of the spectrum's bands, so one full-band flux curve lets a hat
+ * pattern, a bass line or a loud chorus bury it, and one label per hit
+ * loses the snare that lands on a kick. So, after SuperFlux (Böck &
+ * Widmer 2013) and the band-wise detection functions of drum transcription
+ * (Klapuri 1999, Gillet & Richard 2008):
+ *
+ *   1. resample to 22.05 kHz through a windowed-sinc low-pass (no aliased
+ *      cymbal folding down into the snare band); a 46 ms Hann STFT every
+ *      5.8 ms for the snare and hat bands, and a 93 ms one at the same
+ *      frames (low band decimated ×8) for the kick band, where 46 ms is
+ *      only two cycles of a 40 Hz bass note;
+ *   2. log-compressed magnitude, log1p(γ|X|), with γ set from a robust loud
+ *      level of the track, so one impact can't set the scale for the rest;
+ *   3. SuperFlux per bin (the rise over the max of the bin and its
+ *      neighbours two frames back, so vibrato and slow swells don't count),
+ *      pooled within three drum bands: kick 30–150 Hz (mean), snare/clap/
+ *      tom 150 Hz–5 kHz and hat/cymbal 5–11 kHz (median across the band —
+ *      a drum rises everywhere at once, a note only in its partials);
+ *   4. every band peak-picked ON ITS OWN against an adaptive threshold — the
+ *      local mean plus δ × the band's moving maximum over ±1.5 s — so a
+ *      quiet verse keeps its hits and a busy hat line can't hide a kick;
+ *   5. every candidate timed to the millisecond on its own band of the
+ *      signal (zero-phase filtered: no delay), at the first ~1 ms bucket a
+ *      quarter of the way up the attack;
+ *   6. every candidate then judged on the spectrum that ARRIVED at that
+ *      attack (makeArrival): a kick lands low power and decays, where a
+ *      bass note holds; a snare or clap lands broadband noise across 1–5 kHz
+ *      (a note's partials, or a kick's leak, cover a few bins), not as
+ *      top-heavy as a hat; a hat lands its energy above 5 kHz. That rejects
+ *      one drum leaking into another's band and pitched sounds in the mix.
+ *
+ * Simultaneous drums are separate hits: a kick and a snare on one instant
+ * are two entries, so filtering to snares still finds that snare. */
 
-const MEL_SR = 22050;           // analysis rate (librosa's default)
-const N_FFT = 2048;
-const MEL_HOP = 256;            // 11.6 ms frames (librosa uses 512; finer is cheap here)
-const N_MELS = 128;
+const A_SR = 22050;              // analysis rate
+const A_FFT = 1024;              // 46 ms window
+const A_HOP = 128;               // 5.8 ms frames
+const A_LAG = 2;                 // SuperFlux lag (~11.6 ms)
+/** [lo, hi) Hz of the kick, snare and hat bands, by stored band index. */
+export const DRUM_BANDS = [[30, 150], [150, 5000], [5000, A_SR / 2 + 1]];
+/** Peak threshold per band, as a fraction of the band's local maximum. */
+const BAND_DELTA = [0.2, 0.2, 0.2];
 
 /** In-place iterative radix-2 complex FFT. */
 function fft(re, im) {
@@ -282,135 +316,278 @@ function fft(re, im) {
   }
 }
 
-/** Slaney mel scale, as librosa's default (`htk=False`). */
-const hzToMel = (f) => (f < 1000 ? f / (200 / 3) : 15 + Math.log(f / 1000) / (Math.log(6.4) / 27));
-const melToHz = (m) => (m < 15 ? m * (200 / 3) : 1000 * Math.exp((Math.log(6.4) / 27) * (m - 15)));
-
-/** librosa.filters.mel with slaney normalization, as a sparse list of
- * {start, w} per band (the triangles only touch a few bins each). */
-function melFilters(sr, nFft, nMels) {
-  const bins = nFft / 2 + 1;
-  const fftFreq = (k) => (k * sr) / nFft;
-  const mLo = hzToMel(0), mHi = hzToMel(sr / 2);
-  const melF = [];
-  for (let i = 0; i < nMels + 2; i++) melF.push(melToHz(mLo + ((mHi - mLo) * i) / (nMels + 1)));
-  const filters = [];
-  for (let m = 0; m < nMels; m++) {
-    const lo = melF[m], mid = melF[m + 1], hi = melF[m + 2];
-    const enorm = 2 / (hi - lo);
-    const k0 = Math.max(0, Math.ceil((lo * nFft) / sr));
-    const k1 = Math.min(bins - 1, Math.floor((hi * nFft) / sr));
-    const w = [];
-    for (let k = k0; k <= k1; k++) {
-      const f = fftFreq(k);
-      const up = (f - lo) / (mid - lo), down = (hi - f) / (hi - mid);
-      w.push(Math.max(0, Math.min(up, down)) * enorm);
-    }
-    filters.push({ start: k0, w, hz: mid, width: hi - lo });
-  }
-  return filters;
-}
-
-/** Linear-interpolation resample to `outRate` (the source is band-limited
- * well below MEL_SR/2 as far as drum onsets care). */
+/** Resample to `outRate`. Downsampling goes through a Blackman-windowed
+ * sinc low-pass at 0.45 × the new rate first: plain interpolation folds
+ * 11–22 kHz cymbal energy back down onto the bands below. */
 function resample(samples, sr, outRate) {
   if (sr === outRate) return samples;
-  const n = Math.floor((samples.length * outRate) / sr);
-  const out = new Float32Array(n);
   const step = sr / outRate;
+  const n = Math.floor(samples.length / step);
+  const out = new Float32Array(n);
+  const len = samples.length;
+  let at = (j) => samples[j] ?? 0;
+  if (step > 1) {
+    const fc = (0.45 * outRate) / sr;            // cutoff, cycles per input sample
+    const half = Math.ceil(4 / fc);
+    const taps = new Float64Array(2 * half + 1);
+    let sum = 0;
+    for (let k = -half; k <= half; k++) {
+      const x = 2 * fc * k;
+      const sinc = k === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x);
+      const w = 0.42 + 0.5 * Math.cos((Math.PI * k) / (half + 1)) + 0.08 * Math.cos((2 * Math.PI * k) / (half + 1));
+      sum += taps[k + half] = sinc * w;
+    }
+    for (let k = 0; k < taps.length; k++) taps[k] /= sum;
+    at = (j) => {
+      let s = 0;
+      const lo = Math.max(0, j - half), hi = Math.min(len - 1, j + half);
+      for (let m = lo; m <= hi; m++) s += samples[m] * taps[m - j + half];
+      return s;
+    };
+  }
   for (let i = 0; i < n; i++) {
     const p = i * step;
     const j = Math.floor(p);
-    const f = p - j;
-    const a = samples[j] ?? 0, b = samples[j + 1] ?? a;
-    out[i] = a + (b - a) * f;
+    const a = at(j), b = j + 1 < len ? at(j + 1) : a;
+    out[i] = a + (b - a) * (p - j);
   }
   return out;
 }
 
+/** Zero-phase (forward + backward) 2nd-order Butterworth low- or high-pass:
+ * the band a hit is timed on, with no filter delay added to the attack. */
+function filtfilt(x, type, f0, sr) {
+  const w = (2 * Math.PI * f0) / sr, c = Math.cos(w), al = Math.sin(w) / (2 * Math.SQRT1_2);
+  const b0 = type === 'lp' ? (1 - c) / 2 : (1 + c) / 2;
+  const b1 = type === 'lp' ? 1 - c : -(1 + c);
+  const a0 = 1 + al, a1 = -2 * c, a2 = 1 - al;
+  const B0 = b0 / a0, B1 = b1 / a0, B2 = b0 / a0, A1 = a1 / a0, A2 = a2 / a0;
+  const y = new Float32Array(x.length);
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < x.length; i++) {
+    const v = B0 * x[i] + B1 * x1 + B2 * x2 - A1 * y1 - A2 * y2;
+    x2 = x1; x1 = x[i]; y2 = y1; y1 = v; y[i] = v;
+  }
+  x1 = x2 = y1 = y2 = 0;
+  for (let i = x.length - 1; i >= 0; i--) {
+    const u = y[i];
+    const v = B0 * u + B1 * x1 + B2 * x2 - A1 * y1 - A2 * y2;
+    x2 = x1; x1 = u; y2 = y1; y1 = v; y[i] = v;
+  }
+  return y;
+}
+
+/** Sliding maximum over [i − w, i + w] (monotonic deque, O(n)). */
+function movingMax(x, w) {
+  const n = x.length, out = new Float64Array(n), q = new Int32Array(n);
+  let h = 0, t = 0;
+  for (let i = 0, j = 0; i < n; i++) {
+    for (; j < n && j <= i + w; j++) {
+      while (t > h && x[q[t - 1]] <= x[j]) t--;
+      q[t++] = j;
+    }
+    while (q[h] < i - w) h++;
+    out[i] = x[q[h]];
+  }
+  return out;
+}
+
+const quantile = (x, q) => {
+  const s = Float64Array.from(x).sort();
+  return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : 0;
+};
+
 /**
- * Mel spectral-flux onset strength (librosa.onset.onset_strength, lag 1,
- * centred frames), plus the same flux split into kick / snare / hat bands.
- * Frame i is centred at i × MEL_HOP samples of the 22.05 kHz signal.
+ * SuperFlux onset functions for the given bands of `x`,
+ * one value per frame (frame t centred on sample t × hop). `pool` per band:
+ * 'mean' or 'median' of the per-bin rises. Streams the STFT: only the last
+ * A_LAG + 1 spectra are kept.
  */
-function melOnsetStrength(y) {
-  const frames = Math.floor(y.length / MEL_HOP) + 1;
-  const filters = melFilters(MEL_SR, N_FFT, N_MELS);
-  const hz = filters.map((f) => f.hz);
-  const width = filters.map((f) => f.width);
-  const win = new Float64Array(N_FFT);
-  for (let i = 0; i < N_FFT; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N_FFT);
-  const re = new Float64Array(N_FFT), im = new Float64Array(N_FFT);
-  const power = new Float64Array(N_FFT / 2 + 1);
-  const mel = new Float64Array(frames * N_MELS);
-  // Linear mel power is kept too: the dB flux below says WHEN, the power
-  // that arrives says WHAT — a kick is low power landing, a hat is high.
-  const melLin = new Float32Array(frames * N_MELS);
-  const lowPower = new Float64Array(frames);      // < 120 Hz: the kick's home
-  let ref = 1e-10;
+function stftBands(x, sr, nFft, hop, frames, bands, pool) {
+  const nb = nFft / 2 + 1;
+  const binHz = sr / nFft;
+  const bandOf = new Int8Array(nb).fill(-1);
+  const count = new Int32Array(bands.length);
+  for (let k = 0; k < nb; k++) {
+    const f = k * binHz;
+    const b = bands.findIndex(([lo, hi]) => f >= lo && f < hi);
+    bandOf[k] = b;
+    if (b >= 0) count[b]++;
+  }
+  const win = new Float64Array(nFft);
+  let winPow = 0;
+  for (let i = 0; i < nFft; i++) { win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / nFft); winPow += win[i] * win[i]; }
+
+  // γ: a bin of noise-like signal at the track's loud (95th pct) frame RMS
+  // sits 40 dB above the knee of log1p, so the compression is logarithmic —
+  // level-independent — over the range drums actually play at.
+  const rmsF = new Float64Array(frames);
+  const stride = Math.max(1, nFft >> 8);
   for (let t = 0; t < frames; t++) {
-    const centre = t * MEL_HOP;
-    for (let i = 0; i < N_FFT; i++) {
-      const j = centre - N_FFT / 2 + i;
-      re[i] = (j >= 0 && j < y.length ? y[j] : 0) * win[i];
+    let s = 0, c = 0;
+    for (let i = t * hop - nFft / 2; i < t * hop + nFft / 2; i += stride) {
+      if (i >= 0 && i < x.length) { s += x[i] * x[i]; c++; }
+    }
+    rmsF[t] = c ? Math.sqrt(s / c) : 0;
+  }
+  const gamma = 100 / (Math.max(1e-6, quantile(rmsF, 0.95)) * Math.sqrt(winPow));
+
+  const odf = bands.map(() => new Float64Array(frames));
+  const ring = new Float32Array((A_LAG + 1) * nb);
+  const re = new Float64Array(nFft), im = new Float64Array(nFft);
+  const sum = new Float64Array(bands.length);
+  const rises = Array.from(count, (c) => new Float32Array(c));
+  const fill = new Int32Array(bands.length);
+  for (let t = 0; t < frames; t++) {
+    const centre = t * hop;
+    for (let i = 0; i < nFft; i++) {
+      const j = centre - nFft / 2 + i;
+      re[i] = (j >= 0 && j < x.length ? x[j] : 0) * win[i];
       im[i] = 0;
     }
     fft(re, im);
-    for (let k = 0; k <= N_FFT / 2; k++) power[k] = re[k] * re[k] + im[k] * im[k];
-    for (let m = 0; m < N_MELS; m++) {
-      const { start, w } = filters[m];
-      let s = 0;
-      for (let i = 0; i < w.length; i++) s += w[i] * power[start + i];
-      mel[t * N_MELS + m] = s;
-      melLin[t * N_MELS + m] = s;
-      if (hz[m] < 120) lowPower[t] += s;
-      if (s > ref) ref = s;
+    const cur = (t % (A_LAG + 1)) * nb;
+    const old = ((t + 1) % (A_LAG + 1)) * nb;    // the spectrum A_LAG frames back
+    for (let k = 0; k < nb; k++) ring[cur + k] = Math.log1p(gamma * Math.sqrt(re[k] * re[k] + im[k] * im[k]));
+    if (t < A_LAG) continue;
+    sum.fill(0);
+    fill.fill(0);
+    for (let k = 0; k < nb; k++) {
+      const b = bandOf[k];
+      if (b < 0) continue;
+      let m = ring[old + k];
+      if (k > 0 && ring[old + k - 1] > m) m = ring[old + k - 1];
+      if (k + 1 < nb && ring[old + k + 1] > m) m = ring[old + k + 1];
+      const d = Math.max(0, ring[cur + k] - m);
+      sum[b] += d;
+      rises[b][fill[b]++] = d;
+    }
+    for (let b = 0; b < bands.length; b++) {
+      if (pool[b] === 'median') {
+        const r = rises[b].subarray(0, fill[b]).sort();
+        odf[b][t] = r.length ? r[r.length >> 1] : 0;
+      } else {
+        odf[b][t] = sum[b] / Math.max(1, count[b]);
+      }
     }
   }
-  // power_to_db(ref=max, top_db=80)
-  const floor = 10 * Math.log10(ref) - 80;
-  for (let i = 0; i < mel.length; i++) mel[i] = Math.max(floor, 10 * Math.log10(Math.max(1e-10, mel[i])));
-  const env = new Float64Array(frames);
-  const lowDb = new Float64Array(frames);         // the same flux, < 120 Hz bands only
-  let lowBands = 0;
-  for (const f of hz) if (f < 120) lowBands++;
-  for (let t = 1; t < frames; t++) {
-    let sum = 0, low = 0;
-    for (let m = 0; m < N_MELS; m++) {
-      const d = mel[t * N_MELS + m] - mel[(t - 1) * N_MELS + m];
-      if (d > 0) { sum += d; if (hz[m] < 120) low += d; }
+  return { odf };
+}
+
+/** Kick band analysis: the low band decimated ×8 (2.76 kHz) and read with
+ * a 93 ms window at the same 5.8 ms frames. A 46 ms window spans only two
+ * cycles of a 40 Hz bass note, so its power wobbles with the note's phase
+ * and fakes onsets and decays; a longer window resolves the sub band. */
+const LOW_DECIM = 8;
+const LOW_FFT = 256;
+
+/**
+ * Per-band onset functions, one value per 5.8 ms frame
+ * (frame t centred on sample t × A_HOP of the 22.05 kHz signal): the kick
+ * band (mean rise, from the long-window low analysis) and the snare and hat
+ * bands (MEDIAN rise across the band — the percussive half of harmonic /
+ * percussive separation: a drum rises across the whole band at once, a
+ * sung note, chord or lead line only in its partials, which the median
+ * ignores).
+ */
+function bandOnsets(y, low) {
+  const frames = Math.floor(y.length / A_HOP) + 1;
+  const hi = stftBands(y, A_SR, A_FFT, A_HOP, frames, DRUM_BANDS.slice(1), ['median', 'median']);
+  const dec = new Float32Array(Math.floor(low.length / LOW_DECIM));
+  for (let i = 0; i < dec.length; i++) dec[i] = low[i * LOW_DECIM];
+  const lo = stftBands(dec, A_SR / LOW_DECIM, LOW_FFT, A_HOP / LOW_DECIM, frames, [DRUM_BANDS[0]], ['mean']);
+  return { odf: [lo.odf[0], ...hi.odf], dec, frames, hopSec: A_HOP / A_SR };
+}
+
+/** One frame's power spectrum of `x` centred on sample `centre`, as mean
+ * square per bin (Parseval, one-sided). */
+function makeSpectrum(nFft) {
+  const win = new Float64Array(nFft);
+  let winPow = 0;
+  for (let i = 0; i < nFft; i++) { win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / nFft); winPow += win[i] * win[i]; }
+  const norm = 2 / (nFft * winPow);
+  const re = new Float64Array(nFft), im = new Float64Array(nFft);
+  return (x, centre) => {
+    const c = Math.round(centre);
+    for (let i = 0; i < nFft; i++) {
+      const j = c - nFft / 2 + i;
+      re[i] = (j >= 0 && j < x.length ? x[j] : 0) * win[i];
+      im[i] = 0;
     }
-    env[t] = sum / N_MELS;
-    lowDb[t] = low / Math.max(1, lowBands);
-  }
-  // Kick onset. The dB flux says precisely WHEN but can't tell a kick from
-  // a hat (any sound after silence lifts every band by the same 80 dB);
-  // linear low-band power ARRIVING says which, but smears over the frames
-  // the window takes to swallow the attack. Gate the sharp one with the
-  // honest one: a frame counts as a kick onset when both agree (the power
-  // rise is allowed to trail the flux by a few frames).
-  const lowOn = new Float64Array(frames);
-  let lowMax = 0, dbMax = 0;
-  for (let t = 1; t < frames; t++) {
-    lowOn[t] = Math.max(0, lowPower[t] - lowPower[t - 1]);
-    if (lowOn[t] > lowMax) lowMax = lowOn[t];
-    if (lowDb[t] > dbMax) dbMax = lowDb[t];
-  }
-  if (lowMax > 0) for (let t = 0; t < frames; t++) lowOn[t] = Math.log1p((20 * lowOn[t]) / lowMax) / Math.log1p(20);
-  const kick = new Float64Array(frames);
-  if (dbMax > 0) {
-    for (let t = 0; t < frames; t++) {
-      let rise = 0;
-      for (let d = 0; d <= 3; d++) rise = Math.max(rise, lowOn[t + d] ?? 0);
-      kick[t] = (lowDb[t] / dbMax) * rise;
+    fft(re, im);
+    const p = new Float64Array(nFft / 2 + 1);
+    for (let k = 0; k < p.length; k++) p[k] = (re[k] * re[k] + im[k] * im[k]) * norm;
+    return p;
+  };
+}
+
+/** Bands the arrival of a hit is judged in (Hz): the kick's (read from the
+ * long-window low analysis), a snare's body, its wires, and the hats' —
+ * kept inside the resampler's passband (it rolls off from 0.45 × A_SR), so
+ * densities compare like for like. */
+const FEATURE_BANDS = { low: [30, 150], body: [150, 1000], wires: [1000, 5000], high: [5000, 9500] };
+
+/**
+ * What arrived with an attack at time `ta`: per feature band the power that
+ * rose (`rise`, per-bin rises summed: what a sound already playing holds
+ * doesn't count), how much of it is still there ~85 ms on (`held`: a drum
+ * decays, a bass note, chord or sung note stays), and how much of the band
+ * the rise covers (`cover`, the share of bins that got at least a tenth of
+ * the mean rise: noise — snare wires, claps — lands in nearly every bin;
+ * a note's partials or a kick's leak land in a few). Coverage rather than
+ * spectral flatness, which one bin masked by a held note zeroes.
+ * "Before" is the per-bin maximum (±1 bin) over frames whose window ends
+ * before the attack, "after" the maximum over frames that have taken it in.
+ */
+function makeArrival(y, dec) {
+  const main = makeSpectrum(A_FFT), low = makeSpectrum(LOW_FFT);
+  const mainHz = A_SR / A_FFT, lowHz = A_SR / LOW_DECIM / LOW_FFT;
+  const binsOf = ([lo, hi], hz, n) => [Math.max(0, Math.ceil(lo / hz)), Math.min(n - 1, Math.ceil(hi / hz) - 1)];
+  const read = (spec, x, sr, nFft, ta, laterSec) => {
+    const half = nFft / 2, step = nFft / 8;
+    const at = ta * sr;
+    // "Before" is the most each bin (or its neighbour) held over the frames
+    // before the attack, so a fluctuating background, vibrato or a partial
+    // drifting a bin over isn't counted as something arriving.
+    const p0 = spec(x, at - half);
+    for (let j = 1; j <= 3; j++) { const p = spec(x, at - half - j * step); for (let k = 0; k < p.length; k++) if (p[k] > p0[k]) p0[k] = p[k]; }
+    const pre = new Float64Array(p0.length);
+    for (let k = 0; k < p0.length; k++) pre[k] = Math.max(p0[k], p0[k - 1] ?? 0, p0[k + 1] ?? 0);
+    const post = spec(x, at);
+    for (const d of [half / 2, half]) { const p = spec(x, at + d); for (let k = 0; k < p.length; k++) if (p[k] > post[k]) post[k] = p[k]; }
+    const later = spec(x, at + half + laterSec * sr);
+    return { pre, post, later };
+  };
+  const band = ({ pre, post, later }, [k0, k1]) => {
+    let rise = 0, held = 0;
+    const n = k1 - k0 + 1;
+    for (let k = k0; k <= k1; k++) {
+      const r = Math.max(0, post[k] - pre[k]);
+      rise += r;
+      held += Math.min(r, Math.max(0, later[k] - pre[k]));
     }
-  }
-  return { env, melLin, hz, width, kick, frames, hopSec: MEL_HOP / MEL_SR };
+    let covered = 0;
+    const floor = (0.1 * rise) / n;
+    for (let k = k0; k <= k1; k++) if (post[k] - pre[k] > floor) covered++;
+    return { rise, held: rise > 0 ? held / rise : 1, cover: rise > 0 ? covered / n : 0, width: n };
+  };
+  const lowBins = binsOf(FEATURE_BANDS.low, lowHz, LOW_FFT / 2 + 1);
+  const mainBins = ['body', 'wires', 'high'].map((b) => binsOf(FEATURE_BANDS[b], mainHz, A_FFT / 2 + 1));
+  return (ta) => {
+    const l = read(low, dec, A_SR / LOW_DECIM, LOW_FFT, ta, 0.03);
+    const m = read(main, y, A_SR, A_FFT, ta, 0.06);
+    const low_ = band(l, lowBins);
+    const [body, wires, high] = mainBins.map((bins) => band(m, bins));
+    // per-Hz density, so bands of different widths compare
+    for (const [b, w] of [[low_, lowHz], [body, mainHz], [wires, mainHz], [high, mainHz]]) b.density = b.rise / (b.width * w);
+    return { low: low_, body, wires, high };
+  };
 }
 
 /** librosa.util.peak_pick: a frame is a peak when it is the max of
  * [i−preMax, i+postMax], exceeds the mean of [i−preAvg, i+postAvg] by
- * `delta`, and sits at least `wait` frames after the previous peak. */
+ * `delta` (a number, or an array of per-frame deltas), and sits more than
+ * `wait` frames after the previous peak. */
 export function peakPick(x, { preMax, postMax, preAvg, postAvg, delta, wait }) {
   const n = x.length;
   const peaks = [];
@@ -421,10 +598,10 @@ export function peakPick(x, { preMax, postMax, preAvg, postAvg, delta, wait }) {
     const m0 = Math.max(0, i - preMax), m1 = Math.min(n, i + postMax + 1);
     let max = -Infinity;
     for (let j = m0; j < m1; j++) if (x[j] > max) max = x[j];
-    if (x[i] < max) continue;
+    if (x[i] < max || !(x[i] > 0)) continue;
     const a0 = Math.max(0, i - preAvg), a1 = Math.min(n, i + postAvg + 1);
     const mean = (pre[a1] - pre[a0]) / (a1 - a0);
-    if (x[i] < mean + delta) continue;
+    if (x[i] < mean + (typeof delta === 'number' ? delta : delta[i])) continue;
     if (i - last <= wait) continue;
     last = i;
     peaks.push(i);
@@ -432,106 +609,150 @@ export function peakPick(x, { preMax, postMax, preAvg, postAvg, delta, wait }) {
   return peaks;
 }
 
-/** librosa.onset.onset_backtrack: slide each event back to the preceding
- * local minimum of the envelope (the start of the rise). */
-function backtrack(events, env) {
-  return events.map((i) => {
-    while (i > 0 && env[i - 1] <= env[i]) i--;
-    return i;
-  });
-}
+/** Half the analysis window, per band (s): a transient enters a frame's
+ * window this long before its centre, so the flux peak can lead the attack
+ * by about this much. */
+const HALF_WIN = [LOW_FFT / 2 / (A_SR / LOW_DECIM), A_FFT / 2 / A_SR, A_FFT / 2 / A_SR];
+const ENV_HALF_WINDOW = HALF_WIN[0];
+/** Where an unrefined beat time is placed after its onset frame. */
+const ENV_LEAD = A_HOP / A_SR;
 
 /**
  * Drum hits in mono audio: SOURCE times at millisecond precision, each with
- * a strength in (0, 1] relative to the loudest hit and a band — 0 kick,
- * 1 snare / clap / tom, 2 hat / cymbal — from where its spectral flux lands.
+ * a strength in (0, 1] relative to how hard that band is playing around it
+ * and a band — 0 kick, 1 snare / clap / tom, 2 hat / cymbal. Drums that land
+ * together are separate entries. Sorted by time.
  * @returns {{hits: Array<[number, number, number]>, env: Float64Array,
  *            kick: Float64Array, hopSec: number}|null}
  */
-export function detectHits(samples, sr, { delta = 0.07 } = {}) {
-  const y = resample(samples, sr, MEL_SR);
-  if (y.length < N_FFT * 2) return null;
-  const { env, melLin, hz, width, kick, frames, hopSec } = melOnsetStrength(y);
-  let max = 0;
-  for (let i = 0; i < frames; i++) if (env[i] > max) max = env[i];
-  if (!(max > 0)) return null;
-  const norm = new Float64Array(frames);
-  for (let i = 0; i < frames; i++) norm[i] = env[i] / max;
-  // onset_detect's defaults, in frames of this hop.
-  const fpsec = MEL_SR / MEL_HOP;
-  const peaks = peakPick(norm, {
-    preMax: Math.round(0.03 * fpsec), postMax: Math.round(0.0 * fpsec) + 1,
-    preAvg: Math.round(0.1 * fpsec), postAvg: Math.round(0.1 * fpsec) + 1,
-    delta, wait: Math.round(0.03 * fpsec),
-  });
-  // The kick / snare / hat call reads the power that ARRIVED with the hit
-  // (each mel band's rise from just before the onset to just after, scaled
-  // back to real power by the band's width — mel filters are unit-area):
-  // a kick lands most of it under 120 Hz; of the rest, a hat's spectral
-  // centroid sits high (cymbals live above 4 kHz) and a snare's, clap's
-  // or tom's sits low.
-  const classify = (p) => {
-    let total = 0, low = 0, moment = 0;
-    for (let m = 0; m < N_MELS; m++) {
-      let before = Infinity, after = 0;
-      for (let f = Math.max(0, p - 4); f <= p - 1; f++) before = Math.min(before, melLin[f * N_MELS + m]);
-      for (let f = p; f <= Math.min(frames - 1, p + 2); f++) after = Math.max(after, melLin[f * N_MELS + m]);
-      const a = Math.max(0, after - (before === Infinity ? 0 : before)) * width[m];
-      total += a;
-      if (hz[m] < 120) low += a;
-      moment += a * hz[m];
-    }
-    if (!(total > 0)) return 1;
-    if (low / total >= 0.35) return 0;
-    return moment / total >= 4000 ? 2 : 1;
-  };
-  // A ~1 ms RMS envelope of the signal, for refining each hit to its attack
-  // (buckets of `fine` samples; convert through the sample rate, not a
-  // nominal millisecond, or the error grows along the track).
-  const fine = Math.max(1, Math.round(MEL_SR / 1000));
-  const fineSec = fine / MEL_SR;
-  const nFine = Math.floor(y.length / fine);
-  const rms = new Float64Array(nFine);
-  for (let k = 0; k < nFine; k++) {
-    let s = 0;
-    for (let i = 0; i < fine; i++) { const v = y[k * fine + i]; s += v * v; }
-    rms[k] = Math.sqrt(s / fine);
-  }
-  const starts = backtrack(peaks, norm);
-  const hits = [];
-  let lastT = -1;
-  peaks.forEach((p, idx) => {
-    // The flux peaks while the attack is still AHEAD of the frame centre
-    // (the window reaches it first), so the attack lies between the
-    // envelope's rise and half a window past the peak frame. In there,
-    // the onset is where the 1 ms level first climbs a quarter of the way
-    // from the quietest point to the loudest — the start of the rise,
-    // whether the hit is a sample-sharp click or a sine kick swelling
-    // over its first cycle.
-    const t0 = Math.max(starts[idx], p - 1) * hopSec;
-    const k0 = Math.max(0, Math.floor(t0 / fineSec));
-    const k1 = Math.min(nFine - 1, Math.ceil((p * hopSec + ENV_HALF_WINDOW + hopSec) / fineSec));
-    let floorK = k0, floorV = Infinity, peakV = 0;
-    for (let k = k0; k <= k1; k++) if (rms[k] < floorV) { floorV = rms[k]; floorK = k; }
-    for (let k = floorK; k <= k1; k++) if (rms[k] > peakV) peakV = rms[k];
-    const thr = floorV + 0.25 * (peakV - floorV);
-    let bestK = Math.round((p * hopSec + ENV_LEAD) / fineSec);
-    for (let k = floorK; k <= k1; k++) if (rms[k] >= thr) { bestK = k; break; }
-    const t = +(bestK * fineSec).toFixed(4);
-    if (t - lastT < 0.02) return;   // two frames resolving to one attack
-    lastT = t;
-    hits.push([t, +norm[p].toFixed(3), classify(p)]);
-  });
-  return { hits, env: norm, kick, hopSec };
-}
+export function detectHits(samples, sr, { delta = BAND_DELTA } = {}) {
+  const y = resample(samples, sr, A_SR);
+  if (y.length < A_FFT * 4) return null;
+  // What each band's hits are timed on (zero-phase: no delay on the
+  // attack): the kick below 150 Hz; a snare by its wires above 2 kHz, clear
+  // of the pads, chords and voices whose beating partials make a 150 Hz+
+  // level ripple like an attack; a hat above 5 kHz.
+  const bandSignal = [filtfilt(y, 'lp', 150, A_SR), filtfilt(y, 'hp', 2000, A_SR), filtfilt(y, 'hp', 5000, A_SR)];
+  const { odf, dec, frames, hopSec } = bandOnsets(y, filtfilt(y, 'lp', 300, A_SR));
+  const arrival = makeArrival(y, dec);
+  const fps = 1 / hopSec;
+  const deltas = typeof delta === 'number' ? DRUM_BANDS.map(() => delta) : delta;
 
-/** How far the spectral-flux peak leads the attack it reports. The window
- * reaches a transient before its centre does, so the attack can sit up to
- * half a window past the peak frame (ENV_HALF_WINDOW bounds the search);
- * on real drum hits the median is one frame (measured: 9 ms), which is
- * where an unrefined beat time is placed. */
-const ENV_HALF_WINDOW = N_FFT / 2 / MEL_SR;
-const ENV_LEAD = MEL_HOP / MEL_SR;
+  // Each band's local scale: its moving max over ±1.5 s, floored at a
+  // fraction of its typical level so silence and fades don't turn noise
+  // into hits.
+  const scale = odf.map((o) => {
+    const s = movingMax(o, Math.round(1.5 * fps));
+    const floor = Math.max(1e-6, 0.15 * quantile(s, 0.75));
+    for (let i = 0; i < s.length; i++) if (s[i] < floor) s[i] = floor;
+    return s;
+  });
+
+  // Is a candidate this band's drum? Judged on what arrived at its attack
+  // (makeArrival). Each test names the confusion it rules out.
+  const midDensity = (a) => (a.body.rise + a.wires.rise) / (FEATURE_BANDS.wires[1] - FEATURE_BANDS.body[0]);
+  const accept = [
+    // kick: the rise is mostly low — not a snare's or tom's body — and it
+    // decays like a struck drum rather than holding like a bass note
+    (a) => a.low.rise >= 0.3 * (a.low.rise + a.body.rise + a.wires.rise) && a.low.held < 0.85,
+    // snare / clap: wires — broadband noise in 1–5 kHz (a kick's leak has
+    // none; a chord, lead or voice has partials, not a flat rise), about as
+    // dense as anything arriving above 5 kHz (a hat's noise is far denser
+    // up there; a snare with a strong, struck body may be flatter on top —
+    // a chord stab's body holds), a body denser than the hat band, and
+    // struck, not held
+    (a) => a.wires.rise > 0 && a.wires.cover >= 0.4 && a.wires.rise >= 0.005 * a.low.rise &&
+      a.wires.density >= (midDensity(a) >= 3 * a.high.density && a.body.held < 0.3 ? 0.4 : 0.8) * a.high.density &&
+      midDensity(a) >= 1.3 * a.high.density &&
+      (a.body.held * a.body.rise + a.wires.held * a.wires.rise) < 0.7 * (a.body.rise + a.wires.rise),
+    // hat / cymbal: real energy above 5 kHz, denser than whatever arrived
+    // in the mid (a snare's own noise tail reaches up there too)
+    (a) => a.high.rise > 0 && a.high.density >= 0.4 * midDensity(a),
+  ];
+
+  // ~1 ms RMS of each band of the signal, for timing each hit on its attack
+  // (buckets of `fine` samples; converted through the sample rate, not a
+  // nominal millisecond, or the error grows along the track).
+  const fine = Math.max(1, Math.round(A_SR / 1000));
+  const fineSec = fine / A_SR;
+  const nFine = Math.floor(y.length / fine);
+  const rmsOf = (x) => {
+    const r = new Float64Array(nFine);
+    for (let k = 0; k < nFine; k++) {
+      let s = 0;
+      for (let i = 0; i < fine; i++) { const v = x[k * fine + i]; s += v * v; }
+      r[k] = Math.sqrt(s / fine);
+    }
+    return r;
+  };
+  // The kick band's level is a 12 ms peak-hold of |x| instead: a 1 ms RMS
+  // of a 40 Hz bass falls to nothing at every zero crossing, and the
+  // "quietest point" would land after the kick's attack, not before it.
+  const holdOf = (x, sec) => {
+    const r = new Float64Array(nFine), w = Math.max(1, Math.round(sec / fineSec));
+    const m = new Float64Array(nFine);
+    for (let k = 0; k < nFine; k++) {
+      let v = 0;
+      for (let i = 0; i < fine; i++) { const a = Math.abs(x[k * fine + i]); if (a > v) v = a; }
+      m[k] = v;
+    }
+    const held = movingMax(m, w);            // centred ±w …
+    for (let k = 0; k < nFine; k++) r[k] = held[Math.max(0, k - w)];   // … shifted: max over [k−2w, k]
+    return r;
+  };
+
+  const hits = [];
+  for (let b = 0; b < DRUM_BANDS.length; b++) {
+    const o = odf[b], sc = scale[b];
+    const thr = new Float64Array(frames);
+    for (let i = 0; i < frames; i++) thr[i] = deltas[b] * sc[i];
+    const peaks = peakPick(o, {
+      preMax: Math.round(0.02 * fps), postMax: Math.round(0.02 * fps),
+      preAvg: Math.round(0.1 * fps), postAvg: Math.round(0.1 * fps),
+      delta: thr, wait: Math.round(0.03 * fps),
+    });
+    const rms = b === 0 ? holdOf(bandSignal[0], 0.006) : rmsOf(bandSignal[b]);
+    let lastT = -1;
+    for (const p of peaks) {
+      // The attack lies from just before the flux lag ahead of the peak
+      // frame up to the leading edge of its window — and for the kick's long
+      // window, up to half a window before the peak too: a kick swelling in
+      // over a held bass note can peak the flux as late as the window's
+      // centre. In there, the onset is where the band's 1 ms level first
+      // climbs a quarter of the way from the quietest point to the loudest
+      // — the start of the rise, whether the hit is a sample-sharp click or
+      // a sine kick swelling over its first cycle.
+      const lead = b === 0 ? HALF_WIN[0] : 0.005;
+      const k0 = Math.max(0, Math.floor((p * hopSec - lead - A_LAG * hopSec) / fineSec));
+      const k1 = Math.min(nFine - 1, Math.ceil((p * hopSec + HALF_WIN[b] + 2 * hopSec) / fineSec));
+      let floorK = k0, floorV = Infinity, peakV = 0;
+      for (let k = k0; k <= k1; k++) if (rms[k] < floorV) { floorV = rms[k]; floorK = k; }
+      for (let k = floorK; k <= k1; k++) if (rms[k] > peakV) peakV = rms[k];
+      const level = floorV + 0.25 * (peakV - floorV);
+      let bestK = Math.round((p * hopSec + ENV_LEAD) / fineSec);
+      for (let k = floorK; k <= k1; k++) if (rms[k] >= level) { bestK = k; break; }
+      const t = +(bestK * fineSec).toFixed(4);
+      // Is it this band's drum? Judged on the power that arrived at the attack.
+      const strength = Math.min(1, o[p] / sc[p]);
+      if (t - lastT < 0.025) continue;   // two frames resolving to one attack
+      if (!accept[b](arrival(t))) continue;
+      lastT = t;
+      hits.push([t, +Math.max(0.001, strength).toFixed(3), b]);
+    }
+  }
+  hits.sort((a, c) => a[0] - c[0] || a[2] - c[2]);
+
+  // For the beat tracker: the bands' onset functions, each over its own
+  // local scale (so the pulse is followed through quiet passages), hats at
+  // half weight; and the kick band alone.
+  const env = new Float64Array(frames), kick = new Float64Array(frames);
+  const w = [1, 1, 0.5];
+  for (let i = 0; i < frames; i++) {
+    for (let b = 0; b < DRUM_BANDS.length; b++) env[i] += w[b] * Math.min(1, odf[b][i] / scale[b][i]);
+    kick[i] = Math.min(1, odf[0][i] / scale[0][i]);
+  }
+  return { hits, env, kick, hopSec };
+}
 
 /* ---- beat tracking: dynamic programming (librosa.beat.beat_track port) ---
  * Ellis's tracker: a local score (the onset envelope smoothed over a
@@ -620,9 +841,9 @@ export function trackBeatsDP(env, period, { tightness = 100 } = {}) {
  * pulled onto the hits they land on.
  * @returns {{bpm, offset, confidence, hits, beats, beatPhase}|null}
  */
-export function analyzeTrack(samples, sr, { beatsPerBar = 4, minBpm = 70, maxBpm = 180, delta = 0.07 } = {}) {
+export function analyzeTrack(samples, sr, { beatsPerBar = 4, minBpm = 70, maxBpm = 180, delta } = {}) {
   const steady = analyzeBeats(samples, sr, { beatsPerBar, minBpm, maxBpm });
-  const detected = detectHits(samples, sr, { delta });
+  const detected = detectHits(samples, sr, delta == null ? {} : { delta });
   if (!steady && !detected) return null;
   const bpb = Math.max(1, Math.round(beatsPerBar));
   if (!detected) return { ...steady, hits: [], beats: [], beatPhase: 0 };
@@ -653,9 +874,11 @@ export function analyzeTrack(samples, sr, { beatsPerBar = 4, minBpm = 70, maxBpm
     // The "one": kicks (low-band flux) vote by beat position in the bar.
     const votes = new Float64Array(bpb);
     beats.forEach((t, i) => {
+      // The flux peak runs up to half a window ahead of the attack the
+      // beat sits on, so look back that far for the kick.
       const f = Math.round((t - ENV_LEAD) / hopSec);
       let v = 0;
-      for (let d = -1; d <= 2; d++) v = Math.max(v, kick[f + d] ?? 0);
+      for (let d = -Math.ceil(ENV_HALF_WINDOW / hopSec); d <= 2; d++) v = Math.max(v, kick[f + d] ?? 0);
       votes[i % bpb] += v;
     });
     for (let k = 1; k < bpb; k++) if (votes[k] > votes[beatPhase] * 1.02) beatPhase = k;
@@ -698,8 +921,22 @@ export function gridMode(grid) {
 export function activeHits(grid) {
   const band = HIT_BANDS.find((b) => b.id === (grid?.hitBand ?? 'all')) ?? HIT_BANDS[0];
   const min = Number.isFinite(grid?.hitMin) ? grid.hitMin : DEFAULT_HIT_MIN;
-  return (grid?.hits ?? []).filter((h) => h[1] >= min && band.bands.includes(h[2]));
+  const sel = (grid?.hits ?? []).filter((h) => h[1] >= min && band.bands.includes(h[2]));
+  if (band.bands.length < 2) return sel;
+  // Drums that land together are stored once per band; across bands they
+  // are one instant to snap to — the earliest attack, the strongest band.
+  const out = [];
+  for (const h of sel) {
+    const last = out[out.length - 1];
+    if (last && h[0] - last[0] < MERGE_SEC) {
+      if (h[1] > last[1]) out[out.length - 1] = [last[0], h[1], h[2]];
+      continue;
+    }
+    out.push(h);
+  }
+  return out;
 }
+const MERGE_SEC = 0.012;
 
 /** Comp-time geometry of the grid: seconds per beat, and the comp time of a
  * bar line. Null when the grid has no usable tempo or its clip is gone. */
@@ -709,6 +946,43 @@ export function gridGeometry(grid, clip) {
   const beat = 60 / grid.bpm / rate;
   const bar = clip.start + ((grid.offset ?? 0) - (clip.in ?? 0)) / rate;
   return { beat, bar, bpb: Math.max(1, Math.round(grid.beatsPerBar ?? 4)) };
+}
+
+/**
+ * The grid as a clock: comp time ↔ musical position, in beats from the bar
+ * anchor (0 is a bar line, `bpb` the next). Follows the tracked beats —
+ * tempo drift and all, interpolated between beats and extrapolated at their
+ * median period past either end — unless the steady grid is the live mode
+ * or there are no tracked beats. `toComp` maps a SOURCE time (a hit) into
+ * the comp. Null when the grid has no usable tempo or its clip is gone.
+ */
+export function beatClock(grid, clip) {
+  const g = gridGeometry(grid, clip);
+  if (!g) return null;
+  const bpb = g.bpb;
+  const toComp = (src) => srcToComp(clip, src);
+  const beats = grid.beats;
+  if (gridMode(grid) === 'grid' || !(beats?.length >= 2)) {
+    return { bpb, toComp, timeAt: (b) => g.bar + b * g.beat, beatAt: (t) => (t - g.bar) / g.beat };
+  }
+  const n = beats.length;
+  const gaps = beats.slice(1).map((t, i) => t - beats[i]).sort((a, b) => a - b);
+  const period = gaps[Math.floor(gaps.length / 2)] || 60 / (grid.bpm || 120);
+  const phase = (((grid.beatPhase ?? 0) % bpb) + bpb) % bpb;
+  const at = (i) => (i < 0 ? beats[0] + i * period : i >= n ? beats[n - 1] + (i - n + 1) * period : beats[i]);
+  const srcAt = (x) => { const i = Math.floor(x); return at(i) + (x - i) * (at(i + 1) - at(i)); };
+  const idxOf = (s) => {
+    if (s <= beats[0]) return (s - beats[0]) / period;
+    if (s >= beats[n - 1]) return n - 1 + (s - beats[n - 1]) / period;
+    let lo = 0, hi = n - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (beats[mid] <= s) lo = mid; else hi = mid; }
+    return lo + (s - beats[lo]) / (beats[hi] - beats[lo] || period);
+  };
+  return {
+    bpb, toComp,
+    timeAt: (b) => srcToComp(clip, srcAt(b + phase)),
+    beatAt: (t) => idxOf(compToSrc(clip, t)) - phase,
+  };
 }
 
 /** Comp seconds between snap lines at the grid's chosen granularity (for

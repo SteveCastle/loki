@@ -1,0 +1,13 @@
+shaders = 1
+shader0        = grade.slang
+filter_linear0 = true
+scale_type0    = source
+scale0         = 1.0
+wrap_mode0     = clamp_to_edge
+
+# The track grade's 3D LUT as a strip (N tiles of N×N). Studio overrides
+# this per clip with the loaded .cube; the file is a 16³ identity.
+textures         = "LUT"
+LUT              = lut-identity.png
+LUT_linear       = true
+LUT_wrap_mode    = clamp_to_edge
