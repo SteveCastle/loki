@@ -27,18 +27,30 @@ trap "rm -rf $TEMP_DIR" EXIT
 
 # --- FFmpeg ---
 # Success means "downloaded AND is a real zip" — the block-page failure mode
-# returns 200 with HTML, so integrity comes from unzip -t, not the HTTP code.
+# returns 200 with HTML, so integrity comes from listing the zip, not the HTTP code.
+# Zip tools: unzip when the shell has it, else Windows' own bsdtar (System32,
+# Windows 10+), which reads zips. The windows-latest runner's Git Bash dropped
+# unzip in late 2026, and Git Bash's own tar is GNU tar, which can't read zips.
+WIN_TAR="${SYSTEMROOT:-C:/Windows}/System32/tar.exe"
+zip_test() {
+  if command -v unzip >/dev/null 2>&1; then unzip -tq "$1" >/dev/null
+  else "$WIN_TAR" -tf "$1" >/dev/null; fi
+}
+zip_extract() {
+  if command -v unzip >/dev/null 2>&1; then unzip -q "$1" -d "$2"
+  else "$WIN_TAR" -xf "$1" -C "$2"; fi
+}
 fetch_ffmpeg() {
   echo "Downloading FFmpeg from: $1"
   curl -fL --retry 3 --retry-delay 5 "$1" -o "$TEMP_DIR/ffmpeg.zip" &&
-    unzip -tq "$TEMP_DIR/ffmpeg.zip" >/dev/null
+    zip_test "$TEMP_DIR/ffmpeg.zip"
 }
 if ! fetch_ffmpeg "$FFMPEG_URL"; then
   echo "Primary FFmpeg source failed or served a non-zip; trying fallback..."
   fetch_ffmpeg "$FFMPEG_FALLBACK_URL"
 fi
 echo "Extracting FFmpeg..."
-unzip -q "$TEMP_DIR/ffmpeg.zip" -d "$TEMP_DIR"
+zip_extract "$TEMP_DIR/ffmpeg.zip" "$TEMP_DIR"
 cp "$TEMP_DIR"/ffmpeg-*/bin/ffmpeg.exe "$SCRIPT_DIR/"
 cp "$TEMP_DIR"/ffmpeg-*/bin/ffprobe.exe "$SCRIPT_DIR/"
 
