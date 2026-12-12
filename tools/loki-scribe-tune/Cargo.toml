@@ -1,0 +1,38 @@
+[package]
+name = "loki-scribe-tune"
+version = "0.1.0"
+edition = "2021"
+default-run = "loki-scribe-tune"
+
+[[bin]]
+name = "loki-scribe-tune"
+path = "src/main.rs"
+
+[[bin]]
+name = "scribe_tune_check"
+path = "src/bin/scribe_tune_check.rs"
+
+[dependencies]
+# the Qwen4 engine (GGUF loader, quantized linears, CUDA layer and kernels, tokenizer, chat template, LoRA loader)
+loki-scribe = { path = "../loki-scribe" }
+# the same driver bindings loki-scribe uses (pinned host memory for the saved block inputs)
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12060"] }
+half = "2.7"
+serde_json = "1"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+clap = { version = "4", features = ["derive"] }
+ctrlc = "3"
+
+[build-dependencies]
+anyhow = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 1
+
+[profile.dev]
+opt-level = 1

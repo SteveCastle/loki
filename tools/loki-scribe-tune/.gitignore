@@ -1,0 +1,8 @@
+# build output, model weights, reference dumps, generated results
+target/
+models/
+out/
+*.part
+*.safetensors
+*.bin
+__pycache__/
