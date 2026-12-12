@@ -6,6 +6,7 @@ pub mod decoder;
 pub mod engine;
 pub mod gguf;
 pub mod iq_tables;
+pub mod lora;
 pub mod model;
 pub mod models;
 pub mod ops;

@@ -54,6 +54,33 @@ the folder above a quant folder (F16 preferred) unless `--mmproj` says otherwise
 A 27B Q4_K_M needs ~17 GB of VRAM for the weights plus ~0.3 GB per concurrent request (DeltaNet state + KV cache
 for its context): 24 GB cards run 8 requests at once.
 
+## LoRAs (Qwen4)
+
+`--lora FILE[:SCALE]` (repeatable) applies a LoRA to the Qwen4 trunk at runtime, on the quantized GGUF as it is:
+`y = W x + SCALE * (alpha / r) * B (A x)`, never merged into the weights. The file is safetensors in the **GGUF tensor
+layout** (the layout the native trainer writes and llama.cpp's adapter loader matches by name): `blk.{L}.{NAME}.lora_a`
+`[r, K]` and `blk.{L}.{NAME}.lora_b` `[N, r]` (BF16, F16 or F32), `NAME` the base weight's name without `.weight`
+(merged / V-head-reordered rows exactly as in the base file), metadata `lora_alpha` (default: the rank). Targets: any
+projection that runs through the dense linear path: `attn_q`, `attn_k`, `attn_v`, `attn_output` (full attention),
+`attn_qkv_gate`, `ssm_beta_alpha`, `ssm_out` (DeltaNet), and also `indexer.q_proj` / `indexer.k_proj`,
+`ffn_{gate,up,down}_shexp`, `hc_{attn,ffn}_down_inject` / `hc_{attn,ffn}_up`, `ple_key` / `ple_value`. Every tensor's name
+and shape is checked against the base GGUF before anything is applied (one-line error naming the tensor and the
+expected shape); routed experts (`ffn_*_exps`), the router, norms and the MTP block (`blk.{n_layer}`) are refused.
+
+Several LoRAs stack: per projection their ranks are concatenated (zero-padded to a multiple of 8) with
+`SCALE * alpha / r` folded into B, kept in bf16 (A `[R, K]`, B `[N, R]`). Prefill (the bf16 tensor-core path) adds
+two GEMMs per projection: `t = x A^T` (bf16), then `out += t B^T` through the GEMM's add-residual epilogue on the f32
+output. Decode and speculative verification (<= 8 rows, the q8 GEMV path) add one `k_lora_gemv` launch (t from the
+f32 rows into shared memory, then `out += t B^T`) per group of projections reading the same rows. The MTP draft head stays the base model's; the trunk that verifies its drafts carries
+the LoRA, so the text with and without `--draft` is the same. Without `--lora` nothing changes (one pointer check per
+projection). A `--worker` keeps the base model loaded and swaps LoRAs per request (`--lora` in a request's args;
+`{"cmd": "warm", "lora": [...]}` preloads); a set equal to the current one is not reloaded.
+
+Cost on an RTX 4090 (Qwen4-35B-A3B IQ4_XS + Q8_0 MTP head, rank 16 on all 130 attention / DeltaNet projections,
+28.6 MB, loaded in ~0.1 s): a 9,043-token prompt prefills in 10.3-10.5 s with or without it (~870 tokens/s, within 2%);
+plain decoding 18.4 -> 19.4 ms/step (54 -> 52 tokens/s, ~5%: decode is launch-bound, so the projections that share an
+input share one `k_lora_gemv` launch, 80 extra launches per step); with MTP drafting 79 -> 78 tokens/s.
+
 ## Batching
 
 Every input image is its own request. Requests are scheduled continuously: up to `--parallel` (default 8) are
@@ -89,6 +116,14 @@ answer's own earlier text by more than `--dry-allowed-length` tokens loses `mult
 uses `--temp 0.2 --dry-multiplier 0.8 --dry-allowed-length 16`: a manga page that greedy decoding looped on to 2048
 tokens finished on its own at ~400.
 
+`--dry-range N` lets DRY also match the last N prompt tokens, for long-form writing that is fed its own earlier text
+(a section written after the previous section's ending): without it the model can copy that ending back. Keep N to
+the carried-over text (e.g. 200), so an outline or instructions in the prompt are not penalised, and leave it at 0 for
+rewrites, summaries and transcription, which should reuse the source's wording. `--dry-breakers` takes a JSON array
+of strings a repeat may not extend across (special tokens and images always break); it is empty by default because a
+newline breaker would let the one-line transcription loop above through. llama.cpp's chat set is
+`'["\n", ":", "\"", "*"]'`. Every sampling setting can also be given per request in `--batch` / serve JSON lines.
+
 ## Verification
 
 `src/bin/scribe_check.rs` (developer checks, needs a GPU and a model): `tokenize` (ids, compared against
@@ -103,6 +138,16 @@ for token. The tokenizer (`qwen4` = the qwen35 split with whole-word lookups) ma
 blocks in block order and lists the tail ascending, so a run is deterministic and a row that sees every block reads
 exactly what the dense path reads (speculative verify rows on either side of the 2051-cell switch agree with plain
 decoding).
+LoRAs (`ref/make_test_lora.py` writes random test LoRAs with the reference safetensors writer): `lora-op MODEL
+LORA[:SCALE]...` runs one projection of every kind in the file on the prefill GEMM path (160 rows) and the decode
+GEMV path (1 / 5 / 8 rows) against `x (W_deq + sum s (alpha/r) B A)^T` in f64 (several files stack): the LoRA delta
+matches to ~2e-3 relative RMS on the GEMM path (bf16 operands; tolerance 1e-2) and ~5e-7 on the GEMV path (f32 rows,
+bf16 weights), the whole output to ~2e-3 / ~4e-3 (the base weight's own bf16 / q8-activation rounding); grouped decode
+launches equal separate ones bit for bit. `lora MODEL LORA ZERO_B_LORA` checks on the loaded model that a LoRA with
+B = 0 and a LoRA at scale 0 give logits bit-identical to none (both paths), that the prefill and GEMV paths agree as
+well with the LoRA as without (mean max |dp| over 8 prompts 0.039 vs 0.032; at this level the model is chaotic: the
+same LoRA at scale 1.01 moves max |dp| by 0.024 on average, through MoE routing flips), and that greedy text with MTP
+drafting equals plain decoding with the LoRA (1 and 2 requests at once).
 `cargo test --test tokenizer` runs llama.cpp's qwen35 tokenizer fixtures (GPU-free).
 
 Environment: `LOKI_SCRIBE_MODEL` (default model), `LOKI_MODELS`, `LOKI_MODELS_DOWNLOAD`, `LOKI_PROFILE=1`

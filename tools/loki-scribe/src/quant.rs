@@ -241,6 +241,8 @@ pub struct Linear {
     pub w: Tensor,
     pub n: usize,
     pub k: usize,
+    /// A LoRA applied on top (Qwen4 trunk projections, set by `Qwen4Model::set_loras`; see lora.rs)
+    pub lora: std::cell::RefCell<Option<crate::lora::LoraW>>,
 }
 
 impl Linear {
@@ -272,7 +274,7 @@ impl Linear {
         if kind != Kind::Bf16 {
             ensure!(k % 256 == 0 || (kind == Kind::Q80 && k % 32 == 0), "{name}: K={k} is not a multiple of the block size");
         }
-        Ok(Linear { kind, w, n, k })
+        Ok(Linear { kind, w, n, k, lora: Default::default() })
     }
 
     pub fn bytes(&self) -> usize {
@@ -289,7 +291,7 @@ impl Linear {
         let w = Tensor::zeros(dev, DType::U8, &[n * rb])?;
         dev.dtod(w.ptr, self.w.ptr, self.n * rb)?;
         let w = if self.kind == Kind::Bf16 { Tensor { buf: w.buf, ptr: w.ptr, dtype: DType::BF16, shape: vec![n, self.k] } } else { w };
-        Ok(Linear { kind: self.kind, w, n, k: self.k })
+        Ok(Linear { kind: self.kind, w, n, k: self.k, lora: self.lora })
     }
 
     /// Bytes of one weight row on the GPU.

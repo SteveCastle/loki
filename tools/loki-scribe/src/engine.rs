@@ -47,8 +47,31 @@ pub struct Sampling {
     pub dry_multiplier: f32,
     pub dry_base: f32,
     pub dry_allowed_length: usize,
+    /// DRY also matches against the last `dry_range` tokens of the prompt (0 = the answer only).
+    /// Off by default: a rewrite or summary should be free to reuse its source's wording.
+    pub dry_range: usize,
+    /// DRY sequence breakers: a repeat never extends across a token containing one of these
+    /// (nor across special tokens or images). Empty by default: a breaker such as a newline would
+    /// also stop DRY from catching a line repeated over and over (the usual transcription loop).
+    /// `default_dry_breakers()` is llama.cpp's chat set, for dialogue with recurring labels.
+    pub dry_breakers: Vec<String>,
     pub seed: u64,
 }
+
+/// llama.cpp's DRY sequence breakers (opt-in here; see `Sampling::dry_breakers`).
+pub fn default_dry_breakers() -> Vec<String> {
+    ["\n", ":", "\"", "*"].iter().map(|s| s.to_string()).collect()
+}
+
+/// Per-request DRY state: the prompt tail it matches against and the breaker tokens.
+#[derive(Clone, Default)]
+pub struct DryState {
+    pub ctx: Vec<u32>,
+    pub breaks: Arc<std::collections::HashSet<u32>>,
+}
+
+/// Image rows in the DRY context: never equal to a token, and a breaker.
+const DRY_GAP: u32 = u32::MAX;
 
 #[derive(Clone, Debug)]
 pub struct Params {
@@ -102,6 +125,7 @@ struct Active {
     last: u32,
     generated: Vec<u32>,
     seen: std::collections::HashSet<u32>,
+    dry: DryState,
     prompt_tokens: usize,
     rng: u64,
     started: Instant,
@@ -143,12 +167,20 @@ pub struct Engine {
     think_end: u32,
     /// tokens the MTP head drafts per step (0 = plain decoding); set per run
     pub draft: std::cell::Cell<usize>,
+    /// DRY breaker token sets, by breaker list (computed once per list from the vocabulary)
+    dry_breaks: std::cell::RefCell<Vec<(Vec<String>, Arc<std::collections::HashSet<u32>>)>>,
 }
 
 impl Engine {
     pub fn load(model_path: &Path, mmproj: Option<&Path>, mtp: &MtpSource, max_ctx: usize) -> Result<Engine> {
         let dev = crate::worker::device()?;
         crate::ops::init(&dev)?;
+        Self::load_on(dev, model_path, mmproj, mtp, max_ctx)
+    }
+
+    /// `load` on a given device (`ops::init` already run on it), e.g. one carrying another crate's kernels too
+    /// (loki-scribe-tune trains on the engine's model and generates previews with the engine in the same process).
+    pub fn load_on(dev: Arc<crate::cuda::Device>, model_path: &Path, mmproj: Option<&Path>, mtp: &MtpSource, max_ctx: usize) -> Result<Engine> {
         let t0 = Instant::now();
         let g = Arc::new(Gguf::open(model_path)?);
         let tok = Tokenizer::from_gguf(&g)?;
@@ -195,10 +227,46 @@ impl Engine {
             }
         }
         let think_end = tok.special("</think>")?;
-        Ok(Engine { stats: Default::default(), model, vision, tok, name, stops, think_end, draft: std::cell::Cell::new(3) })
+        Ok(Engine { stats: Default::default(), model, vision, tok, name, stops, think_end, draft: std::cell::Cell::new(3), dry_breaks: Default::default() })
     }
 
     /// The prompt pieces and per-image token counts of a job (images already prepared).
+    /// The breaker token set for a breaker list: special tokens plus every token whose text contains a breaker.
+    fn dry_breaker_set(&self, breakers: &[String]) -> Arc<std::collections::HashSet<u32>> {
+        if let Some((_, set)) = self.dry_breaks.borrow().iter().find(|(b, _)| b.as_slice() == breakers) {
+            return set.clone();
+        }
+        let pats: Vec<&[u8]> = breakers.iter().map(|b| b.as_bytes()).filter(|b| !b.is_empty()).collect();
+        let mut set: std::collections::HashSet<u32> = self.tok.specials.values().copied().collect();
+        for id in 0..self.tok.vocab_size() as u32 {
+            let b = self.tok.token_bytes(id);
+            if pats.iter().any(|p| b.windows(p.len()).any(|w| w == *p)) {
+                set.insert(id);
+            }
+        }
+        let set = Arc::new(set);
+        self.dry_breaks.borrow_mut().push((breakers.to_vec(), set.clone()));
+        set
+    }
+
+    /// DRY state for a request: breakers, and the prompt tail when `dry_range` > 0.
+    fn dry_state(&self, s: &Sampling, pieces: &[Piece]) -> DryState {
+        if s.dry_multiplier <= 0.0 {
+            return DryState::default();
+        }
+        let mut ctx = Vec::new();
+        if s.dry_range > 0 {
+            for p in pieces.iter().rev() {
+                if ctx.len() >= s.dry_range {
+                    break;
+                }
+                ctx.push(match p { Piece::Tok(t) => *t, Piece::Image(_) => DRY_GAP });
+            }
+            ctx.reverse();
+        }
+        DryState { ctx, breaks: self.dry_breaker_set(&s.dry_breakers) }
+    }
+
     pub fn build(&self, job: &Job, images: &[Prepared]) -> Result<Vec<Piece>> {
         if !images.is_empty() && self.vision.is_none() {
             bail!("this model has no vision projector (mmproj); it cannot read images");
@@ -410,6 +478,7 @@ impl Engine {
                 eprintln!("  first token {:>7} p={:.4} {:?}", i, ((lg[i] - mx) as f64).exp() / z, self.tok.decode(&[i as u32]));
             }
         }
+        let dry = self.dry_state(&job.params.sampling, &pieces);
         let mut a = Active {
             rng: job.params.sampling.seed ^ (job.index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
             job,
@@ -418,11 +487,12 @@ impl Engine {
             last: 0,
             generated: Vec::new(),
             seen: Default::default(),
+            dry,
             prompt_tokens: n_rows,
             started,
             mtp,
         };
-        let t = sample(&logits[..self.model.output_n()], &a.job.params.sampling, &a.seen, &a.generated, &mut a.rng);
+        let t = sample(&logits[..self.model.output_n()], &a.job.params.sampling, &a.seen, &a.generated, &a.dry, &mut a.rng);
         a.push(t);
         crate::info!("[{}] prompt {} tokens{} -> generating", a.job.input.as_deref().or(a.job.id.as_deref()).unwrap_or("request"), n_rows, if images.is_empty() { String::new() } else { format!(" ({} image(s))", images.len()) });
         Ok(Admit::Started(a))
@@ -490,7 +560,7 @@ impl Engine {
                 a.mtp_note(a.last, [a.next_pos; 3], cell, &h[r * hcw..(r + 1) * hcw]);
             }
             a.next_pos += 1;
-            let t = sample(&logits[r * v..(r + 1) * v], &a.job.params.sampling, &a.seen, &a.generated, &mut a.rng);
+            let t = sample(&logits[r * v..(r + 1) * v], &a.job.params.sampling, &a.seen, &a.generated, &a.dry, &mut a.rng);
             a.push(t);
             // generation progress for callers that show it (the final count is logged when the sequence finishes)
             if a.generated.len() % PROGRESS_EVERY == 0 && !self.is_done(a) {
@@ -612,7 +682,7 @@ impl Engine {
             let mut keep = 0;
             for j in 0..t_n {
                 let r = si * t_n + j;
-                let t = sample(&logits[r * v..(r + 1) * v], &a.job.params.sampling, &a.seen, &a.generated, &mut a.rng);
+                let t = sample(&logits[r * v..(r + 1) * v], &a.job.params.sampling, &a.seen, &a.generated, &a.dry, &mut a.rng);
                 a.push(t);
                 keep = j + 1;
                 if j == k || t != drafts[si][j] || self.stops.contains(&t) || a.generated.len() >= a.job.params.max_tokens {
@@ -760,25 +830,37 @@ fn next_u64(s: &mut u64) -> u64 {
 /// Longest repeat DRY looks at: beyond it the penalty has long saturated.
 const DRY_MAX_MATCH: usize = 256;
 
-/// DRY penalties for the next token, from the answer so far: for every earlier
-/// occurrence of the last token, the length of the run ending there that equals
-/// the run ending now; the token that followed it would extend that repeat.
-pub fn dry_penalties(history: &[u32], s: &Sampling) -> Vec<(u32, f32)> {
-    let n = history.len();
-    if s.dry_multiplier <= 0.0 || n < 2 {
+/// DRY penalties for the next token. The sequence is the prompt tail in `dry.ctx` (empty unless
+/// `dry_range` > 0) followed by the answer so far: for every earlier occurrence of the last token,
+/// the length of the run ending there that equals the run ending now (never extending across a
+/// breaker); the token that followed it would extend that repeat.
+pub fn dry_penalties(history: &[u32], dry: &DryState, s: &Sampling) -> Vec<(u32, f32)> {
+    if s.dry_multiplier <= 0.0 || (history.is_empty() && dry.ctx.is_empty()) {
         return Vec::new();
     }
-    let last = history[n - 1];
+    let joined;
+    let seq: &[u32] = if dry.ctx.is_empty() {
+        history
+    } else {
+        joined = [dry.ctx.as_slice(), history].concat();
+        &joined
+    };
+    let n = seq.len();
+    let is_break = |t: u32| t == DRY_GAP || dry.breaks.contains(&t);
+    let last = seq[n - 1];
+    if n < 2 || is_break(last) {
+        return Vec::new();
+    }
     let mut longest: std::collections::HashMap<u32, usize> = Default::default();
     for i in 0..n - 1 {
-        if history[i] != last {
+        if seq[i] != last || seq[i + 1] == DRY_GAP {
             continue;
         }
         let mut len = 1;
-        while len < DRY_MAX_MATCH && len <= i && history[i - len] == history[n - 1 - len] {
+        while len < DRY_MAX_MATCH && len <= i && seq[i - len] == seq[n - 1 - len] && !is_break(seq[i - len]) {
             len += 1;
         }
-        let e = longest.entry(history[i + 1]).or_insert(0);
+        let e = longest.entry(seq[i + 1]).or_insert(0);
         *e = (*e).max(len);
     }
     longest
@@ -789,9 +871,9 @@ pub fn dry_penalties(history: &[u32], s: &Sampling) -> Vec<(u32, f32)> {
 }
 
 /// Pick the next token: penalties, then greedy (temperature 0) or top-k / top-p / min-p sampling.
-pub fn sample(logits: &[f32], s: &Sampling, seen: &std::collections::HashSet<u32>, history: &[u32], rng: &mut u64) -> u32 {
-    // penalties touch only the tokens generated so far
-    let dry = dry_penalties(history, s);
+pub fn sample(logits: &[f32], s: &Sampling, seen: &std::collections::HashSet<u32>, history: &[u32], dry: &DryState, rng: &mut u64) -> u32 {
+    // repeat/presence penalties touch only the tokens generated so far; DRY may also see the prompt tail
+    let dry = dry_penalties(history, dry, s);
     let mut owned;
     let logits: &[f32] = if dry.is_empty() && (seen.is_empty() || (s.repeat_penalty == 1.0 && s.presence_penalty == 0.0)) {
         logits
@@ -881,14 +963,46 @@ mod dry_tests {
     use super::*;
 
     fn s(allowed: usize) -> Sampling {
-        Sampling { temperature: 0.2, top_k: 20, top_p: 0.8, min_p: 0.0, presence_penalty: 0.0, repeat_penalty: 1.0, dry_multiplier: 0.8, dry_base: 1.75, dry_allowed_length: allowed, seed: 0 }
+        Sampling { temperature: 0.2, top_k: 20, top_p: 0.8, min_p: 0.0, presence_penalty: 0.0, repeat_penalty: 1.0, dry_multiplier: 0.8, dry_base: 1.75, dry_allowed_length: allowed, dry_range: 0, dry_breakers: Vec::new(), seed: 0 }
+    }
+
+    fn none() -> DryState {
+        DryState::default()
+    }
+
+    #[test]
+    fn prompt_tail_counts_when_in_range() {
+        // the prompt ended with the line [5 6 7 8 9]; the answer starts it again: 5 6 7 8 -> 9
+        let ctx = vec![1, 5, 6, 7, 8, 9, 2];
+        let h = [5u32, 6, 7, 8];
+        assert!(dry_penalties(&h, &none(), &s(2)).is_empty(), "answer alone has no repeat");
+        let d = DryState { ctx, breaks: Default::default() };
+        let p = dry_penalties(&h, &d, &s(2));
+        assert!(p.iter().any(|&(t, x)| t == 9 && x > 0.8), "{p:?}");
+    }
+
+    #[test]
+    fn breakers_cut_repeats() {
+        // 9 is a breaker (a newline): "1 2 3 9 1 2 3" repeats only within the line, not across it
+        let h = [4u32, 1, 2, 3, 9, 4, 1, 2, 3];
+        let brk = DryState { ctx: vec![], breaks: Arc::new([9u32].into_iter().collect()) };
+        let with = dry_penalties(&h, &brk, &s(2)).iter().find(|(t, _)| *t == 9).map(|x| x.1).unwrap();
+        let without = dry_penalties(&h, &none(), &s(2)).iter().find(|(t, _)| *t == 9).map(|x| x.1).unwrap();
+        assert!((with - without).abs() < 1e-6, "match ends before the breaker either way: {with} {without}");
+        // the last token itself a breaker: nothing to extend
+        assert!(dry_penalties(&[1, 9, 1, 9], &brk, &s(1)).is_empty());
+        // a repeat spanning the breaker is cut at it
+        let h2 = [1u32, 2, 9, 3, 4, 7, 1, 2, 9, 3, 4];
+        let cut = dry_penalties(&h2, &brk, &s(2)).iter().find(|(t, _)| *t == 7).map(|x| x.1).unwrap();
+        let full = dry_penalties(&h2, &none(), &s(2)).iter().find(|(t, _)| *t == 7).map(|x| x.1).unwrap();
+        assert!(full > cut * 5.0, "{full} vs {cut}");
     }
 
     #[test]
     fn short_recurring_pieces_are_free() {
         // "A: x \n A: y \n A:" -> extending "A:" with the next token is a 2-token repeat
         let h = [1, 2, 10, 9, 1, 2, 11, 9, 1, 2];
-        assert!(dry_penalties(&h, &s(4)).is_empty());
+        assert!(dry_penalties(&h, &none(), &s(4)).is_empty());
     }
 
     #[test]
@@ -896,11 +1010,11 @@ mod dry_tests {
         // the line [1 2 3 9] three times, then 1 2 3: the next 9 extends a 14-token repeat
         let line = [1u32, 2, 3, 9];
         let mut h: Vec<u32> = line.iter().cycle().take(15).copied().collect();
-        let p = dry_penalties(&h, &s(8));
+        let p = dry_penalties(&h, &none(), &s(8));
         let nine = p.iter().find(|(t, _)| *t == 9).map(|x| x.1).unwrap();
         assert!(nine > 0.8, "{nine}");
         h.extend_from_slice(&[9, 1, 2, 3]);
-        let more = dry_penalties(&h, &s(8)).iter().find(|(t, _)| *t == 9).map(|x| x.1).unwrap();
+        let more = dry_penalties(&h, &none(), &s(8)).iter().find(|(t, _)| *t == 9).map(|x| x.1).unwrap();
         assert!(more > nine * 9.0, "penalty grows with the repeat: {nine} -> {more}");
     }
 
@@ -908,6 +1022,6 @@ mod dry_tests {
     fn off_by_default() {
         let mut x = s(2);
         x.dry_multiplier = 0.0;
-        assert!(dry_penalties(&[1, 2, 1, 2, 1, 2], &x).is_empty());
+        assert!(dry_penalties(&[1, 2, 1, 2, 1, 2], &none(), &x).is_empty());
     }
 }

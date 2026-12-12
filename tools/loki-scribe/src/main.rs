@@ -3,6 +3,7 @@ use anyhow::{bail, ensure, Context, Result};
 use clap::{CommandFactory, Parser};
 use loki_scribe::chat::{self, Think};
 use loki_scribe::engine::{self, Engine, Job, Output, Params, Sampling};
+use loki_scribe::lora::LoraSpec;
 use loki_scribe::{models, worker};
 use serde_json::json;
 use std::io::{BufRead, Read};
@@ -16,6 +17,19 @@ INPUTS
   --batch FILE reads one JSON request per line (`-` = stdin, read as it arrives, so a caller can keep queueing):
     {\"id\": \"a1\", \"prompt\": \"...\", \"images\": [\"x.jpg\"], \"system\": \"...\", \"max_tokens\": 300, \"think\": \"off\",
      \"temperature\": 0.7, \"seed\": 1}   (missing fields take the command-line values; \"text\" is appended to the prompt)
+    Sampling fields too: top_k, top_p, min_p, presence_penalty, repeat_penalty, dry_multiplier, dry_base,
+    dry_allowed_length, dry_range, dry_breakers.
+
+REPETITION
+  Long answers can fall into loops. --dry-multiplier 0.8 (DRY, as in llama.cpp) penalises a token that would
+  extend a repeat of the answer's own text past --dry-allowed-length tokens, growing with the repeat, while
+  short recurring pieces (names, labels, list markers) stay free below the allowed length. --dry-breakers
+  '[\"\\n\", \":\", \"\\\"\", \"*\"]' (llama.cpp's chat set) stops repeats at those characters, but also lets a line
+  repeated over and over through, so it is off by default. --dry-range N also matches the last N prompt tokens: use it
+  when the prompt carries the model's own earlier writing (a section after the previous one's ending); leave
+  it at 0 when the answer should reuse the prompt's wording (rewrites, summaries, OCR). Recommended for long
+  writing: --temp 0.8 --dry-multiplier 0.8, plus --dry-range covering just the carried-over text (e.g. 200 for the
+  previous section's ending), so the outline or instructions in the prompt are not penalised.
 
 OUTPUT
   stdout: the answer text. Several results print as `### <input>` sections; with --json one JSON object per result:
@@ -40,6 +54,15 @@ MODELS
   the model or in an MTP folder there or one up (unsloth's MTP/ folder: the updated head, Q8_0 preferred), else the
   model's own; --mtp FILE / own / none picks it, --draft 0 turns drafting off.
 
+LORAS
+  --lora FILE[:SCALE] (repeatable; Qwen4 only) applies a LoRA to the trunk without merging it: y = W x + SCALE *
+  (alpha / r) * B (A x), SCALE default 1. The file is safetensors in the GGUF tensor layout: blk.N.NAME.lora_a [r, K]
+  and blk.N.NAME.lora_b [N, r] (BF16/F16/F32), NAME = the base weight without .weight (attn_q, attn_k, attn_v,
+  attn_output, attn_qkv_gate, ssm_beta_alpha, ssm_out; also indexer.q_proj/k_proj, ffn_*_shexp, hc_*_down_inject/up,
+  ple_key/value), metadata lora_alpha (default: the rank). Every tensor is checked against the model; routed experts
+  (ffn_*_exps) and the MTP block are refused. Several LoRAs stack. The MTP draft head stays base, and the verified
+  text is the same as with --draft 0. A worker keeps the model loaded and swaps LoRAs per request.
+
 EXAMPLES
   loki-scribe photo.jpg                                       describe a picture
   loki-scribe -p \"Transcribe all text in the image.\" --json *.png     a batch, one JSON line each
@@ -48,7 +71,8 @@ EXAMPLES
   loki-scribe --think high -p \"Is this chart misleading? Why?\" chart.png
   generate-requests | loki-scribe --batch - --json > results.jsonl     a long-running queue
   loki-scribe --model JonathanColetti/Qwen3.8-27B-Uncensored-GGUF -p hi   another qwen35 GGUF (downloaded if missing)
-  loki-scribe --model unsloth/Qwen4-35B-A3B-GGUF:UD-Q3_K_XL photo.jpg    Qwen4 (the quant that fits 24 GB)";
+  loki-scribe --model unsloth/Qwen4-35B-A3B-GGUF:UD-Q3_K_XL photo.jpg    Qwen4 (the quant that fits 24 GB)
+  loki-scribe --model qwen4-35b --lora voice.safetensors:0.8 -p \"Write a reply.\"   a Qwen4 LoRA at 0.8";
 
 #[derive(Parser, Clone, Debug)]
 #[command(name = "loki-scribe", version, about = "Image -> text and text -> text with Qwen3.5/3.8 and Qwen4 GGUF models (standalone CUDA engine)", after_help = AFTER_HELP)]
@@ -107,7 +131,8 @@ struct Cli {
     #[arg(long, default_value_t = 1.0)]
     repeat_penalty: f32,
     /// DRY loop guard: penalty scale for a token that would extend a repeat of the answer's
-    /// own earlier text (0 = off; 0.8 is typical). Leaves short recurring pieces alone
+    /// own earlier text (0 = off; 0.8 is typical, recommended for long-form writing). Leaves short
+    /// recurring pieces alone
     #[arg(long, default_value_t = 0.0)]
     dry_multiplier: f32,
     /// DRY: growth of the penalty per token of repeat past the allowed length
@@ -116,6 +141,16 @@ struct Cli {
     /// DRY: repeats up to this many tokens are free
     #[arg(long, default_value_t = 2)]
     dry_allowed_length: usize,
+    /// DRY: also match the last N prompt tokens (0 = the answer only). For long-form writing fed
+    /// its own earlier text (a section after the previous one's ending, a continuation), e.g. 4096;
+    /// leave 0 for rewrites, summaries and transcriptions, which should reuse the source's wording
+    #[arg(long, default_value_t = 0)]
+    dry_range: usize,
+    /// DRY sequence breakers, a JSON array of strings: a repeat never extends across a token
+    /// containing one (or a special token or image). Default none, so a line repeated over and over
+    /// is still caught; llama.cpp's chat set is '["\n", ":", "\"", "*"]'
+    #[arg(long, default_value = "[]")]
+    dry_breakers: String,
     /// Random seed
     #[arg(long, default_value_t = 0)]
     seed: u64,
@@ -141,6 +176,10 @@ struct Cli {
     /// Tokens the MTP head drafts per step (0 = plain decoding; used with 1 or 2 requests decoding at once)
     #[arg(long, default_value_t = 3)]
     draft: usize,
+    /// Apply a LoRA (repeatable, stacked): FILE or FILE:SCALE. Qwen4 only; safetensors with
+    /// blk.N.NAME.lora_a [r, K] / .lora_b [N, r] named after the GGUF weights (see LORAS below)
+    #[arg(long = "lora", value_name = "FILE[:SCALE]")]
+    loras: Vec<String>,
     /// Context limit per request (prompt + answer)
     #[arg(long, default_value_t = 16384)]
     ctx: usize,
@@ -189,6 +228,8 @@ fn params(cli: &Cli) -> Result<Params> {
             dry_multiplier: cli.dry_multiplier,
             dry_base: cli.dry_base,
             dry_allowed_length: cli.dry_allowed_length.max(1),
+            dry_range: cli.dry_range,
+            dry_breakers: parse_breakers(&cli.dry_breakers).context("--dry-breakers")?,
             seed: cli.seed,
         },
         min_image_tokens: cli.min_image_tokens,
@@ -232,11 +273,31 @@ fn batch_job(line: &str, index: usize, base: &Job) -> Result<Job> {
     if let Some(s) = v.get("seed").and_then(|x| x.as_u64()) {
         j.params.sampling.seed = s;
     }
+    let sp = &mut j.params.sampling;
+    let f = |k: &str| v.get(k).and_then(|x| x.as_f64()).map(|x| x as f32);
+    let u = |k: &str| v.get(k).and_then(|x| x.as_u64()).map(|x| x as usize);
+    if let Some(x) = u("top_k") { sp.top_k = x; }
+    if let Some(x) = f("top_p") { sp.top_p = x; }
+    if let Some(x) = f("min_p") { sp.min_p = x; }
+    if let Some(x) = f("presence_penalty") { sp.presence_penalty = x; }
+    if let Some(x) = f("repeat_penalty") { sp.repeat_penalty = x; }
+    if let Some(x) = f("dry_multiplier") { sp.dry_multiplier = x; }
+    if let Some(x) = f("dry_base") { sp.dry_base = x; }
+    if let Some(x) = u("dry_allowed_length") { sp.dry_allowed_length = x.max(1); }
+    if let Some(x) = u("dry_range") { sp.dry_range = x; }
+    if let Some(a) = v.get("dry_breakers") {
+        sp.dry_breakers = serde_json::from_value(a.clone()).with_context(|| format!("batch line {}: dry_breakers must be an array of strings", index + 1))?;
+    }
     ensure!(!j.prompt.trim().is_empty() || !j.images.is_empty(), "batch line {}: no prompt and no images", index + 1);
     if j.prompt.trim().is_empty() {
         j.prompt = DEFAULT_IMAGE_PROMPT.to_string();
     }
     Ok(j)
+}
+
+/// --dry-breakers: a JSON array of strings.
+fn parse_breakers(s: &str) -> Result<Vec<String>> {
+    serde_json::from_str(s).with_context(|| format!("want a JSON array of strings, got {s:?}"))
 }
 
 const DEFAULT_IMAGE_PROMPT: &str = "Describe this image in detail.";
@@ -250,6 +311,15 @@ fn main() {
         }
         std::process::exit(1);
     }
+}
+
+/// --lora values -> specs (the files must exist).
+fn lora_specs(args: &[String]) -> Result<Vec<LoraSpec>> {
+    let specs: Vec<LoraSpec> = args.iter().map(|s| LoraSpec::parse(s)).collect::<Result<_>>()?;
+    for s in &specs {
+        ensure!(s.path.is_file(), "LoRA {} not found", s.path.display());
+    }
+    Ok(specs)
 }
 
 fn model_key(model: &Path, mmproj: Option<&Path>, mtp: &models::MtpSource, ctx: usize) -> String {
@@ -274,7 +344,13 @@ fn run(argv: Vec<String>) -> Result<()> {
                 let mmproj = models::resolve_mmproj(base.mmproj.as_deref(), &model)?;
                 let mtp = models::resolve_mtp(base.mtp.as_deref(), &model)?;
                 let key = model_key(&model, mmproj.as_deref(), &mtp, base.ctx);
-                worker::load(&key, &model, || Engine::load(&model, mmproj.as_deref(), &mtp, base.ctx)).map(|_| ())
+                let eng = worker::load(&key, &model, || Engine::load(&model, mmproj.as_deref(), &mtp, base.ctx))?;
+                // {"cmd": "warm", "lora": ["FILE[:SCALE]", ...]} also applies LoRAs (default: the command line's)
+                let loras: Vec<String> = match req.get("lora").and_then(|l| l.as_array()) {
+                    Some(a) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+                    None => base.loras.clone(),
+                };
+                eng.model.set_loras(&lora_specs(&loras)?)
             },
             custom: None,
         });
@@ -325,6 +401,7 @@ fn run(argv: Vec<String>) -> Result<()> {
     let model = models::resolve_model(cli.model.as_deref())?;
     let mmproj = models::resolve_mmproj(cli.mmproj.as_deref(), &model)?;
     let mtp = models::resolve_mtp(cli.mtp.as_deref(), &model)?;
+    let loras = lora_specs(&cli.loras)?;
 
     // the jobs
     let positional = cli.batch.is_none();
@@ -386,6 +463,8 @@ fn run(argv: Vec<String>) -> Result<()> {
     let key = model_key(&model, mmproj.as_deref(), &mtp, cli.ctx);
     let eng = worker::load(&key, &model, || Engine::load(&model, mmproj.as_deref(), &mtp, cli.ctx))?;
     eng.draft.set(cli.draft);
+    // always set: a resident model (worker) still carries the previous request's LoRAs
+    eng.model.set_loras(&loras)?;
     let model_name = if eng.name.is_empty() { model.file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { eng.name.clone() };
 
     // output

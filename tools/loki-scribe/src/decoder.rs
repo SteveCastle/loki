@@ -125,6 +125,15 @@ impl Decoder {
         }
     }
 
+    /// Apply LoRAs (stacked) from the next forward on, replacing the previous set; none = the base model. Qwen4 only.
+    pub fn set_loras(&self, specs: &[crate::lora::LoraSpec]) -> Result<()> {
+        match self {
+            Decoder::Qwen4(m) => m.set_loras(specs),
+            Decoder::Qwen35(_) if specs.is_empty() => Ok(()),
+            Decoder::Qwen35(_) => bail!("--lora needs a Qwen4 (qwen4exp) model; this one is qwen35"),
+        }
+    }
+
     /// The MTP draft head, when one is loaded (Qwen4).
     pub fn mtp_model(&self) -> Option<&qwen4::Qwen4Model> {
         match self {

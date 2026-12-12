@@ -13,6 +13,7 @@
 //! decode = up to 8 sequences, one row each, through the q8 GEMV kernels.
 use crate::cuda::{Arg, Device};
 use crate::gguf::{GgmlType, Gguf};
+use crate::lora::{self, LoraSpec};
 use crate::model::{bytes_of, MAX_BATCH, PROF};
 use crate::ops::{self, view, view_at, Epi};
 use crate::quant::{self, Act, Linear};
@@ -178,7 +179,7 @@ impl Config {
         }
         Ok(c)
     }
-    fn hcw(&self) -> usize {
+    pub fn hcw(&self) -> usize {
         self.hc * self.n_embd
     }
     pub fn is_attn(&self, l: usize) -> bool {
@@ -187,10 +188,10 @@ impl Config {
     pub fn conv_ch(&self) -> usize {
         2 * self.n_kgroup * self.d_state + self.d_inner
     }
-    fn n_attn(&self) -> usize {
+    pub fn n_attn(&self) -> usize {
         (0..self.n_layer).filter(|&l| self.is_attn(l)).count()
     }
-    fn n_gdn(&self) -> usize {
+    pub fn n_gdn(&self) -> usize {
         self.n_layer - self.n_attn()
     }
     /// Cells a sparse query reads at most: the top blocks plus its tail.
@@ -201,47 +202,47 @@ impl Config {
 
 /// One hyper-connection mixer: grouped RMSNorm, low-rank gate (and per-stream inject weights), mean of the gated
 /// streams.
-struct HcMix {
-    norm: Tensor,
+pub struct HcMix {
+    pub norm: Tensor,
     /// [hc_lr (+ hc inject rows), padded to a multiple of 8] x hc*E
-    down: Linear,
+    pub down: Linear,
     /// hc*E x hc_lr
-    up: Linear,
-    inject: bool,
+    pub up: Linear,
+    pub inject: bool,
 }
 
-enum Mixer {
+pub enum Mixer {
     Attn { q: Linear, k: Linear, v: Linear, o: Linear, q_norm: Tensor, k_norm: Tensor, iq: Linear, ik: Linear, iq_norm: Tensor, ik_norm: Tensor, idx: usize },
     Gdn { qkvz: Linear, ba: Linear, conv: Tensor, dt: Tensor, a: Tensor, norm: Tensor, out: Linear, idx: usize },
 }
 
-struct Moe {
+pub struct Moe {
     /// router, transposed: f32 [E, n_expert]
-    router_t: Tensor,
-    sh_gate: Tensor,
-    gate: Linear,
-    up: Linear,
-    down: Linear,
-    sg: Linear,
-    su: Linear,
-    sd: Linear,
+    pub router_t: Tensor,
+    pub sh_gate: Tensor,
+    pub gate: Linear,
+    pub up: Linear,
+    pub down: Linear,
+    pub sg: Linear,
+    pub su: Linear,
+    pub sd: Linear,
 }
 
-struct Ple {
-    key: Linear,
-    value: Linear,
-    norm_key: Tensor,
-    norm_query: Tensor,
-    norm_conv: Tensor,
-    conv: Tensor,
+pub struct Ple {
+    pub key: Linear,
+    pub value: Linear,
+    pub norm_key: Tensor,
+    pub norm_query: Tensor,
+    pub norm_conv: Tensor,
+    pub conv: Tensor,
 }
 
-struct Layer {
-    hc_attn: HcMix,
-    hc_ffn: HcMix,
-    mixer: Mixer,
-    moe: Moe,
-    ple: Option<Ple>,
+pub struct Layer {
+    pub hc_attn: HcMix,
+    pub hc_ffn: HcMix,
+    pub mixer: Mixer,
+    pub moe: Moe,
+    pub ple: Option<Ple>,
 }
 
 impl Layer {
@@ -404,18 +405,21 @@ struct Scratch {
 pub struct Qwen4Model {
     pub dev: Arc<Device>,
     pub cfg: Config,
-    g: Arc<Gguf>,
-    layers: Vec<Layer>,
-    head: HcMix,
-    output: Linear,
-    embd_ty: GgmlType,
-    ple_ty: GgmlType,
+    pub g: Arc<Gguf>,
+    pub layers: Vec<Layer>,
+    pub head: HcMix,
+    pub output: Linear,
+    pub embd_ty: GgmlType,
+    pub ple_ty: GgmlType,
     sc: std::cell::RefCell<Option<Scratch>>,
     mtp: Option<Mtp>,
     snaps: std::cell::RefCell<Option<Snaps>>,
     /// keep the trunk's last residual rows (`last_h`) after each forward, for the MTP block
     capture_h: std::cell::Cell<bool>,
     last_h: std::cell::RefCell<Vec<f32>>,
+    /// the LoRAs applied to the trunk (`set_loras`): their key, and the prefill path's t = x A^T scratch (bf16)
+    lora_key: std::cell::RefCell<String>,
+    lora_t: std::cell::RefCell<Option<Tensor>>,
     pub max_ctx: usize,
     pub vram_bytes: usize,
 }
@@ -566,6 +570,8 @@ impl Qwen4Model {
             snaps: std::cell::RefCell::new(None),
             capture_h: std::cell::Cell::new(false),
             last_h: std::cell::RefCell::new(Vec::new()),
+            lora_key: Default::default(),
+            lora_t: Default::default(),
             max_ctx,
             vram_bytes: vram,
         })
@@ -765,7 +771,7 @@ impl Qwen4Model {
     }
 
     /// Interleaved M-RoPE (cos, sin) for 32 frequency pairs of one position (t, h, w).
-    fn rope_row(&self, p: [i64; 3], out: &mut [f32]) {
+    pub fn rope_row(&self, p: [i64; 3], out: &mut [f32]) {
         let c = &self.cfg;
         let half = c.rope_dims / 2;
         let [s0, s1, s2] = c.sections;
@@ -790,18 +796,24 @@ impl Qwen4Model {
     /// PLE input rows for the new rows of one sequence: f32 [rows, heads*head_dim], gathered from the table by the
     /// n-gram hash (an EOS, or the start of the sequence, cuts the n-gram; the row's own EOS does not).
     fn ple_rows(&self, s: &SeqState, n_new: usize, out: &mut [f32]) -> Result<()> {
-        let p = self.cfg.ple.as_ref().unwrap();
+        self.ple_rows_of(&s.toks, n_new, out)
+    }
+
+    /// `ple_rows` for the last `n_new` of a sequence's row tokens `toks` (its whole history so far).
+    pub fn ple_rows_of(&self, toks: &[u32], n_new: usize, out: &mut [f32]) -> Result<()> {
+        let p = self.cfg.ple.as_ref().context("the model has no PLE layer")?;
         let t = self.g.tensor("per_layer_token_embd.weight")?;
         let data = self.g.data(t);
         let hd = p.head_dim;
-        let base = s.toks.len() - n_new;
+        ensure!(n_new <= toks.len() && out.len() >= n_new * p.heads * hd, "PLE rows: {n_new} of {} tokens", toks.len());
+        let base = toks.len() - n_new;
         let mut ctx = vec![0u64; p.ngram];
         for i in 0..n_new {
             let at = base + i;
-            ctx[0] = s.toks[at] as u64;
+            ctx[0] = toks[at] as u64;
             let mut cut = false;
             for back in 1..p.ngram {
-                let tk = if cut || at < back { None } else { Some(s.toks[at - back]) };
+                let tk = if cut || at < back { None } else { Some(toks[at - back]) };
                 cut = cut || tk.is_none() || tk == Some(p.eos);
                 ctx[back] = if cut { p.eos as u64 } else { tk.unwrap() as u64 };
             }
@@ -1016,8 +1028,7 @@ impl Qwen4Model {
                     let ld = cc + c.d_inner;
                     let qz = view(&sc.big, DType::F32, &[rows, ld]);
                     let bab = view(&sc.ab, DType::F32, &[rows, 2 * hv]);
-                    self.lin(&sc, qkvz, &a, rows, &qz)?;
-                    self.lin(&sc, ba, &a, rows, &bab)?;
+                    self.lin_many(&sc, &[(qkvz, &qz), (ba, &bab)], &a, rows)?;
                     // ab: the joint [beta|alpha] rows, then beta and alpha split out of them
                     let be = view_at(&sc.ab, 2 * rows * hv, DType::F32, &[rows, hv]);
                     let al = view_at(&sc.ab, 3 * rows * hv, DType::F32, &[rows, hv]);
@@ -1088,10 +1099,7 @@ impl Qwen4Model {
         let vv = view_at(&sc.kk, rows * hk * hd, DType::F32, &[rows, hk * hd]);
         let iqv = view(&sc.iq, DType::F32, &[rows, c.idx_heads * 128]);
         let ikv = view(&sc.ik, DType::F32, &[rows, 128]);
-        self.lin(sc, q, a, rows, &qg)?;
-        self.lin(sc, k, a, rows, &kk)?;
-        self.lin(sc, v, a, rows, &vv)?;
-        self.lin(sc, iq, a, rows, &iqv)?;
+        self.lin_many(sc, &[(q, &qg), (k, &kk), (v, &vv), (iq, &iqv)], a, rows)?;
         self.lin(sc, ik, a, rows, &ikv)?;
         let tab = |base: u64| base + (idx * t.s_n * 8) as u64;
         let (kps, vps) = (tab(t.k), tab(t.v));
@@ -1491,6 +1499,37 @@ impl Qwen4Model {
     }
 
     fn lin(&self, sc: &Scratch, l: &Linear, src: &Src, rows: usize, out: &Tensor) -> Result<()> {
+        self.lin_base(sc, l, src, rows, out)?;
+        // a LoRA on this projection: out += B (A x), unmerged (lora.rs)
+        let lw = l.lora.borrow();
+        let Some(lw) = lw.as_ref() else { return Ok(()) };
+        PROF.time(&self.dev, "lora", || match src {
+            Src::Gemv(a) => lw.gemv(&self.dev, a.x, rows, out),
+            Src::Gemm(xb) => {
+                let tb = self.lora_t.borrow();
+                lw.gemm(&self.dev, &view(xb, DType::BF16, &[rows, l.k]), rows, out, tb.as_ref().context("LoRA scratch missing")?)
+            }
+        })
+    }
+
+    /// `lin` for several projections of the same operand; decoding, their LoRAs share one launch.
+    fn lin_many(&self, sc: &Scratch, items: &[(&Linear, &Tensor)], src: &Src, rows: usize) -> Result<()> {
+        let Src::Gemv(a) = src else {
+            return items.iter().try_for_each(|(l, out)| self.lin(sc, l, src, rows, out));
+        };
+        for (l, out) in items {
+            self.lin_base(sc, l, src, rows, out)?;
+        }
+        let guards: Vec<_> = items.iter().map(|(l, _)| l.lora.borrow()).collect();
+        let group: Vec<(&lora::LoraW, &Tensor)> = guards.iter().zip(items).filter_map(|(g, (_, out))| g.as_ref().map(|w| (w, *out))).collect();
+        if group.is_empty() {
+            return Ok(());
+        }
+        PROF.time(&self.dev, "lora", || group.chunks(lora::MAX_GROUP).try_for_each(|g| lora::gemv_many(&self.dev, a.x, rows, g)))
+    }
+
+    /// The base product out = src . W^T.
+    fn lin_base(&self, sc: &Scratch, l: &Linear, src: &Src, rows: usize, out: &Tensor) -> Result<()> {
         let cat = match (src, l.n) {
             (Src::Gemv(_), n) if n == self.cfg.vocab => "lm_head",
             (Src::Gemv(_), _) => "gemv",
@@ -1505,5 +1544,123 @@ impl Qwen4Model {
                 PROF.time(&self.dev, "gemm_mma", || ops::gemm_bf16(&self.dev, &a, &w, None, ops::Act::None, Epi::Store, &o))
             }
         })
+    }
+
+    /// The trunk projection `blk.{l}.{name}.weight` a LoRA can target (every one that goes through `lin`).
+    fn lora_target(&self, l: usize, name: &str) -> Result<&Linear> {
+        let c = &self.cfg;
+        if l >= c.n_layer {
+            ensure!(l != c.n_layer || c.nextn == 0, "blk.{l}.{name}: LoRAs on the MTP block (blk.{l}) are not supported; the draft head stays the base model's");
+            bail!("blk.{l}.{name}: the model has {} layers (blk.0 .. blk.{})", c.n_layer, c.n_layer - 1);
+        }
+        if name.ends_with("_exps") {
+            bail!("blk.{l}.{name}: LoRAs on the routed experts (ffn_*_exps) are not supported yet");
+        }
+        let layer = &self.layers[l];
+        let hit = match (name, &layer.mixer) {
+            ("attn_q", Mixer::Attn { q, .. }) => Some(q),
+            ("attn_k", Mixer::Attn { k, .. }) => Some(k),
+            ("attn_v", Mixer::Attn { v, .. }) => Some(v),
+            ("attn_output", Mixer::Attn { o, .. }) => Some(o),
+            ("indexer.q_proj", Mixer::Attn { iq, .. }) => Some(iq),
+            ("indexer.k_proj", Mixer::Attn { ik, .. }) => Some(ik),
+            ("attn_qkv_gate", Mixer::Gdn { qkvz, .. }) => Some(qkvz),
+            ("ssm_beta_alpha", Mixer::Gdn { ba, .. }) => Some(ba),
+            ("ssm_out", Mixer::Gdn { out, .. }) => Some(out),
+            ("ffn_gate_shexp", _) => Some(&layer.moe.sg),
+            ("ffn_up_shexp", _) => Some(&layer.moe.su),
+            ("ffn_down_shexp", _) => Some(&layer.moe.sd),
+            ("hc_attn_down_inject", _) => Some(&layer.hc_attn.down),
+            ("hc_attn_up", _) => Some(&layer.hc_attn.up),
+            ("hc_ffn_down_inject", _) => Some(&layer.hc_ffn.down),
+            ("hc_ffn_up", _) => Some(&layer.hc_ffn.up),
+            ("ple_key", _) => layer.ple.as_ref().map(|p| &p.key),
+            ("ple_value", _) => layer.ple.as_ref().map(|p| &p.value),
+            _ => None,
+        };
+        match hit {
+            Some(lin) => Ok(lin),
+            None if self.g.has(&format!("blk.{l}.{name}.weight")) => bail!("blk.{l}.{name}.weight is not a projection loki-scribe applies LoRAs to (attention: attn_q/k/v/output, indexer.q_proj/k_proj; DeltaNet: attn_qkv_gate, ssm_beta_alpha, ssm_out; ffn_*_shexp, hc_*_down_inject/up, ple_key/value)"),
+            None => bail!("blk.{l}.{name}: the model has no weight blk.{l}.{name}.weight (layer {l} is {})", if self.cfg.is_attn(l) { "a full-attention layer" } else { "a DeltaNet layer" }),
+        }
+    }
+
+    fn trunk_linears(&self) -> Vec<&Linear> {
+        let mut v: Vec<&Linear> = Vec::new();
+        for l in &self.layers {
+            v.extend([&l.hc_attn.down, &l.hc_attn.up, &l.hc_ffn.down, &l.hc_ffn.up, &l.moe.sg, &l.moe.su, &l.moe.sd]);
+            match &l.mixer {
+                Mixer::Attn { q, k, v: vv, o, iq, ik, .. } => v.extend([q, k, vv, o, iq, ik]),
+                Mixer::Gdn { qkvz, ba, out, .. } => v.extend([qkvz, ba, out]),
+            }
+            if let Some(p) = &l.ple {
+                v.extend([&p.key, &p.value]);
+            }
+        }
+        v
+    }
+
+    /// Apply these LoRAs (FILE[:SCALE], stacked) to the trunk from the next forward on, replacing any applied before
+    /// (none: back to the base model). Every tensor is checked against the base weights first; on an error no LoRA
+    /// stays applied. A set equal to the current one (same files, sizes, times and scales) is kept as it is.
+    pub fn set_loras(&self, specs: &[LoraSpec]) -> Result<()> {
+        let key = lora::key(specs);
+        if *self.lora_key.borrow() == key {
+            return Ok(());
+        }
+        for l in self.trunk_linears() {
+            *l.lora.borrow_mut() = None;
+        }
+        *self.lora_t.borrow_mut() = None;
+        self.lora_key.borrow_mut().clear();
+        if specs.is_empty() {
+            return Ok(());
+        }
+        let t0 = std::time::Instant::now();
+        let files: Vec<lora::LoraFile> = specs.iter().map(|s| lora::read(&s.path)).collect::<Result<_>>()?;
+        // pieces per target linear, in file order
+        let mut groups: std::collections::BTreeMap<(usize, String), Vec<(usize, usize)>> = Default::default();
+        for (fi, f) in files.iter().enumerate() {
+            let p = f.path.display();
+            for (pi, pr) in f.pairs.iter().enumerate() {
+                let m = format!("blk.{}.{}", pr.layer, pr.name);
+                let lin = self.lora_target(pr.layer, &pr.name).with_context(|| format!("LoRA {p}"))?;
+                let (gn, gk) = self.g.tensor(&format!("{m}.weight"))?.rows_cols();
+                ensure!(pr.k == gk && lin.k == gk, "LoRA {p}: {m}.lora_a is [{}, {}], the base weight {m}.weight takes K = {gk} (want [r, {gk}])", pr.r, pr.k);
+                ensure!(pr.n == gn && lin.n >= gn, "LoRA {p}: {m}.lora_b is [{}, {}], the base weight {m}.weight has N = {gn} rows (want [{gn}, r])", pr.n, pr.r);
+                groups.entry((pr.layer, pr.name.clone())).or_default().push((fi, pi));
+            }
+        }
+        let mut built: Vec<(&Linear, lora::LoraW)> = Vec::with_capacity(groups.len());
+        let mut rmax = 0;
+        for ((l, name), ps) in &groups {
+            let lin = self.lora_target(*l, name)?;
+            let pieces: Vec<(&[f32], &[f32], usize, f32)> = ps
+                .iter()
+                .map(|&(fi, pi)| {
+                    let pr = &files[fi].pairs[pi];
+                    (&pr.a[..], &pr.b[..], pr.r, specs[fi].scale * files[fi].ratio(pr))
+                })
+                .collect();
+            let n_real = files[ps[0].0].pairs[ps[0].1].n;
+            let w = lora::LoraW::build(&self.dev, &pieces, lin.k, n_real, lin.n).with_context(|| format!("LoRA blk.{l}.{name}"))?;
+            rmax = rmax.max(w.r);
+            built.push((lin, w));
+        }
+        let t_gemm = Tensor::new(&self.dev, DType::BF16, &[PREFILL_CHUNK * rmax])?;
+        let bytes: usize = built.iter().map(|(_, w)| w.bytes()).sum();
+        let n = built.len();
+        for (lin, w) in built {
+            *lin.lora.borrow_mut() = Some(w);
+        }
+        *self.lora_t.borrow_mut() = Some(t_gemm);
+        *self.lora_key.borrow_mut() = key;
+        for (s, f) in specs.iter().zip(&files) {
+            let ranks: std::collections::BTreeSet<usize> = f.pairs.iter().map(|p| p.r).collect();
+            let alpha = f.alpha.map(|a| a.to_string()).unwrap_or_else(|| "= rank".into());
+            crate::info!("lora {} x{}: {} projections, rank {}, alpha {alpha}", s.path.file_name().unwrap_or_default().to_string_lossy(), s.scale, f.pairs.len(), ranks.iter().map(|r| r.to_string()).collect::<Vec<_>>().join("/"));
+        }
+        crate::info!("loras ready: {n} projections, {:.1} MB, {:.2}s", bytes as f64 / 1e6, t0.elapsed().as_secs_f64());
+        Ok(())
     }
 }
