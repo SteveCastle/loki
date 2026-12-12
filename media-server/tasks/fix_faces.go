@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -572,7 +573,8 @@ func buildFixFacesArgs(p fixFacesParams, video, regionsFile, reference, output s
 }
 
 func fixFacesOutputName(input string) string {
-	return strings.TrimSuffix(filepath.Base(input), filepath.Ext(input)) + "_faces.mp4"
+	base := path.Base(slashKey(input)) // a worker's Windows path on a Linux server too
+	return strings.TrimSuffix(base, path.Ext(base)) + "_faces.mp4"
 }
 
 func fixFacesTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {

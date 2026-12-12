@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -154,7 +155,8 @@ func buildUpscaleArgs(p upscaleParams, input, output, promptFile string) []strin
 
 // upscaleOutputName is the result's file name: the video's, with the size.
 func upscaleOutputName(input, size string) string {
-	stem := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input))
+	base := path.Base(slashKey(input)) // a worker's Windows path on a Linux server too
+	stem := strings.TrimSuffix(base, path.Ext(base))
 	return stem + "_" + size + ".mp4"
 }
 

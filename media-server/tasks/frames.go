@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -211,7 +212,8 @@ var digitRuns = regexp.MustCompile(`\d+`)
 // run of three or more digits standing as a word of its own (a year earlier
 // in the name stays).
 func framesStem(first string) string {
-	stem := strings.TrimSuffix(filepath.Base(first), filepath.Ext(first))
+	base := path.Base(slashKey(first)) // a worker's Windows path on a Linux server too
+	stem := strings.TrimSuffix(base, path.Ext(base))
 	isSep := func(b byte) bool { return strings.IndexByte("_-. ", b) >= 0 }
 	isDigit := func(b byte) bool { return b >= '0' && b <= '9' }
 	for end := len(stem); end > 0; end-- {
@@ -244,7 +246,7 @@ func concatList(frames []string, fps float64) string {
 	var b strings.Builder
 	b.WriteString("ffconcat version 1.0\n")
 	quote := func(p string) string {
-		return "'" + strings.ReplaceAll(filepath.ToSlash(p), "'", `'\''`) + "'"
+		return "'" + strings.ReplaceAll(slashKey(p), "'", `'\''`) + "'"
 	}
 	for _, f := range frames {
 		fmt.Fprintf(&b, "file %s\nduration %s\n", quote(f), formatFloatArg(1/fps))
