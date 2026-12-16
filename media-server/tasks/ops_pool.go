@@ -203,6 +203,9 @@ func registerAutotagItemOp() {
 	RegisterItemOp(ItemOp{
 		ID:   "autotag",
 		Name: "Auto Tag (ONNX)",
+		// Skip anything that isn't image-like or a video container (audio
+		// files and the like fail at decode with "unknown format").
+		Applies: extAppliesFn(append(append([]string{}, imageExts...), videoExts...)...),
 		Concurrency: func() int {
 			workers, _ := ResolveAutotagResources()
 			return workers
