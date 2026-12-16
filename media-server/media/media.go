@@ -2217,6 +2217,7 @@ func InitializeSchema(db *sql.DB) error {
 			hash TEXT,
 			width INTEGER,
 			height INTEGER,
+			mtime INTEGER,
 			CONSTRAINT MEDIA_PK PRIMARY KEY ("path")
 		)
 	`)
@@ -2228,6 +2229,12 @@ func InitializeSchema(db *sql.DB) error {
 	// (errors fire when the column already exists — same pattern as the
 	// category migrations above).
 	_, _ = db.Exec(`ALTER TABLE media ADD COLUMN battles INTEGER`)
+
+	// mtime is the file's last-modified time (ms since epoch), captured at
+	// ingest and repairable via the "Modified Time" process op. It powers the
+	// viewer's "date" sort, which previously fell back to tag-assignment or a
+	// zero timestamp.
+	_, _ = db.Exec(`ALTER TABLE media ADD COLUMN mtime INTEGER`)
 
 	// Create battle table — append-only log of battle-mode votes. The elo
 	// column on media is a derived cache; this log is the source of truth,

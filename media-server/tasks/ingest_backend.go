@@ -128,7 +128,7 @@ func ingestBackendTaskWithOptions(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mu
 		default:
 		}
 
-		batch.Add(f.Path, f.Size)
+		batch.Add(f.Path, f.Size, int64(f.MtimeMs))
 		insertedFiles = append(insertedFiles, f.Path)
 		// Progress counts stored files, so it moves with each flush.
 		if batch.Full() {

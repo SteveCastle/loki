@@ -328,6 +328,25 @@ func (b *S3Backend) Exists(ctx context.Context, p string) (bool, error) {
 	return false, fmt.Errorf("s3: exists %q: %w", p, err)
 }
 
+func (b *S3Backend) Stat(ctx context.Context, p string) (float64, int64, error) {
+	out, err := b.client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(b.bucket),
+		Key:    aws.String(b.pathToKey(p)),
+	})
+	if err != nil {
+		return 0, 0, fmt.Errorf("s3: stat %q: %w", p, err)
+	}
+	var mtimeMs float64
+	if out.LastModified != nil {
+		mtimeMs = float64(out.LastModified.UnixMilli())
+	}
+	var size int64
+	if out.ContentLength != nil {
+		size = *out.ContentLength
+	}
+	return mtimeMs, size, nil
+}
+
 // isAPIError extracts a smithy.APIError from err if one is present.
 func isAPIError(err error, target *smithy.APIError) bool {
 	// Walk the error chain.

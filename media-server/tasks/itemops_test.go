@@ -37,7 +37,8 @@ func setupItemOpsDB(t *testing.T) *sql.DB {
 		width INTEGER,
 		height INTEGER,
 		description TEXT,
-		transcript TEXT
+		transcript TEXT,
+		mtime INTEGER
 	)`); err != nil {
 		t.Fatal(err)
 	}
@@ -408,6 +409,13 @@ func (f *fakeS3Backend) MediaURL(path string) (string, error) { return path, nil
 func (f *fakeS3Backend) Exists(ctx context.Context, path string) (bool, error) {
 	_, ok := f.files[path]
 	return ok, nil
+}
+func (f *fakeS3Backend) Stat(ctx context.Context, path string) (float64, int64, error) {
+	data, ok := f.files[path]
+	if !ok {
+		return 0, 0, fmt.Errorf("no such object: %s", path)
+	}
+	return 0, int64(len(data)), nil
 }
 func (f *fakeS3Backend) Contains(path string) bool { return strings.HasPrefix(path, "s3://tb/") }
 func (f *fakeS3Backend) Root() storage.Entry {

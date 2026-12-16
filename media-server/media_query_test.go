@@ -345,3 +345,29 @@ func TestSortItemsByScore(t *testing.T) {
 		}
 	}
 }
+
+func TestQueryKeepsTagDateSeparateFromModifiedTime(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	for _, stmt := range []string{
+		"INSERT INTO media (path, mtime) VALUES ('stamped', 1700000000123)",
+		"INSERT INTO media_tag_by_category (media_path, tag_label, category_label, time_stamp, created_at) VALUES ('stamped', 'test-mtime', 'c', 0, 1600000000)",
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q, params := BuildMediaQuery([]Predicate{{Type: "tag", Value: "test-mtime"}}, "AND")
+	rows, err := db.Query(q, params...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal("missing tagged row")
+	}
+	it, err := scanQueryItem(rows)
+	if err != nil || it.MtimeMs != 1600000000 || it.ModifiedMs != 1700000000123 {
+		t.Fatalf("item = %+v, err = %v", it, err)
+	}
+}

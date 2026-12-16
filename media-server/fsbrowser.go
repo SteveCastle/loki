@@ -9,6 +9,7 @@ import (
 
 	"github.com/stevecastle/shrike/media"
 	"github.com/stevecastle/shrike/storage"
+	"github.com/stevecastle/shrike/tasks"
 )
 
 type fsEntry struct {
@@ -217,11 +218,11 @@ func insertBulkMediaPaths(db *sql.DB, files []fsScanFile) {
 	if err != nil {
 		return
 	}
-	// Backfill size on conflict: rows ingested before sizes flowed through the
-	// storage layer (S3 roots especially) sit at NULL/0 and self-heal on browse.
-	stmt, err := tx.Prepare(`INSERT INTO media (path, size) VALUES (?, ?)
-		ON CONFLICT(path) DO UPDATE SET size = excluded.size
-		WHERE excluded.size > 0 AND (media.size IS NULL OR media.size = 0)`)
+	// The shared upsert backfills size and keeps mtime current on conflict:
+	// rows ingested before those values flowed through the storage layer (S3
+	// roots especially) sit at NULL/0 and self-heal on browse, and a file
+	// modified since its last listing moves in the viewer's date sort.
+	stmt, err := tx.Prepare(tasks.MediaUpsertSQL)
 	if err != nil {
 		tx.Rollback()
 		return
@@ -230,7 +231,7 @@ func insertBulkMediaPaths(db *sql.DB, files []fsScanFile) {
 
 	inserted := int64(0)
 	for _, f := range files {
-		if res, err := stmt.Exec(f.Path, f.Size); err == nil {
+		if res, err := stmt.Exec(f.Path, f.Size, int64(f.MtimeMs)); err == nil {
 			if n, err := res.RowsAffected(); err == nil {
 				inserted += n
 			}

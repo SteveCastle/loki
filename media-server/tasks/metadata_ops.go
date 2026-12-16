@@ -71,6 +71,19 @@ func hasExistingDimensions(db *sql.DB, path string) (bool, error) {
 	return width.Valid && height.Valid, nil
 }
 
+// hasExistingMtime reports whether media.mtime already holds a real timestamp,
+// so the "Modified Time" op can skip it without --overwrite.
+func hasExistingMtime(db *sql.DB, path string) (bool, error) {
+	var mtime sql.NullInt64
+	if err := db.QueryRow(`SELECT mtime FROM media WHERE path = ?`, path).Scan(&mtime); err != nil {
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+	return mtime.Valid && mtime.Int64 > 0, nil
+}
+
 func updateMediaMetadata(db *sql.DB, path, metadataType, value string) error {
 	query := fmt.Sprintf(`UPDATE media SET %s = ? WHERE path = ?`, metadataType)
 	_, err := db.Exec(query, value, path)

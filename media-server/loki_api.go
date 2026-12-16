@@ -223,7 +223,7 @@ func lokiMediaHandler(deps *Dependencies) http.HandlerFunc {
 			rows, err := deps.DB.QueryContext(r.Context(), `
 				SELECT m.path, '' AS tag_label, '' AS category_label,
 					0 AS weight, 0 AS time_stamp, 0 AS created_at,
-					m.height, m.width, m.elo, m.battles
+					m.height, m.width, m.elo, m.battles, COALESCE(m.mtime, 0)
 				FROM media m ORDER BY m.path`)
 			if err != nil {
 				httpError(w, err.Error(), http.StatusInternalServerError)
@@ -253,7 +253,7 @@ func lokiMediaHandler(deps *Dependencies) http.HandlerFunc {
 			query = fmt.Sprintf(`
 				SELECT mtbc.media_path, mtbc.tag_label, mtbc.category_label,
 					mtbc.weight, mtbc.time_stamp, mtbc.created_at,
-					m.height, m.width, m.elo, m.battles
+					m.height, m.width, m.elo, m.battles, COALESCE(m.mtime, 0)
 				FROM media_tag_by_category mtbc
 				LEFT JOIN media m ON m.path = mtbc.media_path
 				WHERE mtbc.tag_label IN (%s)
@@ -265,7 +265,7 @@ func lokiMediaHandler(deps *Dependencies) http.HandlerFunc {
 			query = fmt.Sprintf(`
 				SELECT mtbc.media_path, mtbc.tag_label, mtbc.category_label,
 					mtbc.weight, mtbc.time_stamp, mtbc.created_at,
-					m.height, m.width, m.elo, m.battles
+					m.height, m.width, m.elo, m.battles, COALESCE(m.mtime, 0)
 				FROM media_tag_by_category mtbc
 				LEFT JOIN media m ON m.path = mtbc.media_path
 				WHERE mtbc.tag_label IN (%s)
@@ -292,7 +292,7 @@ func lokiMediaSearchHandler(deps *Dependencies) http.HandlerFunc {
 
 		query := `SELECT m.path, '' AS tag_label, '' AS category_label,
 			0 AS weight, 0 AS time_stamp, 0 AS created_at,
-			m.height, m.width, m.elo, m.battles
+			m.height, m.width, m.elo, m.battles, COALESCE(m.mtime, 0)
 			FROM media m WHERE m.description LIKE ? ORDER BY m.path`
 		rows, err := deps.DB.QueryContext(r.Context(), query, "%"+req.Description+"%")
 		if err != nil {
@@ -492,13 +492,13 @@ func resolveFilterPaths(deps *Dependencies, preds []Predicate, mode string) (tas
 	defer rows.Close()
 	allow := tasks.PathSet{}
 	for rows.Next() {
-		// Same 9-column positional scan as the result loop; only path is kept.
+		// Same 10-column positional scan as the result loop; only path is kept.
 		var path string
 		var elo, weight, timeStamp sql.NullFloat64
 		var height, width, createdAt, battles sql.NullInt64
 		var tagLabel sql.NullString
 		if err := rows.Scan(&path, &elo, &height, &width,
-			&weight, &tagLabel, &timeStamp, &createdAt, &battles); err != nil {
+			&weight, &tagLabel, &timeStamp, &createdAt, &battles, new(int64)); err != nil {
 			continue
 		}
 		allow[path] = struct{}{}

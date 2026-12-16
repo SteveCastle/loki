@@ -304,6 +304,12 @@ func (f *scanFakeS3) MediaURL(p string) (string, error) { return p, nil }
 func (f *scanFakeS3) Exists(ctx context.Context, p string) (bool, error) {
 	return f.objs[p], nil
 }
+func (f *scanFakeS3) Stat(ctx context.Context, p string) (float64, int64, error) {
+	if !f.objs[p] {
+		return 0, 0, os.ErrNotExist
+	}
+	return 0, 0, nil
+}
 func (f *scanFakeS3) Contains(p string) bool { return strings.HasPrefix(p, "s3://b/") }
 func (f *scanFakeS3) Root() storage.Entry {
 	return storage.Entry{Name: "b", Path: "s3://b/", IsDir: true, Type: "s3"}

@@ -47,6 +47,11 @@ type Backend interface {
 	// Exists reports whether path exists in this backend.
 	Exists(ctx context.Context, path string) (bool, error)
 
+	// Stat returns a file's last-modified time (ms since epoch) and byte size
+	// without downloading it. Used to populate the media mtime the viewer's
+	// "date" sort relies on, for both local and object-store media.
+	Stat(ctx context.Context, path string) (mtimeMs float64, size int64, err error)
+
 	// Contains reports whether path is rooted inside this backend.
 	Contains(path string) bool
 

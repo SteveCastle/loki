@@ -63,7 +63,7 @@ func TestInsertBatchLeavesTheDatabaseFreeBetweenFiles(t *testing.T) {
 	ours, other := lockTestLibrary(t)
 	batch := newMediaInsertBatch(context.Background(), ours)
 	for i := 0; i < 3; i++ {
-		batch.Add(fmt.Sprintf(`C:\pics\%d.jpg`, i), 1)
+		batch.Add(fmt.Sprintf(`C:\pics\%d.jpg`, i), 1, 0)
 		if _, err := other.Exec(`INSERT INTO other VALUES (?)`, i); err != nil {
 			t.Fatalf("another writer was kept out after file %d: %v", i, err)
 		}
@@ -81,7 +81,7 @@ func TestInsertBatchWaitsOutALock(t *testing.T) {
 	ours, other := lockTestLibrary(t)
 	batch := newMediaInsertBatch(context.Background(), ours)
 	holdWriteLock(t, other, 600*time.Millisecond)
-	batch.Add(`C:\pics\a.jpg`, 1)
+	batch.Add(`C:\pics\a.jpg`, 1, 0)
 	if n, err := batch.Flush(); err != nil || n != 1 {
 		t.Fatalf("Flush = %d, %v; want the file stored once the lock was gone", n, err)
 	}

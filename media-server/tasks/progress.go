@@ -10,6 +10,7 @@ const (
 	ProgressTranscript  = "transcript"
 	ProgressHash        = "hash"
 	ProgressSize        = "size"
+	ProgressMtime       = "mtime"
 	ProgressDimensions  = "dimensions"
 	ProgressTags        = "tags"
 	ProgressEmbedding   = "embedding"

@@ -181,6 +181,14 @@ func (b *LocalBackend) Exists(_ context.Context, path string) (bool, error) {
 	return false, err
 }
 
+func (b *LocalBackend) Stat(_ context.Context, path string) (float64, int64, error) {
+	info, err := os.Stat(b.resolve(path))
+	if err != nil {
+		return 0, 0, err
+	}
+	return float64(info.ModTime().UnixMilli()), info.Size(), nil
+}
+
 // Contains reports whether path is located inside the backend's root directory.
 // On Windows the comparison is case-insensitive — stored media paths and
 // configured roots routinely disagree on drive-letter/segment casing.

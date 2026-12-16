@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/stevecastle/shrike/media"
 	"github.com/stevecastle/shrike/mediaext"
@@ -61,6 +62,13 @@ func registerBuiltinItemOps() {
 		Concurrency: func() int { return 4 },
 		Applies:     extAppliesFn(append(append([]string{}, imageExts...), videoExts...)...),
 		Prepare:     prepareDimensionsOp,
+	})
+
+	RegisterItemOp(ItemOp{
+		ID:          "mtime",
+		Name:        "Modified Time",
+		Concurrency: func() int { return 8 },
+		Prepare:     prepareMtimeOp,
 	})
 
 	registerEmbedItemOp()
@@ -167,6 +175,67 @@ func prepareHashOp(run *ItemRun) (*ItemProcessor, error) {
 			}, nil
 		},
 	}, nil
+}
+
+// prepareMtimeOp records each file's last-modified time into media.mtime. It
+// applies to every media type (mtime is a property of any file) and needs no
+// extension filter. The value comes from the filesystem (local) or the
+// object store's LastModified (s3://) rather than a download, so it is cheap
+// and accurate for remote libraries too.
+func prepareMtimeOp(run *ItemRun) (*ItemProcessor, error) {
+	db := run.Queue.Db
+	return &ItemProcessor{
+		SkipExisting: func(path string) (bool, error) { return hasExistingMtime(db, path) },
+		Process: func(ctx context.Context, path, localPath string) (*ItemCommit, error) {
+			mtimeMs, err := fileMtime(ctx, path, localPath)
+			if err != nil {
+				return nil, fmt.Errorf("stat mtime: %w", err)
+			}
+			if mtimeMs <= 0 {
+				// Unknown mtime (a store that omits it) — nothing to store; leave
+				// the row NULL so it isn't marked as done with a bogus zero.
+				return nil, nil
+			}
+			return &ItemCommit{
+				Commit: func() error {
+					if _, err := db.Exec(`UPDATE media SET mtime = ? WHERE path = ?`, mtimeMs, path); err != nil {
+						return err
+					}
+					notifyProgress(ProgressMtime, 1)
+					return nil
+				},
+				Detail: "modified time recorded",
+			}, nil
+		},
+	}, nil
+}
+
+// fileMtime returns a media path's last-modified time in ms since the epoch.
+// Local files are stat'd directly; s3:// items use the backend's object
+// metadata (HeadObject) so the true LastModified is recorded rather than the
+// timestamp of a throwaway download.
+func fileMtime(ctx context.Context, path, localPath string) (int64, error) {
+	if !strings.HasPrefix(path, "s3://") {
+		fi, err := os.Stat(path)
+		if err != nil {
+			return 0, err
+		}
+		return fi.ModTime().UnixMilli(), nil
+	}
+	if storageReg != nil {
+		if b := storageReg.BackendFor(path); b != nil {
+			mm, _, err := b.Stat(ctx, path)
+			if err != nil {
+				return 0, err
+			}
+			return int64(mm), nil
+		}
+	}
+	fi, err := os.Stat(localPath)
+	if err != nil {
+		return 0, err
+	}
+	return fi.ModTime().UnixMilli(), nil
 }
 
 func prepareDimensionsOp(run *ItemRun) (*ItemProcessor, error) {

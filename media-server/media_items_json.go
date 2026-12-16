@@ -16,16 +16,17 @@ import (
 // at a fraction of the allocation (a map per row plus key sorting on encode
 // made a million-row result cost gigabytes).
 type mediaItemJSON struct {
-	Path      string   `json:"path"`
-	MtimeMs   int64    `json:"mtimeMs"`
-	Elo       *float64 `json:"elo,omitempty"`
-	Battles   *int64   `json:"battles,omitempty"`
-	Height    *int64   `json:"height,omitempty"`
-	Width     *int64   `json:"width,omitempty"`
-	Weight    *float64 `json:"weight,omitempty"`
-	TagLabel  *string  `json:"tagLabel,omitempty"`
-	TimeStamp *float64 `json:"timeStamp,omitempty"`
-	Score     *float32 `json:"score,omitempty"`
+	Path       string   `json:"path"`
+	ModifiedMs int64    `json:"modifiedMs"`
+	MtimeMs    int64    `json:"mtimeMs"`
+	Elo        *float64 `json:"elo,omitempty"`
+	Battles    *int64   `json:"battles,omitempty"`
+	Height     *int64   `json:"height,omitempty"`
+	Width      *int64   `json:"width,omitempty"`
+	Weight     *float64 `json:"weight,omitempty"`
+	TagLabel   *string  `json:"tagLabel,omitempty"`
+	TimeStamp  *float64 `json:"timeStamp,omitempty"`
+	Score      *float32 `json:"score,omitempty"`
 }
 
 func nullF(v sql.NullFloat64) *float64 {
@@ -49,15 +50,15 @@ func nullS(v sql.NullString) *string {
 	return &v.String
 }
 
-// scanQueryItem scans BuildMediaQuery's 9 columns: path, elo, height, width,
-// weight, tag_label, time_stamp, created_at, battles.
+// scanQueryItem scans BuildMediaQuery's 10 columns: path, elo, height, width,
+// weight, tag_label, time_stamp, created_at, battles, modified_ms.
 func scanQueryItem(rows *sql.Rows) (mediaItemJSON, error) {
 	var it mediaItemJSON
 	var elo, weight, timeStamp sql.NullFloat64
 	var height, width, createdAt, battles sql.NullInt64
 	var tagLabel sql.NullString
 	if err := rows.Scan(&it.Path, &elo, &height, &width,
-		&weight, &tagLabel, &timeStamp, &createdAt, &battles); err != nil {
+		&weight, &tagLabel, &timeStamp, &createdAt, &battles, &it.ModifiedMs); err != nil {
 		return it, err
 	}
 	it.MtimeMs = createdAt.Int64
@@ -67,15 +68,15 @@ func scanQueryItem(rows *sql.Rows) (mediaItemJSON, error) {
 	return it, nil
 }
 
-// scanTagJoinItem scans lokiMediaHandler's 10 columns: path, tag_label,
-// category_label, weight, time_stamp, created_at, height, width, elo, battles.
+// scanTagJoinItem scans lokiMediaHandler's 11 columns: path, tag_label,
+// category_label, weight, time_stamp, created_at, height, width, elo, battles, modified_ms.
 func scanTagJoinItem(rows *sql.Rows) (mediaItemJSON, error) {
 	var it mediaItemJSON
 	var tagLabel, categoryLabel sql.NullString
 	var weight, timeStamp, elo sql.NullFloat64
 	var createdAt, height, width, battles sql.NullInt64
 	if err := rows.Scan(&it.Path, &tagLabel, &categoryLabel, &weight, &timeStamp,
-		&createdAt, &height, &width, &elo, &battles); err != nil {
+		&createdAt, &height, &width, &elo, &battles, &it.ModifiedMs); err != nil {
 		return it, err
 	}
 	it.MtimeMs = createdAt.Int64
