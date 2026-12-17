@@ -391,6 +391,16 @@ func (n *ConditionNode) ToSQL() (string, []interface{}) {
 			return "m.height " + op + " ?", []interface{}{iVal}
 		}
 		return "m.height " + op + " ?", []interface{}{val}
+	case "mtime":
+		// mtime:null — rows the Modified Time op hasn't stamped yet. The
+		// File Info card and the auto-scheduler target these.
+		if strings.EqualFold(val, "null") && op == "=" {
+			return "m.mtime IS NULL", nil
+		}
+		if iVal, err := strconv.ParseInt(val, 10, 64); err == nil {
+			return "m.mtime " + op + " ?", []interface{}{iVal}
+		}
+		return "m.mtime " + op + " ?", []interface{}{val}
 	case "tags":
 		if strings.ToLower(val) == "none" {
 			// tags:none
@@ -552,6 +562,9 @@ func (n *ConditionNode) Evaluate(item MediaItem) bool {
 	case "faces", "dupe":
 		// Face and duplicate-group rows live in their own tables; the SQL
 		// side already filtered.
+		return true
+	case "mtime":
+		// Not carried on MediaItem either; the SQL side already filtered.
 		return true
 	case "filetype":
 		ext := strings.ToLower(filepath.Ext(item.Path))

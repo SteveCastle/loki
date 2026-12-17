@@ -74,9 +74,15 @@ func TestGapsRemain(t *testing.T) {
 		TotalMedia: 10, TotalVideos: 2, TotalAudio: 1, TotalTranscribable: 3,
 		WithHash: 10, WithSize: 10, WithDimensions: 10, WithDescription: 10,
 		WithTags: 10, WithEmbedding: 10, WithFaceScan: 10, WithTranscript: 3,
+		WithMtime: 10,
 	}
 	if gapsRemain(full, autoOpsDefault) {
 		t.Error("fully covered library must report no gaps")
+	}
+	missingMtime := *full
+	missingMtime.WithMtime = 9
+	if !gapsRemain(&missingMtime, autoOpsDefault) {
+		t.Error("unstamped modified times must count as a gap")
 	}
 	missingFaces := *full
 	missingFaces.WithFaceScan = 7

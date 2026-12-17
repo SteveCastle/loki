@@ -320,7 +320,8 @@ func setupTestDB(t *testing.T) *sql.DB {
 			size INTEGER,
 			hash TEXT,
 			width INTEGER,
-			height INTEGER
+			height INTEGER,
+			mtime INTEGER
 		)
 	`
 	if _, err := db.Exec(mediaTableQuery); err != nil {

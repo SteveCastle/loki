@@ -362,3 +362,22 @@ func TestGetPathsByQuery_EmptyQuerySelectsAll(t *testing.T) {
 		t.Fatalf("empty query selected %d paths, want 3 (all) (%v)", len(paths), paths)
 	}
 }
+
+// TestGetPathsByQuery_MtimeNull: mtime:null selects only rows the Modified
+// Time op hasn't stamped (the File Info card's work list). An unknown field
+// compiles to 1=1, so without its own case this would select every row.
+func TestGetPathsByQuery_MtimeNull(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO media (path, mtime) VALUES ('/lib/stamped.mp4', 1700000000123), ('/lib/bare.mp4', NULL)`); err != nil {
+		t.Fatal(err)
+	}
+
+	paths, err := GetPathsByQuery(db, `mtime:null`)
+	if err != nil {
+		t.Fatalf("GetPathsByQuery() error = %v", err)
+	}
+	if len(paths) != 1 || paths[0] != "/lib/bare.mp4" {
+		t.Fatalf("mtime:null selected %v, want [/lib/bare.mp4]", paths)
+	}
+}

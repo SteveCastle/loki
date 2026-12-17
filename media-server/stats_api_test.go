@@ -27,7 +27,8 @@ func newStatsTestDeps(t *testing.T) *Dependencies {
 			size INTEGER,
 			hash TEXT,
 			width INTEGER,
-			height INTEGER
+			height INTEGER,
+			mtime INTEGER
 		)`,
 		`CREATE TABLE media_tag_by_category (
 			media_path TEXT,
@@ -206,5 +207,31 @@ func TestStatsAPI_DeltaClampedToTotals(t *testing.T) {
 	transcribable := int(out["totalTranscribable"].(float64))
 	if got := int(out["withTranscript"].(float64)); got != transcribable {
 		t.Fatalf("clamped withTranscript = %d, want totalTranscribable (%d)", got, transcribable)
+	}
+}
+
+// withMtime counts rows the Modified Time op has stamped (the File Info
+// card's third bar and the scheduler's gap check), and progress deltas from a
+// running mtime op land on it.
+func TestStatsAPI_CountsMtime(t *testing.T) {
+	resetLibStats()
+	deps := newStatsTestDeps(t)
+	if _, err := deps.DB.Exec(`UPDATE media SET mtime = 1700000000123 WHERE path IN ('/lib/a.jpg', '/lib/c.mp4')`); err != nil {
+		t.Fatal(err)
+	}
+
+	libStats.mu.Lock()
+	libStats.computing = true
+	libStats.mu.Unlock()
+	computeLibraryStats(deps)
+
+	out := getStats(t, deps)
+	if got, _ := out["withMtime"].(float64); int(got) != 2 {
+		t.Fatalf("snapshot withMtime = %v, want 2", out["withMtime"])
+	}
+	applyStatsDelta(tasks.ProgressMtime, 1)
+	out = getStats(t, deps)
+	if got, _ := out["withMtime"].(float64); int(got) != 3 {
+		t.Fatalf("merged withMtime = %v, want 3", out["withMtime"])
 	}
 }

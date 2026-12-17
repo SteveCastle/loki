@@ -1730,8 +1730,8 @@
               <div class="card-titles">
                 <h3>File Info</h3>
                 <p class="card-description">
-                  Content hashes (for duplicate detection) plus pixel
-                  dimensions
+                  Content hashes (for duplicate detection), pixel
+                  dimensions and file modified times (the date sort)
                 </p>
                 <div class="chip-row">
                   <span class="chip">Scope <span class="chip-value">All media</span></span>
@@ -1748,6 +1748,13 @@
             <div class="mini-progress" data-mini="dimensions">
               <div class="mini-top">
                 <span class="mini-label">Dimensions</span>
+                <span class="mini-counts">–</span>
+              </div>
+              <div class="progress-track"><div class="progress-fill"></div></div>
+            </div>
+            <div class="mini-progress" data-mini="mtime">
+              <div class="mini-top">
+                <span class="mini-label">Modified times</span>
                 <span class="mini-counts">–</span>
               </div>
               <div class="progress-track"><div class="progress-fill"></div></div>
@@ -1925,10 +1932,13 @@
         fileinfo: {
           label: 'File info generation',
           statusEl: 'fileinfoStatus',
-          // Hash + dimensions applied together per file in one pass.
+          // Hash + dimensions + modified time applied together per file in
+          // one pass; each op skips the files it has already covered.
           input: () =>
-            'process --ops=hash,dimensions --query64=' +
-            b64('hash:null OR hash:"" OR size:null OR width:null OR height:null'),
+            'process --ops=hash,dimensions,mtime --query64=' +
+            b64(
+              'hash:null OR hash:"" OR size:null OR width:null OR height:null OR mtime:null'
+            ),
         },
       };
 
@@ -2348,6 +2358,7 @@
         transcribe: 'transcript',
         hash: 'fileinfo',
         dimensions: 'fileinfo',
+        mtime: 'fileinfo',
         autotag: 'autotag',
         faces: 'faces',
         embed: 'embed',
@@ -2681,11 +2692,12 @@
         setProgress('faces', s.withFaceScan || 0, s.totalMedia);
         setMiniProgress('hash', s.withHash, s.totalMedia);
         setMiniProgress('dimensions', s.withDimensions, s.totalMedia);
+        setMiniProgress('mtime', s.withMtime, s.totalMedia);
 
-        // File info remaining line combines both sub-metrics
+        // File info remaining line combines the three sub-metrics
         const fiRemaining = Math.max(
           0,
-          s.totalMedia - Math.min(s.withHash, s.withDimensions)
+          s.totalMedia - Math.min(s.withHash, s.withDimensions, s.withMtime)
         );
         const fiEl = document.querySelector('[data-remaining="fileinfo"]');
         if (fiEl) {
