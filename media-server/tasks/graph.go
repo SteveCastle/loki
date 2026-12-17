@@ -756,7 +756,7 @@ func indexGraph(g Graph) (*graphIndex, error) {
 			}
 		} else {
 			if e.FromPort == DonePort {
-				return nil, fmt.Errorf("%s: on complete passes nothing, it only connects to another task's after", where)
+				return nil, fmt.Errorf("%s: run next (done) passes nothing, it only connects to another task's run after (after)", where)
 			}
 			src, ok := ix.source(e.From, e.FromPort, 0)
 			if !ok {

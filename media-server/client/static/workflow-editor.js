@@ -96,7 +96,7 @@
   const MEDIA = ['image', 'video', 'audio'];
   const RESULT = 'save'; // every task with a file output: where the result goes
   const RESULT_CHOICES = ['auto', 'keep', 'temp'];
-  // ('order': the on complete output, which carries nothing)
+  // ('order': the "run next" output, which carries nothing)
   const isFileType = (t) => !['text', 'number', 'bool', 'choice', 'order'].includes(t);
   const isValueType = (t) => t === 'number' || t === 'bool' || t === 'choice';
 
@@ -150,10 +150,11 @@
     return p;
   }
 
-  const AFTER = { name: 'after', label: 'after', type: 'any', multi: true };
-  // Every task's last output: fires when its job finishes, carries nothing,
-  // and connects only to another task's "after" (run that one next).
-  const DONE = { name: 'done', label: 'on complete', type: 'order', count: '' };
+  const AFTER = { name: 'after', label: 'run after', type: 'any', multi: true };
+  // Every task's last output ("run next"; saved as "done"): fires when its
+  // job finishes, carries nothing, and connects only to another task's
+  // "run after" input (saved as "after").
+  const DONE = { name: 'done', label: 'run next', type: 'order', count: '' };
   const FILTER_IN = { name: 'input', label: 'files', type: 'file', multi: true };
   // (a list, through one connection)
   const PICK_IN = { name: 'input', label: 'list', type: 'file', accepts: [...MEDIA, 'file', 'folder'], multi: true, oneLink: true };
@@ -262,7 +263,7 @@
 
   const outPort = (node, name) => source(node, name || '');
 
-  // The inputs drawn in a node's port column: its main input (and "after").
+  // The inputs drawn in a node's port column: its main input and "run after".
   // Every other input is an option, and is the socket of that option's field.
   function filePorts(node) {
     if (node.type === 'filter') return [FILTER_IN];
@@ -277,7 +278,7 @@
 
   // What an input takes, in words.
   function describeAccepts(port) {
-    if (port.name === 'after') return 'run after the connected task (nothing is passed)';
+    if (port.name === 'after') return 'start once the connected tasks finish (nothing is passed)';
     if (port.type === 'choice') return (port.multi ? 'any of ' : 'one of ') + (port.choices || []).join(', ');
     if (port.type === 'number') return 'a number';
     if (port.type === 'bool') return 'on or off';
@@ -414,7 +415,7 @@
     if (port.name === 'after') {
       return fromNode.type !== 'task' || toNode.type !== 'task' || value ? 'Only a task can run before another task' : null;
     }
-    if (fromPort === DONE.name) return `On complete only connects to another task's "after": it passes nothing to ${to}`;
+    if (fromPort === DONE.name) return `Run next only connects to another task's "run after": it passes nothing to ${to}`;
     const src = source(fromNode, fromPort);
     if (!src) return `${nodeTitle(fromNode)} has no such output`;
     if (toNode.type === 'preview') {
@@ -549,8 +550,8 @@
       dataset: { node: node.id, port: port.name, dir },
       title:
         dir === 'in'
-          ? port.name === 'after' ? `after: ${describeAccepts(port)}` : `${port.label} takes ${describeAccepts(port)}${port.multi && !port.oneLink && isFileType(port.type) ? '. Several connections are read top to bottom.' : ''}`
-          : port.name === DONE.name ? 'on complete: connect to another task\'s "after" to run it once this one finishes (nothing is passed)'
+          ? port.name === 'after' ? `run after: ${describeAccepts(port)}` : `${port.label} takes ${describeAccepts(port)}${port.multi && !port.oneLink && isFileType(port.type) ? '. Several connections are read top to bottom.' : ''}`
+          : port.name === DONE.name ? 'run next: connect to another task\'s "run after" to start it once this one finishes (nothing is passed)'
           : port.name.startsWith(OPT) ? `${port.label}: this setting (${describeSource(port)}), for another node to use` : `${port.label}: ${describeSource(port)}`,
     });
     el.style.setProperty('--wf-sock', typeColor(port.type));
@@ -1781,7 +1782,7 @@
       return node;
     });
     // An "after" wire orders two tasks and carries nothing, whichever output
-    // an older save drew it from: show it leaving "on complete".
+    // an older save drew it from: show it leaving "run next".
     S.edges = (graph.edges || []).map((e) => {
       const toPort = e.toPort || 'input';
       const fromPort = toPort === 'after' && !(e.fromPort || '').startsWith(OPT) ? DONE.name : e.fromPort || '';

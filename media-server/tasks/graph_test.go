@@ -503,7 +503,7 @@ func TestTaskPortsDeclared(t *testing.T) {
 	}
 }
 
-// Every task has an "on complete" output (DonePort): it only orders tasks,
+// Every task has a "run next" output (DonePort): it only orders tasks,
 // so it connects to "after" — even from a task with no file output, such as
 // cleanup — and is refused anywhere else.
 func TestCompileGraph_OnCompleteOrdersTasks(t *testing.T) {
@@ -536,6 +536,6 @@ func TestCompileGraph_OnCompleteOrdersTasks(t *testing.T) {
 	}
 	err = ValidateGraph(bad)
 	if err == nil || !strings.Contains(err.Error(), "after") {
-		t.Errorf("on complete into a file input: err = %v, want a refusal naming \"after\"", err)
+		t.Errorf("run next into a file input: err = %v, want a refusal naming \"after\"", err)
 	}
 }

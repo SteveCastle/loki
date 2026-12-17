@@ -69,11 +69,11 @@ var resultChoices = []string{"auto", "keep", "temp"}
 // file list). Every other input port fills the option of the same name.
 const PrimaryPort = "input"
 
-// AfterPort is an input every task has: a connection into it only orders the
+// AfterPort is an input every task has ("run after" in the editor): a connection into it only orders the
 // two tasks (run this one after that one), no files are passed.
 const AfterPort = "after"
 
-// DonePort is an output every task has ("on complete" in the editor): it
+// DonePort is an output every task has ("run next" in the editor): it
 // fires when the task's job finishes and carries nothing, so it connects only
 // to another task's AfterPort. A task with no file output (cleanup) can still
 // come first this way.
@@ -413,7 +413,7 @@ func (t Task) hasFileOutput() bool {
 // AfterPort.
 func (t Task) InputPort(name string) (Port, bool) {
 	if name == AfterPort {
-		return Port{Name: AfterPort, Label: "after", Type: PortAny, Multi: true}, true
+		return Port{Name: AfterPort, Label: "run after", Type: PortAny, Multi: true}, true
 	}
 	for _, p := range t.IO.Inputs {
 		if p.Name == name {

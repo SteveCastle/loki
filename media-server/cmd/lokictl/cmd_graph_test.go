@@ -180,7 +180,7 @@ func TestGraphCommands(t *testing.T) {
 }
 
 // A wire into "after" only orders two tasks: with no source port given it
-// leaves the source's "on complete" (done), as the editor draws it, rather
+// leaves the source's "run next" (done), as the editor draws it, rather
 // than its file output (which a task such as cleanup does not have).
 func TestEdgeEndsAfterDefaultsToDone(t *testing.T) {
 	g := &savedGraph{Graph: map[string]any{"nodes": []any{

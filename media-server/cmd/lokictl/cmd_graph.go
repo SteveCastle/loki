@@ -626,7 +626,7 @@ func edgeEnds(g *savedGraph, fromArg, toArg string) (from, fromPort, to, toPort 
 		toPort = "input"
 	}
 	if fromPort == "" {
-		// an "after" wire carries nothing: it leaves the task's "on complete"
+		// an "after" wire carries nothing: it leaves the task's "run next" (done)
 		fromPort = "output"
 		if toPort == "after" {
 			fromPort = "done"
