@@ -41,6 +41,7 @@ func TestGetTasks(t *testing.T) {
 		{"transcribe", "Generate Transcripts"},
 		{"hash", "Generate Hashes"},
 		{"dimensions", "Generate Dimensions"},
+		{"mtime", "Record Modified Times"},
 		{"embed", "Visual Embedding (ONNX)"},
 		{"process", "Process Media (Combined Ops)"},
 	}

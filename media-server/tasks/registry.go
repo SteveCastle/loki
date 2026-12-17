@@ -67,6 +67,7 @@ func init() {
 	RegisterTaskIO("transcribe", "Generate Transcripts", libraryIO(PortMedia, PortVideo, PortAudio), itemOpTaskOptions("transcribe"), makeItemOpTaskFn("transcribe"))
 	RegisterTaskIO("hash", "Generate Hashes", libraryIO(PortMedia), itemOpTaskOptions("hash"), makeItemOpTaskFn("hash"))
 	RegisterTaskIO("dimensions", "Generate Dimensions", libraryIO(PortMedia), itemOpTaskOptions("dimensions"), makeItemOpTaskFn("dimensions"))
+	RegisterTaskIO("mtime", "Record Modified Times", libraryIO(PortMedia), itemOpTaskOptions("mtime"), makeItemOpTaskFn("mtime"))
 	RegisterTaskIO("process", "Process Media (Combined Ops)", libraryIO(PortMedia), processTaskOptions(), processTask)
 	RegisterTaskIO("faces", "Detect Faces (ONNX)", libraryIO(PortMedia), itemOpTaskOptions("faces"), makeItemOpTaskFn("faces"))
 	RegisterTaskIO("faces-cluster", "Cluster Faces into People", taskIO(CatLibrary, nil), nil, facesClusterTask)
@@ -310,7 +311,7 @@ func GetTasks() TaskMap {
 var gracefulPauseTasks = map[string]bool{
 	"cleanup": true, "thumbnail-cleanup": true,
 	"autotag": true, "embed": true, "describe": true, "transcribe": true, textCaptureOp: true,
-	"hash": true, "dimensions": true, "process": true, "faces": true,
+	"hash": true, "dimensions": true, "mtime": true, "process": true, "faces": true,
 	"assign-person": true, "metadata": true, "hls": true, "move": true,
 	"split-dir": true, "dedupe": true, "find-duplicates": true,
 	"merge-duplicates": true, "lora-dataset": true,

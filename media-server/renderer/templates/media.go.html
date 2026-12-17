@@ -1754,6 +1754,9 @@
                 />Dimensions</label
               >
               <label class="gen-chip"
+                ><input type="checkbox" data-op="mtime" />Modified Time</label
+              >
+              <label class="gen-chip"
                 ><input type="checkbox" data-op="describe" />Descriptions</label
               >
               <label class="gen-chip"
@@ -3933,6 +3936,7 @@
           'transcribe',
           'hash',
           'dimensions',
+          'mtime',
           'process',
         ];
 
@@ -4162,6 +4166,7 @@
           transcribe: 'Generate Transcripts',
           hash: 'Generate Hashes',
           dimensions: 'Read Dimensions',
+          mtime: 'Record Modified Times',
           embed: 'Generate Embeddings',
           faces: 'Scan Faces',
           process: 'Generate (Combined)',
