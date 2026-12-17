@@ -25,6 +25,7 @@ type MediaItem struct {
 	Hash           sql.NullString `json:"hash"`
 	Width          sql.NullInt64  `json:"width"`
 	Height         sql.NullInt64  `json:"height"`
+	Mtime          sql.NullInt64  `json:"mtime"` // file modified time, ms since the epoch
 	FormattedSize  string         `json:"-"`
 	Tags           []MediaTag     `json:"tags"`
 	Exists         bool           `json:"exists"`
@@ -47,6 +48,7 @@ func (m MediaItem) MarshalJSON() ([]byte, error) {
 		Hash        *string `json:"hash"`
 		Width       *int64  `json:"width"`
 		Height      *int64  `json:"height"`
+		Mtime       *int64  `json:"mtime"`
 	}{
 		Alias: (*Alias)(&m),
 		Description: func() *string {
@@ -84,7 +86,22 @@ func (m MediaItem) MarshalJSON() ([]byte, error) {
 				return nil
 			}
 		}(),
+		Mtime: func() *int64 {
+			if m.Mtime.Valid {
+				return &m.Mtime.Int64
+			}
+			return nil
+		}(),
 	})
+}
+
+// MtimeString formats the file's modified time for the Media Browser's
+// server-rendered rows (local time, minute precision); "-" when unstamped.
+func (m MediaItem) MtimeString() string {
+	if !m.Mtime.Valid || m.Mtime.Int64 <= 0 {
+		return "-"
+	}
+	return time.UnixMilli(m.Mtime.Int64).Format("2006-01-02 15:04")
 }
 
 // TemplateData represents data for the media template
@@ -349,7 +366,7 @@ func GetRandomItems(db *sql.DB, offset, limit int, searchQuery string, seed int6
 	// Use a deterministic but shuffled ordering based on a hash of the path
 	// This provides consistent pagination while appearing random
 	// You can later modify this to use different algorithms (trending, recent, AI-curated, etc.)
-	baseQuery := `SELECT DISTINCT m.path, m.description, m.size, m.hash, m.width, m.height FROM media m`
+	baseQuery := `SELECT DISTINCT m.path, m.description, m.size, m.hash, m.width, m.height, m.mtime FROM media m`
 	// Order by a hash of the path with session seed to get pseudo-random but consistent ordering
 	// Uses SQLite's built-in functions for a deterministic shuffle
 	// The seed changes per page load but remains consistent during pagination within a session
@@ -588,7 +605,7 @@ func assembleRandomItemsFromPaths(db *sql.DB, allPaths []string, offset, limit i
 
 	placeholders := strings.Repeat("?,", len(picked))
 	placeholders = placeholders[:len(placeholders)-1]
-	wideQuery := `SELECT m.path, m.description, m.size, m.hash, m.width, m.height FROM media m WHERE m.path IN (` + placeholders + `)`
+	wideQuery := `SELECT m.path, m.description, m.size, m.hash, m.width, m.height, m.mtime FROM media m WHERE m.path IN (` + placeholders + `)`
 	wideArgs := make([]interface{}, len(picked))
 	for i, p := range picked {
 		wideArgs[i] = p
@@ -610,7 +627,7 @@ func assembleRandomItemsFromPaths(db *sql.DB, allPaths []string, offset, limit i
 	rowCount := 0
 	for rows.Next() {
 		var item MediaItem
-		if err := rows.Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height); err != nil {
+		if err := rows.Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height, &item.Mtime); err != nil {
 			stop(rowCount, err)
 			return nil, false, err
 		}
@@ -686,7 +703,7 @@ func getRandomItemsFilteredSQL(db *sql.DB, whereClause string, args []interface{
 	innerArgs := append([]interface{}{}, args...)
 	innerArgs = append(innerArgs, limit+1, offset)
 
-	query := `SELECT m.path, m.description, m.size, m.hash, m.width, m.height FROM media m WHERE m.path IN (` + innerQuery + `)`
+	query := `SELECT m.path, m.description, m.size, m.hash, m.width, m.height, m.mtime FROM media m WHERE m.path IN (` + innerQuery + `)`
 
 	stop := querylog.Start("GetRandomItems.duplicates", query, innerArgs)
 	rows, err := db.Query(query, innerArgs...)
@@ -701,7 +718,7 @@ func getRandomItemsFilteredSQL(db *sql.DB, whereClause string, args []interface{
 	rowCount := 0
 	for rows.Next() {
 		var item MediaItem
-		if err := rows.Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height); err != nil {
+		if err := rows.Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height, &item.Mtime); err != nil {
 			stop(rowCount, err)
 			return nil, false, err
 		}
@@ -780,7 +797,7 @@ func getRandomItemsWithExistenceFilter(db *sql.DB, baseQuery, whereClause string
 		rowCount := 0
 		for rows.Next() {
 			var item MediaItem
-			err := rows.Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height)
+			err := rows.Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height, &item.Mtime)
 			if err != nil {
 				stop(rowCount, err)
 				rows.Close()
@@ -862,7 +879,7 @@ func getRandomItemsWithExistenceFilter(db *sql.DB, baseQuery, whereClause string
 
 // GetItems fetches media items from the database with pagination and search
 func GetItems(db *sql.DB, offset, limit int, searchQuery string) ([]MediaItem, int, bool, error) {
-	baseQuery := `SELECT DISTINCT m.path, m.description, m.size, m.hash, m.width, m.height FROM media m`
+	baseQuery := `SELECT DISTINCT m.path, m.description, m.size, m.hash, m.width, m.height, m.mtime FROM media m`
 	orderBy := ` ORDER BY m.path`
 
 	var whereClause string
@@ -935,7 +952,7 @@ func GetItems(db *sql.DB, offset, limit int, searchQuery string) ([]MediaItem, i
 	rowCount := 0
 	for rows.Next() {
 		var item MediaItem
-		err := rows.Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height)
+		err := rows.Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height, &item.Mtime)
 		if err != nil {
 			stop(rowCount, err)
 			return nil, 0, false, err
@@ -993,10 +1010,10 @@ func GetItems(db *sql.DB, offset, limit int, searchQuery string) ([]MediaItem, i
 
 // GetItemByPath fetches a single media item by its path
 func GetItemByPath(db *sql.DB, path string) (*MediaItem, error) {
-	query := `SELECT path, description, size, hash, width, height FROM media WHERE path = ?`
+	query := `SELECT path, description, size, hash, width, height, mtime FROM media WHERE path = ?`
 
 	var item MediaItem
-	err := db.QueryRow(query, path).Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height)
+	err := db.QueryRow(query, path).Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height, &item.Mtime)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil // Item not found
@@ -1063,7 +1080,7 @@ func getItemsWithExistenceFilter(db *sql.DB, baseQuery, whereClause string, wher
 		rowCount := 0
 		for rows.Next() {
 			var item MediaItem
-			err := rows.Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height)
+			err := rows.Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height, &item.Mtime)
 			if err != nil {
 				stop(rowCount, err)
 				rows.Close()

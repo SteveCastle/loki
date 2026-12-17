@@ -25,7 +25,7 @@
       .media-header,
       .media-row {
         display: grid;
-        grid-template-columns: 40px 3fr 2fr 80px 80px 100px 80px 1.5fr 2fr;
+        grid-template-columns: 40px 3fr 2fr 80px 80px 100px 130px 80px 1.5fr 2fr;
         gap: var(--space-2);
         border-bottom: 1px solid var(--border-subtle);
         align-items: start;
@@ -116,6 +116,12 @@
         color: var(--status-success);
         text-align: right;
         justify-content: flex-end;
+      }
+
+      .media-cell.mtime {
+        font-size: var(--text-sm);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
       }
 
       .media-cell.exists {
@@ -2187,6 +2193,7 @@
             <div class="media-cell">Width</div>
             <div class="media-cell">Height</div>
             <div class="media-cell">Size</div>
+            <div class="media-cell">Modified</div>
             <div class="media-cell">Exists</div>
             <div class="media-cell">Hash</div>
             <div class="media-cell">Tags</div>
@@ -2224,6 +2231,9 @@
               </div>
               <div class="media-cell size" data-label="Size">
                 {{.FormattedSize}}
+              </div>
+              <div class="media-cell mtime" data-label="Modified">
+                {{.MtimeString}}
               </div>
               <div class="media-cell exists" data-label="Exists">
                 {{if .Exists}}✅{{else}}❌{{end}}
@@ -3249,6 +3259,18 @@
         .getElementById('media-preview')
         .addEventListener('mouseleave', hideMediaPreview);
 
+      // formatMtime renders media.mtime (ms since the epoch) like the
+      // server-rendered rows' MtimeString: local time, minute precision.
+      function formatMtime(ms) {
+        if (!ms || ms <= 0) return '-';
+        const d = new Date(ms);
+        const p = (n) => String(n).padStart(2, '0');
+        return (
+          d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+          ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
+        );
+      }
+
       function formatBytes(bytes) {
         if (bytes === 0) return '0 B';
         const k = 1024;
@@ -3317,6 +3339,9 @@
                 <div class="media-cell size" data-label="Size">${
                   item.size ? formatBytes(item.size) : 'Unknown'
                 }</div>
+                <div class="media-cell mtime" data-label="Modified">${formatMtime(
+                  item.mtime
+                )}</div>
                 <div class="media-cell exists" data-label="Exists">${
                   item.exists ? '✅' : '❌'
                 }</div>
@@ -4125,6 +4150,11 @@
         const hashCell = rowElement.querySelector('.media-cell.hash');
         if (hashCell) {
           hashCell.textContent = item.hash || '-';
+        }
+
+        const mtimeCell = rowElement.querySelector('.media-cell.mtime');
+        if (mtimeCell) {
+          mtimeCell.textContent = formatMtime(item.mtime);
         }
 
         const tagsCell = rowElement.querySelector('.media-cell.tags');

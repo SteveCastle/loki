@@ -432,7 +432,7 @@ func getRandomItemsFromSampler(db *sql.DB, offset, limit int, seed int64, orient
 	// becomes N point lookups — fast even for limit=50.
 	placeholders := strings.Repeat("?,", len(picked))
 	placeholders = placeholders[:len(placeholders)-1]
-	query := `SELECT m.path, m.description, m.size, m.hash, m.width, m.height ` +
+	query := `SELECT m.path, m.description, m.size, m.hash, m.width, m.height, m.mtime ` +
 		`FROM media m WHERE m.path IN (` + placeholders + `)`
 	args := make([]interface{}, len(picked))
 	for i, p := range picked {
@@ -454,7 +454,7 @@ func getRandomItemsFromSampler(db *sql.DB, offset, limit int, seed int64, orient
 	rowCount := 0
 	for rows.Next() {
 		var item MediaItem
-		if err := rows.Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height); err != nil {
+		if err := rows.Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height, &item.Mtime); err != nil {
 			stop(rowCount, err)
 			return nil, false, err
 		}
