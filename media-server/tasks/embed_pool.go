@@ -66,8 +66,7 @@ func ExtractFrameForMedia(ctx context.Context, mediaPath string) (imagePath, tem
 // HEIC goes through ffmpeg too: the Go image decoders the ONNX tools use can't
 // read it, and ffmpeg (8.0+) assembles its tile grid into the full photo.
 func extractFrameForFile(ctx context.Context, mediaPath string, timeout time.Duration) (imagePath, tempFrame string, err error) {
-	switch strings.ToLower(filepath.Ext(mediaPath)) {
-	case ".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".gif", ".heic", ".heif":
+	if needsFrameExtract(mediaPath) {
 		fctx := ctx
 		if timeout > 0 {
 			var cancel context.CancelFunc
@@ -81,6 +80,22 @@ func extractFrameForFile(ctx context.Context, mediaPath string, timeout time.Dur
 		return fp, fp, nil
 	}
 	return mediaPath, "", nil
+}
+
+// frameExtractExts are the files the Go image decoders can't read directly, so
+// a frame is pulled out with ffmpeg first: every video container, plus the
+// animated / tiled image formats.
+var frameExtractExts = func() map[string]struct{} {
+	set := map[string]struct{}{".gif": {}, ".heic": {}, ".heif": {}, ".avif": {}}
+	for _, e := range videoExts {
+		set[e] = struct{}{}
+	}
+	return set
+}()
+
+func needsFrameExtract(mediaPath string) bool {
+	_, ok := frameExtractExts[strings.ToLower(filepath.Ext(mediaPath))]
+	return ok
 }
 
 // directMLRuntimeLib returns the path to the optional DirectML onnxruntime.dll

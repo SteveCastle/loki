@@ -45,3 +45,18 @@ func TestResolveAutotagResourcesIndependentFromEmbed(t *testing.T) {
 		t.Errorf("autotag provider = %q, want cpu", AutotagProviderFromConfig())
 	}
 }
+
+// Every video container goes through ffmpeg for a frame, as do the image
+// formats Go can't decode; plain images are handed to the model as they are.
+func TestNeedsFrameExtract(t *testing.T) {
+	for _, p := range []string{"a.mp4", "a.M4V", "a.mpg", "a.gif", "a.heic", "a.avif"} {
+		if !needsFrameExtract(p) {
+			t.Errorf("needsFrameExtract(%q) = false; want true", p)
+		}
+	}
+	for _, p := range []string{"a.jpg", "a.png", "a.webp", "a.mp3", "a"} {
+		if needsFrameExtract(p) {
+			t.Errorf("needsFrameExtract(%q) = true; want false", p)
+		}
+	}
+}
