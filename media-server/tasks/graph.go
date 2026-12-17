@@ -755,6 +755,9 @@ func indexGraph(g Graph) (*graphIndex, error) {
 				e.FromPort = op.Name
 			}
 		} else {
+			if e.FromPort == DonePort {
+				return nil, fmt.Errorf("%s: on complete passes nothing, it only connects to another task's after", where)
+			}
 			src, ok := ix.source(e.From, e.FromPort, 0)
 			if !ok {
 				return nil, fmt.Errorf("%s has no output to connect", nodeTitle(from))

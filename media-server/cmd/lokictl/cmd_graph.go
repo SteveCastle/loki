@@ -622,11 +622,15 @@ func edgeEnds(g *savedGraph, fromArg, toArg string) (from, fromPort, to, toPort 
 			return "", "", "", "", fmt.Errorf("the graph has no node %q", id)
 		}
 	}
-	if fromPort == "" {
-		fromPort = "output"
-	}
 	if toPort == "" {
 		toPort = "input"
+	}
+	if fromPort == "" {
+		// an "after" wire carries nothing: it leaves the task's "on complete"
+		fromPort = "output"
+		if toPort == "after" {
+			fromPort = "done"
+		}
 	}
 	return from, fromPort, to, toPort, nil
 }

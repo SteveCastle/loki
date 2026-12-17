@@ -178,3 +178,23 @@ func TestGraphCommands(t *testing.T) {
 		t.Errorf("url = %s", out)
 	}
 }
+
+// A wire into "after" only orders two tasks: with no source port given it
+// leaves the source's "on complete" (done), as the editor draws it, rather
+// than its file output (which a task such as cleanup does not have).
+func TestEdgeEndsAfterDefaultsToDone(t *testing.T) {
+	g := &savedGraph{Graph: map[string]any{"nodes": []any{
+		map[string]any{"id": "clean", "type": "task", "command": "cleanup"},
+		map[string]any{"id": "ingest", "type": "task", "command": "ingest"},
+	}}}
+	_, fromPort, _, toPort, err := edgeEnds(g, "clean", "ingest.after")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fromPort != "done" || toPort != "after" {
+		t.Errorf("clean -> ingest.after = %s -> %s, want done -> after", fromPort, toPort)
+	}
+	if _, fromPort, _, _, _ = edgeEnds(g, "clean", "ingest"); fromPort != "output" {
+		t.Errorf("a file wire's source port = %q, want output", fromPort)
+	}
+}

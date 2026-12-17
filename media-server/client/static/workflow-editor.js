@@ -96,7 +96,8 @@
   const MEDIA = ['image', 'video', 'audio'];
   const RESULT = 'save'; // every task with a file output: where the result goes
   const RESULT_CHOICES = ['auto', 'keep', 'temp'];
-  const isFileType = (t) => !['text', 'number', 'bool', 'choice'].includes(t);
+  // ('order': the on complete output, which carries nothing)
+  const isFileType = (t) => !['text', 'number', 'bool', 'choice', 'order'].includes(t);
   const isValueType = (t) => t === 'number' || t === 'bool' || t === 'choice';
 
   const produces = (t) => (t === 'media' ? MEDIA : t === 'any' ? [...MEDIA, 'file', 'folder', 'text'] : [t]);
@@ -150,6 +151,9 @@
   }
 
   const AFTER = { name: 'after', label: 'after', type: 'any', multi: true };
+  // Every task's last output: fires when its job finishes, carries nothing,
+  // and connects only to another task's "after" (run that one next).
+  const DONE = { name: 'done', label: 'on complete', type: 'order', count: '' };
   const FILTER_IN = { name: 'input', label: 'files', type: 'file', multi: true };
   // (a list, through one connection)
   const PICK_IN = { name: 'input', label: 'list', type: 'file', accepts: [...MEDIA, 'file', 'folder'], multi: true, oneLink: true };
@@ -177,6 +181,7 @@
   function taskOutPort(node, name) {
     const t = taskOf(node);
     if (!t) return null;
+    if (name === DONE.name) return DONE;
     if (name && name.startsWith(OPT)) {
       const opt = name.slice(OPT.length);
       const p = opt === 'after' || opt === 'input' ? null : inputPort(node, opt);
@@ -252,7 +257,7 @@
       return s ? [s] : [];
     }
     const t = taskOf(node);
-    return t ? t.outputs.map((p) => source(node, p.name) || p) : [];
+    return t ? [...t.outputs.map((p) => source(node, p.name) || p), source(node, DONE.name)] : [];
   }
 
   const outPort = (node, name) => source(node, name || '');
@@ -265,9 +270,7 @@
     if (node.type === 'preview') return [PREVIEW_IN];
     const t = taskOf(node);
     if (!t) return [];
-    const ports = t.inputs.filter((p) => p.name === 'input');
-    if (!ports.length || S.edges.some((e) => e.to === node.id && e.toPort === 'after')) ports.push(AFTER);
-    return ports;
+    return [...t.inputs.filter((p) => p.name === 'input'), AFTER];
   }
 
   const joinOr = (list) => (list.length > 1 ? list.slice(0, -1).join(', ') + ' or ' + list[list.length - 1] : list[0] || '');
@@ -411,6 +414,7 @@
     if (port.name === 'after') {
       return fromNode.type !== 'task' || toNode.type !== 'task' || value ? 'Only a task can run before another task' : null;
     }
+    if (fromPort === DONE.name) return `On complete only connects to another task's "after": it passes nothing to ${to}`;
     const src = source(fromNode, fromPort);
     if (!src) return `${nodeTitle(fromNode)} has no such output`;
     if (toNode.type === 'preview') {
@@ -475,6 +479,7 @@
     const to = nodeById(toId);
     const port = inputPort(to, portName);
     if (!fromPort) fromPort = (outputPorts(from || {})[0] || {}).name || '';
+    if (portName === 'after' && from && from.type === 'task' && !fromPort.startsWith(OPT)) fromPort = DONE.name;
     const why = connectProblem(from, fromPort, to, port);
     if (why) {
       status(why, true, 9000);
@@ -545,6 +550,7 @@
       title:
         dir === 'in'
           ? port.name === 'after' ? `after: ${describeAccepts(port)}` : `${port.label} takes ${describeAccepts(port)}${port.multi && !port.oneLink && isFileType(port.type) ? '. Several connections are read top to bottom.' : ''}`
+          : port.name === DONE.name ? 'on complete: connect to another task\'s "after" to run it once this one finishes (nothing is passed)'
           : port.name.startsWith(OPT) ? `${port.label}: this setting (${describeSource(port)}), for another node to use` : `${port.label}: ${describeSource(port)}`,
     });
     el.style.setProperty('--wf-sock', typeColor(port.type));
@@ -1073,7 +1079,7 @@
     return h('div', { class: 'wf-port' + (connected ? ' connected' : '') },
       socket(node, port, dir),
       h('span', { class: 'wf-port-label' }, port.label),
-      port.name !== 'after' && h('span', { class: 'wf-port-type' }, portTag(port, dir)));
+      port.name !== 'after' && port.name !== DONE.name && h('span', { class: 'wf-port-type' }, portTag(port, dir)));
   }
 
   // The small type note beside a port: "video", "images (list)".
@@ -1774,7 +1780,13 @@
       }
       return node;
     });
-    S.edges = (graph.edges || []).map((e) => ({ from: e.from, fromPort: e.fromPort || '', to: e.to, toPort: e.toPort || 'input' }));
+    // An "after" wire orders two tasks and carries nothing, whichever output
+    // an older save drew it from: show it leaving "on complete".
+    S.edges = (graph.edges || []).map((e) => {
+      const toPort = e.toPort || 'input';
+      const fromPort = toPort === 'after' && !(e.fromPort || '').startsWith(OPT) ? DONE.name : e.fromPort || '';
+      return { from: e.from, fromPort, to: e.to, toPort };
+    });
     // an input saved before "one or a list" existed: read it off what it holds
     // and feeds (the server reads it the same way)
     S.nodes.filter((n) => n.type === 'input' && typeof n.many !== 'boolean').forEach((n) => {

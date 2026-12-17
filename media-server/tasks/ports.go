@@ -73,6 +73,12 @@ const PrimaryPort = "input"
 // two tasks (run this one after that one), no files are passed.
 const AfterPort = "after"
 
+// DonePort is an output every task has ("on complete" in the editor): it
+// fires when the task's job finishes and carries nothing, so it connects only
+// to another task's AfterPort. A task with no file output (cleanup) can still
+// come first this way.
+const DonePort = "done"
+
 // Port is one connector of a task.
 type Port struct {
 	Name  string `json:"name"`

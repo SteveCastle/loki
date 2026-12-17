@@ -915,7 +915,7 @@ components:
             The task's input connectors in a workflow graph. The port named `input` fills the job's
             input (its file list); every other port fills the option of the same name. Besides
             these, every option accepts a connection of its own kind, and every task has an `after`
-            port that only orders two tasks.
+            port that only orders two tasks (and a `done` output, "on complete", that connects to it).
         outputs:
           type: array
           items:
@@ -1146,8 +1146,10 @@ components:
         fromPort:
           type: string
           description: >-
-            The source's output: `output` (its files), the name of one of its text outputs, or
-            `opt:<name>` for the value one of its options is set to. Empty: its first output.
+            The source's output: `output` (its files), the name of one of its text outputs,
+            `opt:<name>` for the value one of its options is set to, or `done` ("on complete":
+            every task has it, it passes nothing and connects only to `after`). Empty: its first
+            output.
         to:
           type: string
           description: Target node id (a `task` or a `filter`).

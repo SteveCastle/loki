@@ -502,3 +502,40 @@ func TestTaskPortsDeclared(t *testing.T) {
 		}
 	}
 }
+
+// Every task has an "on complete" output (DonePort): it only orders tasks,
+// so it connects to "after" — even from a task with no file output, such as
+// cleanup — and is refused anywhere else.
+func TestCompileGraph_OnCompleteOrdersTasks(t *testing.T) {
+	g := Graph{
+		Nodes: []GraphNode{
+			{ID: "clean", Type: NodeTask, Command: "cleanup"},
+			{ID: "thumbs", Type: NodeTask, Command: "thumbnail-cleanup"},
+		},
+		Edges: []GraphEdge{{From: "clean", FromPort: DonePort, To: "thumbs", ToPort: AfterPort}},
+	}
+	wts, nodeJobs, err := CompileGraph(g, RunInputs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	thumbs := taskByCommand(t, wts, "thumbnail-cleanup")
+	if len(thumbs.Dependencies) != 1 || thumbs.Dependencies[0] != nodeJobs["clean"] {
+		t.Errorf("thumbnail-cleanup deps = %v, want [%s]", thumbs.Dependencies, nodeJobs["clean"])
+	}
+
+	bad := Graph{
+		Nodes: []GraphNode{
+			{ID: "q", Type: NodeQuery, Value: "tag:cats"},
+			{ID: "hash", Type: NodeTask, Command: "hash"},
+			{ID: "dims", Type: NodeTask, Command: "dimensions"},
+		},
+		Edges: []GraphEdge{
+			{From: "q", To: "hash", ToPort: "input"},
+			{From: "hash", FromPort: DonePort, To: "dims", ToPort: "input"},
+		},
+	}
+	err = ValidateGraph(bad)
+	if err == nil || !strings.Contains(err.Error(), "after") {
+		t.Errorf("on complete into a file input: err = %v, want a refusal naming \"after\"", err)
+	}
+}
