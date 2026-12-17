@@ -1825,16 +1825,35 @@
     history.replaceState(null, '', url);
   }
 
+  // Examples shipped with the server, offered under their own heading in the
+  // picker. Opening one starts a new, unsaved workflow from it.
+  const EXAMPLE = 'example:';
+  let examples = [];
+
   async function refreshList() {
     const list = await api('GET', '/workflows');
+    if (!examples.length) examples = (await api('GET', '/workflows/examples').catch(() => [])) || [];
     const sel = $('wf-select');
-    sel.replaceChildren(h('option', { value: '' }, 'New workflow'), ...(list || []).map((w) => h('option', { value: w.id }, w.name)));
+    const saved = (list || []).map((w) => h('option', { value: w.id }, w.name));
+    const shipped = examples.length
+      ? [h('optgroup', { label: 'Examples' }, ...examples.map((ex) => h('option', { value: EXAMPLE + ex.id, title: ex.description }, ex.name)))]
+      : [];
+    sel.replaceChildren(h('option', { value: '' }, 'New workflow'), ...saved, ...shipped);
     sel.value = S.workflowId || '';
   }
 
   const confirmDiscard = () => !S.dirty || confirm('Discard the unsaved changes to this workflow?');
 
   async function openWorkflow(id) {
+    if (id && id.startsWith(EXAMPLE)) {
+      const ex = examples.find((e) => EXAMPLE + e.id === id);
+      if (!ex) return;
+      loadGraph(JSON.parse(JSON.stringify(ex.graph)));
+      setWorkflow(null, ex.name);
+      setDirty(true);
+      status(`Example: ${ex.description} Save it to keep a copy.`);
+      return;
+    }
     if (!id) {
       loadGraph({ nodes: [], edges: [] });
       setWorkflow(null, '');

@@ -1282,6 +1282,21 @@ components:
       required:
         - id
         - name
+    WorkflowExample:
+      type: object
+      description: An example workflow shipped with the server.
+      required: [id, name, description, graph]
+      properties:
+        id:
+          type: string
+          example: library-refresh
+        name:
+          type: string
+          example: Library Refresh
+        description:
+          type: string
+        graph:
+          $ref: '#/components/schemas/WorkflowGraph'
     SavedWorkflow:
       type: object
       properties:
@@ -6983,6 +6998,44 @@ paths:
                 type: string
         '500':
           description: Database error.
+          content:
+            text/plain:
+              schema:
+                type: string
+  /workflows/examples:
+    get:
+      tags:
+        - Workflows
+      operationId: listWorkflowExamples
+      summary: List the example workflows shipped with the server.
+      description: >-
+        Read-only examples the editor offers under "Examples" in its workflow picker. Opening one
+        starts a new, unsaved workflow from its graph; they are never stored, so deleting a saved
+        copy does not bring one back. Ordered by name.
+      x-access: admin
+      responses:
+        '200':
+          description: The shipped examples.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkflowExample'
+        '401':
+          description: Missing or invalid credential (API-style request).
+          content:
+            text/plain:
+              schema:
+                type: string
+        '405':
+          description: Method other than GET (`Use GET`).
+          content:
+            text/plain:
+              schema:
+                type: string
+        '500':
+          description: The embedded examples could not be read.
           content:
             text/plain:
               schema:

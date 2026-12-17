@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/stevecastle/shrike/jobqueue"
+	"github.com/stevecastle/shrike/tasks"
 )
 
 // newWorkflowTestDeps wires a Dependencies with a DB-backed queue so the
@@ -288,5 +289,24 @@ func TestWorkflowBrowse(t *testing.T) {
 	}
 	if code, res := get(""); code != http.StatusOK || res.Path != "" || len(res.Entries) == 0 {
 		t.Errorf("places = %d %+v", code, res)
+	}
+}
+
+func TestWorkflowExamplesAPI(t *testing.T) {
+	rec := httptest.NewRecorder()
+	workflowExamplesHandler()(rec, httptest.NewRequest(http.MethodGet, "/workflows/examples", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var got []tasks.WorkflowExample
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, ex := range got {
+		found = found || (ex.ID == "library-refresh" && len(ex.Graph.Nodes) > 0)
+	}
+	if !found {
+		t.Errorf("examples = %+v, want library-refresh with its graph", got)
 	}
 }

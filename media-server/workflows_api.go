@@ -375,3 +375,21 @@ func workflowRunHandler(deps *Dependencies) http.HandlerFunc {
 		writeRun(w, deps, id, ids, nodeJobs)
 	}
 }
+
+// workflowExamplesHandler lists the example workflows shipped with the
+// server, which the editor offers to open as a new, unsaved workflow.
+func workflowExamplesHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Use GET", http.StatusMethodNotAllowed)
+			return
+		}
+		examples, err := tasks.WorkflowExamples()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(examples)
+	}
+}
