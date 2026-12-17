@@ -1,6 +1,8 @@
 package tasks
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stevecastle/shrike/appconfig"
@@ -43,6 +45,43 @@ func TestResolveAutotagResourcesIndependentFromEmbed(t *testing.T) {
 	}
 	if AutotagProviderFromConfig() != "cpu" {
 		t.Errorf("autotag provider = %q, want cpu", AutotagProviderFromConfig())
+	}
+}
+
+// A worker answers SKIP for a file it can't decode and ERR for anything else;
+// only the first is the skippable sentinel, and a result line is neither.
+func TestWorkerReplyError(t *testing.T) {
+	cases := []struct {
+		line       string
+		failed     bool
+		undecoded  bool
+		wantSuffix string
+	}{
+		{"SKIP onnxtag: undecodable image: webp: invalid format", true, true, "webp: invalid format"},
+		{"ERR onnxtag: undecodable image: unexpected EOF", true, true, "unexpected EOF"}, // pre-SKIP worker
+		{"ERR open x.png: access denied", true, false, "open x.png: access denied"},
+		{"OK 3", false, false, ""},
+		{`{"faces":[]}`, false, false, ""},
+		{"AAAA", false, false, ""},
+	}
+	for _, c := range cases {
+		err, failed := workerReplyError(c.line)
+		if failed != c.failed {
+			t.Errorf("%q: failed = %v; want %v", c.line, failed, c.failed)
+			continue
+		}
+		if !failed {
+			if err != nil {
+				t.Errorf("%q: err = %v; want nil", c.line, err)
+			}
+			continue
+		}
+		if got := errors.Is(err, errUndecodable); got != c.undecoded {
+			t.Errorf("%q: is errUndecodable = %v; want %v", c.line, got, c.undecoded)
+		}
+		if !strings.HasSuffix(err.Error(), c.wantSuffix) {
+			t.Errorf("%q: err = %q; want suffix %q", c.line, err, c.wantSuffix)
+		}
 	}
 }
 

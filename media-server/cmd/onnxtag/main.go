@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -218,7 +219,15 @@ func runServe(modelPath string, opts onnxtag.Options, provider string, device, t
 		}
 		tags, err := clf.Classify(path)
 		if err != nil {
-			fmt.Fprintln(out, "ERR "+strings.ReplaceAll(err.Error(), "\n", " "))
+			line := strings.ReplaceAll(err.Error(), "\n", " ")
+			if errors.Is(err, onnxtag.ErrUndecodable) {
+				// Undecodable file (corrupt bytes, animated/unsupported
+				// container): a skip, not a failure — the server drops it
+				// without surfacing a per-file error.
+				fmt.Fprintln(out, "SKIP "+line)
+			} else {
+				fmt.Fprintln(out, "ERR "+line)
+			}
 			out.Flush()
 			continue
 		}

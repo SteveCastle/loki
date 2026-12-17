@@ -292,7 +292,7 @@ func loadImageAsTensor(path string, opts Options) (ort.Value, error) {
 
 	img, _, err := image.Decode(f)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrUndecodable, err)
 	}
 
 	// Flatten transparency over white background

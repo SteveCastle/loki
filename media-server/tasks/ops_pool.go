@@ -8,6 +8,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -153,6 +154,9 @@ func prepareEmbedOp(run *ItemRun) (*ItemProcessor, error) {
 		Process: func(ctx context.Context, path, localPath string) (*ItemCommit, error) {
 			imagePath, tempFrame, ferr := extractFrameForFile(ctx, localPath, timeout)
 			if ferr != nil {
+				if errors.Is(ferr, errUndecodable) {
+					return nil, nil // corrupt/undecodable file — skip
+				}
 				return nil, fmt.Errorf("frame extract: %w", ferr)
 			}
 			defer func() {
@@ -175,6 +179,9 @@ func prepareEmbedOp(run *ItemRun) (*ItemProcessor, error) {
 			}
 			pool.release(w)
 			if err != nil {
+				if errors.Is(err, errUndecodable) {
+					return nil, nil // corrupt/undecodable file — skip
+				}
 				return nil, err
 			}
 			return &ItemCommit{
@@ -287,6 +294,9 @@ func prepareAutotagOp(run *ItemRun) (*ItemProcessor, error) {
 		Process: func(ctx context.Context, path, localPath string) (*ItemCommit, error) {
 			imagePath, tempFrame, ferr := extractFrameForFile(ctx, localPath, timeout)
 			if ferr != nil {
+				if errors.Is(ferr, errUndecodable) {
+					return nil, nil // corrupt/undecodable file — skip
+				}
 				return nil, fmt.Errorf("frame extract: %w", ferr)
 			}
 			defer func() {
@@ -309,6 +319,11 @@ func prepareAutotagOp(run *ItemRun) (*ItemProcessor, error) {
 			}
 			pool.release(w)
 			if err != nil {
+				// Undecodable image (corrupt bytes, unsupported container):
+				// skip the file quietly instead of logging a per-file error.
+				if errors.Is(err, errUndecodable) {
+					return nil, nil
+				}
 				return nil, err
 			}
 			tags := tagsToTagInfos(tagStrings)

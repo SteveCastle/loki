@@ -476,8 +476,8 @@ func detectVideoFacesONNX(ctx context.Context, video string, logf func(string)) 
 		if !ok {
 			return nil, 0, 0, 0, fmt.Errorf("the face detector stopped: %s", worker.stderrString())
 		}
-		if strings.HasPrefix(line, "ERR ") {
-			continue // an unreadable frame: no faces on it
+		if _, failed := workerReplyError(line); failed {
+			continue // an unreadable frame (ERR or SKIP): no faces on it
 		}
 		faces, perr := parseFaceBoxes(line, w, h)
 		if perr != nil {

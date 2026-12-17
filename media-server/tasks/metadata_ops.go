@@ -133,16 +133,27 @@ func runFFmpegSingleFrame(ctx context.Context, videoPath, outputPath string, see
 	platform.HideSubprocessWindow(cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		// An arbitrary nonzero exit can also mean a full disk, missing input
+		// or broken ffmpeg install. Only skip a known input decode failure.
+		if ctx.Err() == nil && strings.Contains(string(output), "Invalid data found when processing input") {
+			return fmt.Errorf("%w: %w", errUndecodable, err)
+		}
 		return fmt.Errorf("ffmpeg frame extraction failed (seek=%.2fs): %w\nOutput: %s",
 			seekTime, err, string(output))
 	}
 	// ffmpeg exits 0 even when the seek lands past the last frame and nothing is
 	// written, so verify the output exists.
 	if _, statErr := os.Stat(outputPath); statErr != nil {
-		return fmt.Errorf("ffmpeg completed but output file not found (seek=%.2fs): %w", seekTime, statErr)
+		if !os.IsNotExist(statErr) {
+			return statErr
+		}
+		return fmt.Errorf("%w (seek=%.2fs): %w", errNoFrame, seekTime, statErr)
 	}
 	return nil
 }
+
+// errNoFrame is runFFmpegSingleFrame's "ffmpeg exited 0 but wrote nothing".
+var errNoFrame = errors.New("ffmpeg completed but output file not found")
 
 // probeVideoDuration returns the container duration in seconds from a
 // header-only ffprobe (no frame decoding), or 0 when it can't be determined.

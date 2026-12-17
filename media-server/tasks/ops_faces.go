@@ -14,9 +14,9 @@ package tasks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -542,6 +542,9 @@ func (st *facesOpState) processOne(ctx context.Context, run *ItemRun, path, loca
 
 	imagePath, tempFrame, ferr := extractFrameForFile(ctx, localPath, st.timeout)
 	if ferr != nil {
+		if errors.Is(ferr, errUndecodable) {
+			return nil, nil // corrupt/undecodable file — skip
+		}
 		return nil, fmt.Errorf("frame extract: %w", ferr)
 	}
 	defer func() {
@@ -562,8 +565,8 @@ func (st *facesOpState) processOne(ctx context.Context, run *ItemRun, path, loca
 		if !ok {
 			return nil, fmt.Errorf("faces worker died: %s", w.stderrString())
 		}
-		if msg, found := strings.CutPrefix(line, "ERR "); found {
-			return nil, fmt.Errorf("%s", msg)
+		if rerr, failed := workerReplyError(line); failed {
+			return nil, rerr
 		}
 		return parseFacesLine(line)
 	})
@@ -576,6 +579,9 @@ func (st *facesOpState) processOne(ctx context.Context, run *ItemRun, path, loca
 	}
 	pool.release(w)
 	if err != nil {
+		if errors.Is(err, errUndecodable) {
+			return nil, nil // corrupt/undecodable file — skip
+		}
 		return nil, err
 	}
 
