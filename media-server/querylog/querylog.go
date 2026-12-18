@@ -1,6 +1,6 @@
 // Package querylog appends a JSONL record per executed media query so that
 // post-hoc analysis can identify slow queries. The log file lives next to the
-// other server data (platform.GetDataDir()/query-log.jsonl). Writes are
+// other server data (platform.StateDir()/query-log.jsonl). Writes are
 // serialized through a mutex; failures are silent — logging must never break
 // a query.
 package querylog
@@ -26,7 +26,13 @@ var (
 
 func ensureFile() *os.File {
 	once.Do(func() {
-		dir := platform.GetDataDir()
+		// Queries run by tests are not the searches this log is read for, and
+		// the file would stay open inside whatever folder the test pinned.
+		if platform.UnderGoTest() {
+			disabled = true
+			return
+		}
+		dir := platform.StateDir()
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			disabled = true
 			return
