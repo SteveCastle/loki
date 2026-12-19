@@ -121,3 +121,21 @@ func TestInsertTagsForFile_StampsCreatedAt(t *testing.T) {
 		t.Fatalf("expected created_at >= %d (apply time), got %d", before, createdAt.Int64)
 	}
 }
+
+// A file's tags are one write: either all of them are stored or none, so a
+// failure can't leave a file that looks tagged but isn't completely.
+func TestInsertTagsForFile_AllOrNothing(t *testing.T) {
+	db := setupTagDB(t)
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON media_tag_by_category
+		WHEN NEW.tag_label = 'bad' BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	tags := []TagInfo{{Label: "good", Category: "Suggested"}, {Label: "bad", Category: "Suggested"}}
+	if err := insertTagsForFile(db, "a.jpg", tags); err == nil {
+		t.Fatal("want the refused tag reported")
+	}
+	if n := countTagsForFile(t, db, "a.jpg"); n != 0 {
+		t.Fatalf("%d tag(s) stored, want none", n)
+	}
+}

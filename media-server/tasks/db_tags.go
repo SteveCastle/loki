@@ -50,7 +50,8 @@ func removeSuggestedTagsForFile(db *sql.DB, filePath string) error {
 	return nil
 }
 
-// insertTagsForFile inserts tags for a file into the database
+// insertTagsForFile inserts tags for a file into the database, all of them in
+// one write: one per tag meant waiting for the lock dozens of times a file.
 func insertTagsForFile(db *sql.DB, filePath string, tags []TagInfo) error {
 	if err := EnsureTagsExist(db, tags); err != nil {
 		return err
@@ -71,8 +72,13 @@ func insertTagsForFile(db *sql.DB, filePath string, tags []TagInfo) error {
 	createdAt := time.Now().Unix()
 	stmt := `INSERT OR IGNORE INTO media_tag_by_category (media_path, tag_label, category_label, time_stamp, created_at) VALUES (?, ?, ?, 0, ?)`
 	inserted := 0
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	for _, t := range tags {
-		res, err := db.Exec(stmt, filePath, t.Label, t.Category, createdAt)
+		res, err := tx.Exec(stmt, filePath, t.Label, t.Category, createdAt)
 		if err != nil {
 			return fmt.Errorf("failed to insert tag %s/%s: %w", t.Category, t.Label, err)
 		}
@@ -81,6 +87,9 @@ func insertTagsForFile(db *sql.DB, filePath string, tags []TagInfo) error {
 		if n, err := res.RowsAffected(); err == nil {
 			inserted += int(n)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	// New tag rows may make a previously-untagged path eligible for the
 	// swipe pool. Without this, auto-tagged paths never appear there until
