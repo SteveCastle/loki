@@ -653,6 +653,8 @@ ipcMain.handle('load-db', async (event, args) => {
   // Library queries run on per-window interruptible lanes against this DB.
   const queryLanes = await import('./media-query-lanes');
   queryLanes.setMediaQueryDbPath(dbPath);
+  const { setCountDbPath } = await import('./count-lane');
+  setCountDbPath(dbPath);
   ipcMain.removeHandler('cancel-media-query');
   ipcMain.handle('cancel-media-query', (event) =>
     queryLanes.cancelMediaQuery(event.sender)
@@ -1256,6 +1258,12 @@ app.on('before-quit', async () => {
     await closeAllMediaQueryLanes();
   } catch (err) {
     console.error('Error closing media query lanes on quit:', err);
+  }
+  try {
+    const { closeCountLane } = await import('./count-lane');
+    await closeCountLane();
+  } catch (err) {
+    console.error('Error closing the count connection on quit:', err);
   }
   if (db) {
     try {

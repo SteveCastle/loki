@@ -1,6 +1,7 @@
 import path from 'path';
 import * as fs from 'fs';
 import { Database } from './database';
+import { runCount } from './count-lane';
 import { retryAsync, isDatabaseLockedError } from './db-retry';
 import type Store from 'electron-store';
 import { IpcMainInvokeEvent, dialog, BrowserWindow } from 'electron';
@@ -159,13 +160,14 @@ type TagCountInput = [string];
 const getTagCount =
   (db: Database) => async (_: IpcMainInvokeEvent, args: TagCountInput) => {
     const tagLabel = args[0];
-    const results = await db.get(
+    const results = await runCount(
+      db,
       `SELECT COUNT(*) AS count FROM media_tag_by_category WHERE tag_label = $1`,
       [tagLabel]
     );
     console.log(args);
     console.log(tagLabel, results);
-    return results.count;
+    return results?.count ?? 0;
   };
 
 // Distinct-media count for one category, stopped at an optional cap. The cap
@@ -179,7 +181,8 @@ const getCategoryCount =
     const cap = args[1];
     const result =
       cap && cap > 0
-        ? await db.get(
+        ? await runCount(
+            db,
             `SELECT COUNT(*) AS count FROM (
                SELECT DISTINCT media_path FROM media_tag_by_category
                WHERE category_label = $1 LIMIT $2
@@ -187,7 +190,8 @@ const getCategoryCount =
             [category, cap],
             'getCategoryCount.capped'
           )
-        : await db.get(
+        : await runCount(
+            db,
             `SELECT COUNT(DISTINCT media_path) AS count FROM media_tag_by_category WHERE category_label = $1`,
             [category],
             'getCategoryCount'
