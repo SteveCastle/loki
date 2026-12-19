@@ -439,6 +439,16 @@ ipcMain.handle('get-user-data-path', async () => {
 // Check for updates from GitHub releases
 registerPlayableVideos();
 
+// Lets the error screen tell a missing file from one that can't be shown.
+// Registered here, not with the database handlers, because a file opened from
+// Explorer can fail before the database is ready.
+ipcMain.handle('media-file-exists', (_event, args: unknown[]) =>
+  fs.promises.stat(String(args[0])).then(
+    () => true,
+    () => false
+  )
+);
+
 ipcMain.handle('check-for-updates', async () => {
   const currentVersion = app.getVersion();
 

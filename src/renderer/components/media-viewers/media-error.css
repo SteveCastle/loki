@@ -6,6 +6,13 @@
   height: 100%;
 }
 
+.MediaError .MediaErrorDetail {
+  max-width: 420px;
+  margin-top: 0;
+  text-align: center;
+  color: #aaa;
+}
+
 .MediaError button {
   background: none;
   border: none;

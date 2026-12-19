@@ -1,7 +1,7 @@
-import React, { useContext, useState } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
 import { useSelector } from '@xstate/react';
 import { GlobalStateContext } from '../../state';
-import { invoke } from '../../platform';
+import { invoke, isElectron } from '../../platform';
 import './media-error.css';
 
 // What the cleanup removed, for the confirmation toast. Both backends (the
@@ -35,6 +35,24 @@ export default function MediaError({ path }: { path: string }) {
   // restored, and this button sits on media the user is only glancing at.
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  // Whether the file is still there; null until known. The web can't ask, and
+  // keeps treating every failure as a missing file.
+  const [onDisk, setOnDisk] = useState<boolean | null>(
+    isElectron ? null : false
+  );
+  useEffect(() => {
+    if (!isElectron) return undefined;
+    let current = true;
+    setOnDisk(null);
+    invoke('media-file-exists', [path]).then(
+      (exists) => current && setOnDisk(exists === true),
+      () => current && setOnDisk(false)
+    );
+    return () => {
+      current = false;
+    };
+  }, [path]);
 
   // Erase every database reference to this path — tags, the media row,
   // embeddings, faces, and battle history — then advance to the next item.
@@ -78,11 +96,23 @@ export default function MediaError({ path }: { path: string }) {
 
   return (
     <div className="MediaError">
-      <p>Media unavailable.</p>
+      {onDisk ? (
+        <>
+          <p>The viewer can’t show this file.</p>
+          <p className="MediaErrorDetail">
+            It is still on disk, but it may be damaged or in a format the viewer
+            doesn’t support.
+          </p>
+        </>
+      ) : (
+        <p>Media unavailable.</p>
+      )}
       <button onClick={() => libraryService.send('UPDATE_FILE_PATH', { path })}>
         Find Media
       </button>
-      {canWrite && (
+      {/* Only for a file known to be gone: this erases tags that can't be
+          restored, and a file that is still there may play in another app. */}
+      {canWrite && onDisk === false && (
         <button
           className={armed ? 'danger' : undefined}
           onClick={handleForget}
