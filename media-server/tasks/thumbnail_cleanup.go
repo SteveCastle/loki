@@ -383,11 +383,23 @@ func isSQLiteFile(path string) bool {
 	return string(hdr[:]) == "SQLite format 3\x00"
 }
 
+// browserFiles are the databases that Chromium keeps in the viewer's data
+// folder, beside the library, and can lock for as long as the viewer is open.
+var browserFiles = map[string]bool{
+	"cookies":            true,
+	"dips":               true,
+	"interestgroups":     true,
+	"privateaggregation": true,
+	"sharedstorage":      true,
+	"trust tokens":       true,
+}
+
 // discoverThumbLibraries assembles the libraries sharing the cache: the
 // configured database first, then (with discover) every SQLite file beside
 // it, then the explicit extras. A candidate without a media table is
 // skipped with a note; a candidate that fails to open aborts the run,
-// because a library we could not read might need the files about to go.
+// because a library we could not read might need the files about to go. The
+// browser engine's own files (browserFiles) are the exception.
 func discoverThumbLibraries(ctx context.Context, mainPath string, mainDB *sql.DB, extras []string, discover bool, log func(string)) ([]thumbLibrary, error) {
 	libs := []thumbLibrary{{Label: filepath.Base(mainPath), Path: mainPath, DB: mainDB}}
 	seen := map[string]bool{thumbPathKey(mainPath): true}
@@ -413,28 +425,35 @@ func discoverThumbLibraries(ctx context.Context, mainPath string, mainDB *sql.DB
 			candidates = append(candidates, p)
 		}
 	}
+	found := len(candidates)
 	for _, p := range extras {
 		if p = strings.TrimSpace(p); p != "" && !seen[thumbPathKey(p)] {
 			candidates = append(candidates, p)
 		}
 	}
 
-	for _, p := range candidates {
+	for i, p := range candidates {
 		if seen[thumbPathKey(p)] {
 			continue
 		}
 		seen[thumbPathKey(p)] = true
+		// One the user named is a library, whatever it is called.
+		isBrowserFile := i < found && browserFiles[strings.ToLower(filepath.Base(p))]
 		// mode=rw (not the default rwc): a mistyped path must fail, not be
 		// created as an empty database and skipped as "not a library".
 		db, err := sql.Open("sqlite", "file:"+p+"?mode=rw&_pragma=busy_timeout=5000")
 		if err != nil {
 			return nil, fmt.Errorf("opening library %s: %w", p, err)
 		}
-		if err := db.PingContext(ctx); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("opening library %s: %w", p, err)
+		var cols map[string]bool
+		if err = db.PingContext(ctx); err == nil {
+			cols, err = thumbTableColumns(ctx, db, "media")
 		}
-		cols, err := thumbTableColumns(ctx, db, "media")
+		if err != nil && isBrowserFile && ctx.Err() == nil {
+			db.Close()
+			log(fmt.Sprintf("Skipping %s: it belongs to the viewer's browser engine, which is using it", filepath.Base(p)))
+			continue
+		}
 		if err != nil {
 			db.Close()
 			return nil, fmt.Errorf("reading library %s: %w", p, err)

@@ -176,6 +176,47 @@ func TestThumbnailCleanupDiscoveryFailsClosed(t *testing.T) {
 	}
 }
 
+// The viewer's browser engine keeps databases of its own in the same folder, and
+// locks them while the viewer is open. A locked library still stops the run.
+func TestThumbnailCleanupPassesOverLockedBrowserFiles(t *testing.T) {
+	for name, want := range map[string]bool{"DIPS": true, "SharedStorage": true, "other.sqlite": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			mainPath := filepath.Join(dir, "dream.sqlite")
+			mainDB := openFileLibrary(t, mainPath, true)
+			db := openFileLibrary(t, filepath.Join(dir, name), false)
+			db.SetMaxOpenConns(1)
+			for _, s := range []string{`PRAGMA locking_mode = EXCLUSIVE`, `BEGIN EXCLUSIVE`} {
+				if _, err := db.Exec(s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			libs, err := discoverThumbLibraries(context.Background(), mainPath, mainDB, nil, true, func(string) {})
+			defer closeThumbLibraries(libs)
+			if want && (err != nil || len(libs) != 1) {
+				t.Errorf("%d libraries, %v", len(libs), err)
+			}
+			if !want && err == nil {
+				t.Error("a locked library was passed over")
+			}
+		})
+	}
+}
+
+// A library can have any name.
+func TestThumbnailCleanupReadsALibraryNamedLikeABrowserFile(t *testing.T) {
+	dir := t.TempDir()
+	mainPath := filepath.Join(dir, "dream.sqlite")
+	mainDB := openFileLibrary(t, mainPath, true)
+	openFileLibrary(t, filepath.Join(dir, "DIPS"), true)
+	libs, err := discoverThumbLibraries(context.Background(), mainPath, mainDB, nil, true, func(string) {})
+	defer closeThumbLibraries(libs)
+	if err != nil || len(libs) != 2 {
+		t.Errorf("%d libraries, %v", len(libs), err)
+	}
+}
+
 func TestThumbnailCleanupScopedAcrossLibraries(t *testing.T) {
 	dir := t.TempDir()
 	mainPath := filepath.Join(dir, "dream.sqlite")
