@@ -500,6 +500,14 @@ export let on: (
 ) => () => void;
 export let mediaUrl: (path: string, version?: string | number) => string;
 export let hlsUrl: ((path: string) => string) | null;
+/** Converted copies of videos the browser can't decode (main/playable-video.ts).
+ * Null on the web, where HLS does that job. */
+export let playableVideo: {
+  open: (
+    path: string
+  ) => Promise<{ status: 'ready'; path: string } | { status: 'missing' | 'failed' }>;
+  cancel: (path: string) => void;
+} | null = null;
 
 export let appArgs: {
   dbPath?: string;
@@ -627,6 +635,13 @@ if (isElectron) {
       search: version ? `?v=${version}` : undefined,
     });
   hlsUrl = null; // HLS not available in Electron mode (no Go server)
+  playableVideo = {
+    open: (path) =>
+      window.electron.ipcRenderer.invoke('playable-video', [path]) as any,
+    cancel: (path) => {
+      window.electron.ipcRenderer.invoke('cancel-playable-video', [path]);
+    },
+  };
   appArgs = (window as any).appArgs ?? {};
   store = window.electron.store;
   sessionStore = window.electron.sessionStore;

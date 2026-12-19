@@ -4,6 +4,17 @@
   margin: auto;
 }
 
+.VideoConverting {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #aaa;
+  font-size: 14px;
+  pointer-events: none;
+}
+
 .videoControls {
   position: absolute;
   bottom: 10px;

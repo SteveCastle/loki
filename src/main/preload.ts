@@ -89,6 +89,8 @@ export type Channels =
   | 'consolidate-category-files'
   | 'log-event'
   | 'find-subtitle'
+  | 'playable-video'
+  | 'cancel-playable-video'
   | 'open-studio'
   | 'open-scene-editor'
   | 'select-voice-file'

@@ -35,6 +35,7 @@ import {
 } from './server-install';
 import { registerServerLoginHandlers } from './server-login';
 import { heicDisplayFile, isHeicPath } from './heic';
+import { registerPlayableVideos } from './playable-video';
 import {
   mark,
   getBootId,
@@ -436,6 +437,8 @@ ipcMain.handle('get-user-data-path', async () => {
 });
 
 // Check for updates from GitHub releases
+registerPlayableVideos();
+
 ipcMain.handle('check-for-updates', async () => {
   const currentVersion = app.getVersion();
 
