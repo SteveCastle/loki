@@ -405,6 +405,7 @@
       "target": [
         "AppImage"
       ],
+      "icon": "assets/icon-window.png",
       "category": "Development",
       "extraResources": [
         {

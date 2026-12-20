@@ -58,43 +58,43 @@
     },
     "exiftool": {
       "windows-amd64": {
-        "version": "13.59",
-        "url": "https://downloads.sourceforge.net/project/exiftool/exiftool-13.59_64.zip",
-        "sha256": "44b512b25af500724ba579d0a53c8fc5851628b692dd5e5d94ae4a15c2cba9ec",
+        "version": "13.69",
+        "url": "https://downloads.sourceforge.net/project/exiftool/exiftool-13.69_64.zip",
+        "sha256": "76a88a7bc13b0235b2d01f633cfb7964536ea9fe0dbafc2382a382b7d52d1c04",
         "archive": "zip",
         "extract": [
-          {"from": "exiftool-13.59_64/exiftool(-k).exe", "to": "exiftool.exe"},
-          {"from": "exiftool-13.59_64/exiftool_files",   "to": "exiftool_files", "type": "dir"}
+          {"from": "exiftool-13.69_64/exiftool(-k).exe", "to": "exiftool.exe"},
+          {"from": "exiftool-13.69_64/exiftool_files",   "to": "exiftool_files", "type": "dir"}
         ]
       },
       "linux-amd64": {
-        "version": "13.59",
-        "url": "https://downloads.sourceforge.net/project/exiftool/Image-ExifTool-13.59.tar.gz",
-        "sha256": "668ea3acececb7235fbd0f4900e72d5f12c9b07e5c778fd36cb1e9b5828fd65a",
+        "version": "13.69",
+        "url": "https://downloads.sourceforge.net/project/exiftool/Image-ExifTool-13.69.tar.gz",
+        "sha256": "6426f72d4c1e4f5893f0d00da7b4131512c31722bed07fc15f189f50b2c9af36",
         "archive": "tar.gz",
         "extract": [
-          {"from": "Image-ExifTool-13.59/exiftool",   "to": "exiftool"},
-          {"from": "Image-ExifTool-13.59/lib",        "to": "lib", "type": "dir"}
+          {"from": "Image-ExifTool-13.69/exiftool",   "to": "exiftool"},
+          {"from": "Image-ExifTool-13.69/lib",        "to": "lib", "type": "dir"}
         ]
       },
       "darwin-arm64": {
-        "version": "13.59",
-        "url": "https://downloads.sourceforge.net/project/exiftool/Image-ExifTool-13.59.tar.gz",
-        "sha256": "668ea3acececb7235fbd0f4900e72d5f12c9b07e5c778fd36cb1e9b5828fd65a",
+        "version": "13.69",
+        "url": "https://downloads.sourceforge.net/project/exiftool/Image-ExifTool-13.69.tar.gz",
+        "sha256": "6426f72d4c1e4f5893f0d00da7b4131512c31722bed07fc15f189f50b2c9af36",
         "archive": "tar.gz",
         "extract": [
-          {"from": "Image-ExifTool-13.59/exiftool", "to": "exiftool"},
-          {"from": "Image-ExifTool-13.59/lib",      "to": "lib", "type": "dir"}
+          {"from": "Image-ExifTool-13.69/exiftool", "to": "exiftool"},
+          {"from": "Image-ExifTool-13.69/lib",      "to": "lib", "type": "dir"}
         ]
       },
       "darwin-amd64": {
-        "version": "13.59",
-        "url": "https://downloads.sourceforge.net/project/exiftool/Image-ExifTool-13.59.tar.gz",
-        "sha256": "668ea3acececb7235fbd0f4900e72d5f12c9b07e5c778fd36cb1e9b5828fd65a",
+        "version": "13.69",
+        "url": "https://downloads.sourceforge.net/project/exiftool/Image-ExifTool-13.69.tar.gz",
+        "sha256": "6426f72d4c1e4f5893f0d00da7b4131512c31722bed07fc15f189f50b2c9af36",
         "archive": "tar.gz",
         "extract": [
-          {"from": "Image-ExifTool-13.59/exiftool", "to": "exiftool"},
-          {"from": "Image-ExifTool-13.59/lib",      "to": "lib", "type": "dir"}
+          {"from": "Image-ExifTool-13.69/exiftool", "to": "exiftool"},
+          {"from": "Image-ExifTool-13.69/lib",      "to": "lib", "type": "dir"}
         ]
       }
     },
