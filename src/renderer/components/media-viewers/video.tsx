@@ -10,6 +10,7 @@ import { mediaUrl, hlsUrl, fetchMediaPreview as platformFetchMediaPreview, findS
 import { toVttString, vttBlobUrl } from './subtitle-loader';
 import { useVisibilityLoader } from '../../hooks/useVisibilityLoader';
 import { estimateFrameRate } from '../../video-frame';
+import { loopedBack } from '../../video-loop';
 
 import './video.css';
 import './sizing.css';
@@ -196,7 +197,7 @@ export function Video({
 
         // Detect loop: previous time was near the end, current time is near the start
         // Use a threshold of 1 second to account for timeupdate event timing
-        if (duration > 0 && prevTime > duration - 1 && currentTime < 1) {
+        if (loopedBack(prevTime, currentTime, duration)) {
           libraryService.send('VIDEO_LOOPED');
         }
 
