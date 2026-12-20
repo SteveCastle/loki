@@ -46,7 +46,10 @@ const ext = process.platform === 'win32' ? '.exe' : '';
 // `-H=windowsgui` instead, so installed copies run headless behind their
 // tray icon — and every child process must go through
 // platform.HideSubprocessWindow or it pops its own console window there.
-const ldflags = '';
+// The "-dev" version lets the desktop viewer notice a local server left behind
+// by a viewer update (/health, src/main/server-install.ts).
+const { version } = require('../package.json');
+const ldflags = ` -ldflags "-X main.Version=${version}-dev"`;
 // LOKI_DREAM=1 builds the text-to-image features in (Go `dream` tag; the
 // renderer reads the same variable at webpack time, see webpack.config.base).
 const tags = process.env.LOKI_DREAM === '1' ? ' -tags dream' : '';

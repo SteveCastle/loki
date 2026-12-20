@@ -103,6 +103,7 @@ export type Channels =
   | 'startup-first-media'
   | 'server-install-status'
   | 'server-install-dismiss-prompt'
+  | 'server-update-dismiss'
   | 'server-install'
   | 'server-start'
   | 'server-install-progress'

@@ -76,17 +76,38 @@
   line-height: 1.5;
 }
 
+.server-update-card {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 9998;
+  width: 340px;
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+  background: var(--bg-secondary, #1e1e1e);
+  border: 1px solid var(--border-color, #333);
+  border-radius: 8px;
+  padding: 14px 16px;
+  color: var(--text-primary, #e0e0e0);
+  font-size: 12px;
+  line-height: 1.5;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+}
+
+.server-update-card h3,
 .server-offer h3 {
   margin: 0 0 8px;
   font-size: 15px;
   font-weight: 500;
 }
 
+.server-update-card p,
 .server-offer p {
   margin: 0 0 10px;
   opacity: 0.85;
 }
 
+.server-update-card p.error,
 .server-offer p.error {
   color: #ff6b6b;
   opacity: 1;

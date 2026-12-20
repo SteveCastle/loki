@@ -1,7 +1,7 @@
 import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useSelector } from '@xstate/react';
 import { GlobalStateContext } from '../../state';
-import { isElectron } from '../../platform';
+import { isElectron, send } from '../../platform';
 import {
   useServerInstall,
   isServerInstallBusy,
@@ -91,7 +91,7 @@ export function ServerInstallWidget() {
         Install media server
       </button>
     );
-  } else if (status.updateAvailable) {
+  } else if (status.updateAction === 'install') {
     action = (
       <button disabled={busy} onClick={() => install()}>
         Upgrade server to v{status.appVersion}
@@ -272,7 +272,8 @@ export function ServerInstallPrompt() {
     if (!status) return;
     if (
       (!status.prompted && status.supported) ||
-      isServerInstallBusy(status.progress)
+      // An upgrade has its own card (ServerUpdatePrompt).
+      (isServerInstallBusy(status.progress) && !status.progress.upgrade)
     ) {
       setOpen(true);
     }
@@ -283,6 +284,114 @@ export function ServerInstallPrompt() {
     <div className="server-install-overlay">
       <div className="server-install-modal">
         <ServerOffer onClose={() => setOpen(false)} />
+      </div>
+    </div>
+  );
+}
+
+const RELEASES_URL = 'https://github.com/stevecastle/loki/releases/latest';
+// The auto-started server comes up some seconds after the viewer, and may be
+// started by hand much later: keep looking until one has answered.
+const UPDATE_POLL_MS = 15_000;
+
+// The viewer updates itself, the server doesn't. When the running server is
+// older than the viewer, say so in a corner card (never over the media) and
+// offer the way to update that fits how the server got there.
+export function ServerUpdatePrompt() {
+  const [armed, setArmed] = useState(false);
+  const [open, setOpen] = useState(false);
+  const { status, progress, refresh, install, dismissUpdate } =
+    useServerInstall(armed);
+
+  useEffect(() => {
+    if (!isElectron) return undefined;
+    const t = setTimeout(() => setArmed(true), PROMPT_DELAY_MS);
+    return () => clearTimeout(t);
+  }, []);
+
+  const running = !!status?.running;
+  useEffect(() => {
+    if (!armed || running) return undefined;
+    const t = setInterval(refresh, UPDATE_POLL_MS);
+    return () => clearInterval(t);
+  }, [armed, running, refresh]);
+
+  useEffect(() => {
+    if (status?.updateAction && !status.updateDismissed) setOpen(true);
+  }, [status]);
+
+  if (!open || !status) return null;
+
+  const upgrading = !!progress.upgrade;
+  const busy = upgrading && isServerInstallBusy(progress);
+  const done = upgrading && progress.phase === 'done';
+  const failed = upgrading && progress.phase === 'error';
+  // Updated some other way (palette in another window, by hand) meanwhile.
+  if (!status.updateAction && status.running && !busy && !done && !failed) {
+    return null;
+  }
+
+  const current = status.serverVersion
+    ? `version ${status.serverVersion}`
+    : 'an older version';
+  const jobs = status.jobsRunning;
+
+  return (
+    <div className="server-update-card" role="status">
+      <h3>{done ? 'Media server updated' : 'Media server is out of date'}</h3>
+      {done ? (
+        <p>The server now matches the viewer (v{status.appVersion}).</p>
+      ) : (
+        <p>
+          The viewer is version {status.appVersion}, but the media server is{' '}
+          {current}. Some features may not work until it is updated.
+        </p>
+      )}
+      {!done && status.updateAction === 'rebuild' && (
+        <p>
+          This server is a local build. Rebuild it with{' '}
+          <code>npm run build:server</code> and start it again.
+        </p>
+      )}
+      {!done && status.updateAction === 'manual' && (
+        <p>
+          The viewer didn&apos;t install this server, so update it the way you
+          installed it.
+        </p>
+      )}
+      {!busy && !done && status.updateAction === 'install' && jobs > 0 && (
+        <p>
+          {jobs === 1 ? '1 job is' : `${jobs} jobs are`} running and will be
+          interrupted by the update.
+        </p>
+      )}
+      {busy && <p>{describeServerInstall(progress)}</p>}
+      {failed && <p className="error">{describeServerInstall(progress)}</p>}
+      <ProgressBar progress={progress} />
+      <div className="server-install-actions">
+        {!busy && (
+          <button
+            onClick={() => {
+              if (!done) dismissUpdate();
+              setOpen(false);
+            }}
+          >
+            {done ? 'Close' : 'Not now'}
+          </button>
+        )}
+        {!done && status.updateAction === 'manual' && (
+          <button
+            className="primary"
+            onClick={() => send('open-external', [RELEASES_URL])}
+          >
+            Open downloads
+          </button>
+        )}
+        {!done && (busy || status.updateAction === 'install') && (
+          <button className="primary" disabled={busy} onClick={() => install()}>
+            {busy ? 'Updating…' : failed ? 'Try again' : 'Update server'}
+          </button>
+        )}
       </div>
     </div>
   );

@@ -10,6 +10,7 @@ import {
   autoStartServer,
   isOlderVersion,
   serverAssetName,
+  serverUpdateAction,
 } from '../main/server-install';
 
 // These names are what release.yml publishes; a rename there must land here.
@@ -52,6 +53,42 @@ describe('isOlderVersion', () => {
     expect(isOlderVersion('dev', '2.36.0')).toBe(false);
     expect(isOlderVersion(null, '2.36.0')).toBe(false);
     expect(isOlderVersion('2.35.0', '0.0.0-beta')).toBe(false);
+  });
+});
+
+describe('serverUpdateAction', () => {
+  const server = (version: string | null) => ({
+    running: true,
+    isLowkey: true,
+    version,
+  });
+
+  it('offers the install for an older managed server', () => {
+    expect(serverUpdateAction(server('2.39.0'), '2.40.0', true)).toBe('install');
+    expect(serverUpdateAction(server('2.40.0'), '2.40.0', true)).toBeNull();
+    expect(serverUpdateAction(server('2.41.0'), '2.40.0', true)).toBeNull();
+  });
+
+  it('treats a server too old to report a version as outdated', () => {
+    expect(serverUpdateAction(server(null), '2.40.0', true)).toBe('install');
+  });
+
+  it('never installs over a server the viewer does not manage', () => {
+    expect(serverUpdateAction(server('2.39.0'), '2.40.0', false)).toBe('manual');
+    expect(serverUpdateAction(server('2.39.0-dev'), '2.40.0', true)).toBe(
+      'rebuild'
+    );
+  });
+
+  it('stays quiet when there is nothing to compare', () => {
+    expect(serverUpdateAction(server('dev'), '2.40.0', true)).toBeNull();
+    expect(serverUpdateAction(server('2.40.0-dev'), '2.40.0', true)).toBeNull();
+    expect(
+      serverUpdateAction({ ...server(null), isLowkey: false }, '2.40.0', true)
+    ).toBeNull();
+    expect(
+      serverUpdateAction({ ...server(null), running: false }, '2.40.0', true)
+    ).toBeNull();
   });
 });
 

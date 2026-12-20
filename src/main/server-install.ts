@@ -13,8 +13,9 @@
 // browser tab; onboarding continues in the viewer's own setup window
 // (server-login.ts, 'server-setup'). With the "Start media server with the
 // viewer" setting on (the default) the viewer also starts an installed
-// server whenever it launches (autoStartServer), and offers an upgrade when
-// the running server is older than the viewer.
+// server whenever it launches (autoStartServer). The viewer updates itself and
+// the server doesn't, so once a server answers, its version is compared with
+// the viewer's (serverUpdateAction) and ServerUpdatePrompt offers the upgrade.
 import { app, ipcMain, net, BrowserWindow } from 'electron';
 import { execFile, spawn } from 'child_process';
 import crypto from 'crypto';
@@ -29,6 +30,9 @@ const RELEASES_API = 'https://api.github.com/repos/stevecastle/loki/releases';
 const PROMPTED_KEY = 'serverInstallPrompted';
 const INSTALL_PATH_KEY = 'serverInstallPath';
 const AUTO_START_KEY = 'autoStartServer';
+// Viewer version whose "server is out of date" prompt was answered "Not now";
+// the next viewer update asks again.
+const UPDATE_DISMISSED_KEY = 'serverUpdateDismissedFor';
 const MAC_APP_NAME = 'Lowkey Media Server.app';
 
 export type ServerInstallPhase =
@@ -40,8 +44,18 @@ export type ServerInstallPhase =
   | 'done'
   | 'error';
 
+/**
+ * How an outdated server gets updated:
+ *   install  the viewer installs this release over its managed install
+ *   manual   a release the viewer didn't install (Docker, unpacked by hand)
+ *   rebuild  a local source build (scripts/build-server.js stamps "X.Y.Z-dev")
+ */
+export type ServerUpdateAction = 'install' | 'manual' | 'rebuild';
+
 export interface ServerInstallProgress {
   phase: ServerInstallPhase;
+  /** Upgrading an existing server, not a first install. */
+  upgrade?: boolean;
   received?: number;
   total?: number;
   version?: string;
@@ -56,11 +70,15 @@ export interface ServerInstallStatus {
   installedPath: string | null;
   /** The first-run prompt was answered (or skipped because a server exists). */
   prompted: boolean;
-  /** Version the running server reports ('dev' for local builds). */
+  /** Version the running server reports ('dev' / 'X.Y.Z-dev' = local build). */
   serverVersion: string | null;
   appVersion: string;
-  /** The running server is an older release than this viewer. */
-  updateAvailable: boolean;
+  /** Set when the running server is older than this viewer: how to update it. */
+  updateAction: ServerUpdateAction | null;
+  /** The update prompt was already declined for this viewer version. */
+  updateDismissed: boolean;
+  /** Jobs the running server is working on; an upgrade interrupts them. */
+  jobsRunning: number;
   /** Start the installed server whenever the viewer launches. */
   autoStart: boolean;
   progress: ServerInstallProgress;
@@ -129,6 +147,9 @@ function findInstalled(store: Store): string | null {
 interface ServerProbe {
   running: boolean;
   version: string | null;
+  /** The answer is a Lowkey Media Server's, not some other app on the port. */
+  isLowkey: boolean;
+  jobsRunning: number;
 }
 
 /** Any HTTP answer from the configured port means a server is up. */
@@ -139,16 +160,28 @@ async function probeServer(timeoutMs = 1500): Promise<ServerProbe> {
     const res = await net.fetch(`${detectMediaServerBase()}/health`, {
       signal: ctrl.signal,
     });
-    let version: string | null = null;
+    const probe: ServerProbe = {
+      running: true,
+      version: null,
+      isLowkey: false,
+      jobsRunning: 0,
+    };
     try {
-      const data = (await res.json()) as { version?: unknown };
-      if (typeof data.version === 'string') version = data.version;
+      const data = (await res.json()) as {
+        status?: unknown;
+        stream?: unknown;
+        version?: unknown;
+        jobs?: { in_progress?: unknown };
+      };
+      probe.isLowkey = data.status === 'healthy' && !!data.stream;
+      if (typeof data.version === 'string') probe.version = data.version;
+      probe.jobsRunning = Number(data.jobs?.in_progress) || 0;
     } catch {
-      // older servers answer without a version
+      // not JSON: something else is on the port
     }
-    return { running: true, version };
+    return probe;
   } catch {
-    return { running: false, version: null };
+    return { running: false, version: null, isLowkey: false, jobsRunning: 0 };
   } finally {
     clearTimeout(timer);
   }
@@ -159,13 +192,13 @@ async function isServerRunning(timeoutMs = 1500): Promise<boolean> {
 }
 
 /**
- * a < b for dotted release versions ("2.35.0" < "2.36.0"). Anything that
- * isn't a release version (a 'dev' build, a server too old to report one)
- * never counts as outdated — only a known-older release offers an upgrade.
+ * a < b for dotted release versions ("2.35.0" < "2.36.0"); a local build's
+ * "-dev" suffix is ignored. Anything else (an unstamped 'dev' build, null)
+ * can't be compared and is never older.
  */
 export function isOlderVersion(a: string | null, b: string): boolean {
   const parse = (v: string | null) => {
-    const s = (v || '').replace(/^v/, '');
+    const s = (v || '').replace(/^v/, '').replace(/-dev$/, '');
     return /^\d+(\.\d+)*$/.test(s) ? s.split('.').map(Number) : null;
   };
   const pa = parse(a);
@@ -176,6 +209,21 @@ export function isOlderVersion(a: string | null, b: string): boolean {
     if (d !== 0) return d < 0;
   }
   return false;
+}
+
+/** Whether the probed server is older than the viewer, and how to update it. */
+export function serverUpdateAction(
+  probe: { running: boolean; version: string | null; isLowkey: boolean },
+  appVersion: string,
+  canInstall: boolean
+): ServerUpdateAction | null {
+  if (!probe.running || !probe.isLowkey) return null;
+  // /health has carried a version since 2.36; a server without one is older.
+  if (probe.version !== null && !isOlderVersion(probe.version, appVersion)) {
+    return null;
+  }
+  if (probe.version?.endsWith('-dev')) return 'rebuild';
+  return canInstall ? 'install' : 'manual';
 }
 
 /** Polls until the server is up (or, with up=false, until it's gone). */
@@ -441,7 +489,9 @@ export function registerServerInstallHandlers(store: Store): void {
   };
 
   ipcMain.handle('server-install-status', async (): Promise<ServerInstallStatus> => {
-    const { running, version: serverVersion } = await probeServer();
+    const probe = await probeServer();
+    const { running, version: serverVersion } = probe;
+    const supported = serverAssetName(process.platform, process.arch) !== null;
     const installedPath = findInstalled(store);
     let prompted = store.get(PROMPTED_KEY, false) as boolean;
     // A machine that already has a server never needs the first-run offer.
@@ -450,16 +500,20 @@ export function registerServerInstallHandlers(store: Store): void {
       prompted = true;
     }
     return {
-      supported: serverAssetName(process.platform, process.arch) !== null,
+      supported,
       running,
       installedPath,
       prompted,
       serverVersion,
       appVersion: app.getVersion(),
-      updateAvailable:
-        running &&
-        !!installedPath &&
-        isOlderVersion(serverVersion, app.getVersion()),
+      updateAction: serverUpdateAction(
+        probe,
+        app.getVersion(),
+        supported && !!installedPath
+      ),
+      updateDismissed:
+        store.get(UPDATE_DISMISSED_KEY, '') === app.getVersion(),
+      jobsRunning: probe.jobsRunning,
       autoStart: autoStartEnabled(store),
       progress,
     };
@@ -475,21 +529,35 @@ export function registerServerInstallHandlers(store: Store): void {
     store.set(PROMPTED_KEY, true);
   });
 
+  ipcMain.handle('server-update-dismiss', () => {
+    store.set(UPDATE_DISMISSED_KEY, app.getVersion());
+  });
+
   ipcMain.handle('server-install', () =>
     guarded(async () => {
       store.set(PROMPTED_KEY, true);
       const name = serverAssetName(process.platform, process.arch);
       if (!name) throw new Error('No server build for this platform');
-      report({ phase: 'resolving' });
+      const before = await probeServer();
+      const upgrade =
+        serverUpdateAction(before, app.getVersion(), true) !== null;
+      report({ phase: 'resolving', upgrade });
       const { version, asset } = await resolveAsset(name);
+      // resolveAsset falls back to the latest release, which may be no newer
+      // than what is running; don't stop a working server for that.
+      if (upgrade && isOlderVersion(version, app.getVersion())) {
+        throw new Error(
+          `Server v${app.getVersion()} isn't published yet. Try again later.`
+        );
+      }
       const workDir = fs.mkdtempSync(path.join(app.getPath('temp'), 'lowkey-server-'));
       try {
         const file = path.join(workDir, asset.name);
         await download(asset, file, (received, total) =>
-          report({ phase: 'downloading', version, received, total })
+          report({ phase: 'downloading', upgrade, version, received, total })
         );
         if (process.platform !== 'win32') fs.chmodSync(file, 0o755);
-        report({ phase: 'installing', version });
+        report({ phase: 'installing', upgrade, version });
         // An upgrade: the old server has to let go of its files and its
         // port, or the wait below would see the old one still answering.
         if (await isServerRunning()) {
@@ -505,6 +573,16 @@ export function registerServerInstallHandlers(store: Store): void {
         if (process.platform === 'win32') await waitForServer(20_000, false);
         store.set(INSTALL_PATH_KEY, installed);
         await startAndWait(installed);
+        // A server started from somewhere else survives the installer and
+        // keeps the port, so "something answers" isn't proof of an upgrade.
+        if (
+          upgrade &&
+          serverUpdateAction(await probeServer(), app.getVersion(), true)
+        ) {
+          throw new Error(
+            'The new server was installed, but an older one is still running. Quit it, then start the server again.'
+          );
+        }
       } finally {
         fs.rm(workDir, { recursive: true, force: true }, () => undefined);
       }

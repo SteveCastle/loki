@@ -12,8 +12,11 @@ export type ServerInstallPhase =
   | 'done'
   | 'error';
 
+export type ServerUpdateAction = 'install' | 'manual' | 'rebuild';
+
 export interface ServerInstallProgress {
   phase: ServerInstallPhase;
+  upgrade?: boolean;
   received?: number;
   total?: number;
   version?: string;
@@ -27,7 +30,9 @@ export interface ServerInstallStatus {
   prompted: boolean;
   serverVersion: string | null;
   appVersion: string;
-  updateAvailable: boolean;
+  updateAction: ServerUpdateAction | null;
+  updateDismissed: boolean;
+  jobsRunning: number;
   autoStart: boolean;
   progress: ServerInstallProgress;
 }
@@ -107,6 +112,7 @@ export function useServerInstall(enabled = true) {
     () => invoke('server-install-dismiss-prompt'),
     []
   );
+  const dismissUpdate = useCallback(() => invoke('server-update-dismiss'), []);
   const setAutoStart = useCallback(
     async (on: boolean) => {
       await invoke('server-autostart-set', [on]);
@@ -128,6 +134,7 @@ export function useServerInstall(enabled = true) {
     install,
     start,
     dismissPrompt,
+    dismissUpdate,
     setAutoStart,
     runSetup,
   };

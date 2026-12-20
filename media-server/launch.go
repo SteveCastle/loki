@@ -26,7 +26,8 @@ import (
 
 // Version is the release this binary was built from, stamped by CI with
 // -ldflags "-X main.Version=<version>" (release.yml). Reported by /health so
-// the desktop viewer can offer to upgrade a server older than itself.
+// the desktop viewer can offer to upgrade a server older than itself. Local
+// builds through scripts/build-server.js are stamped "<version>-dev".
 var Version = "dev"
 
 // launchedInBackground reports whether this process was started by

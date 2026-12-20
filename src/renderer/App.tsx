@@ -20,7 +20,10 @@ import ScenePickBanner from './components/scene/pick-banner';
 import AutoPlayController from './components/controls/autoplay-controller';
 import { PERFORMANCE_CONSTANTS } from './constants/performance';
 import { OnboardingGate } from './onboarding/OnboardingGate';
-import { ServerInstallPrompt } from './components/controls/server-install';
+import {
+  ServerInstallPrompt,
+  ServerUpdatePrompt,
+} from './components/controls/server-install';
 import {
   useLongPressContextMenu,
   useBlockBrowserPinchZoom,
@@ -95,6 +98,7 @@ export default function App(): JSX.Element {
         {/* A picker window is only for choosing media: no first-run prompts. */}
         {!isPickerWindow && <OnboardingGate />}
         {!isPickerWindow && <ServerInstallPrompt />}
+        {!isPickerWindow && <ServerUpdatePrompt />}
       </DndProvider>
     </QueryClientProvider>
   );
