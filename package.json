@@ -261,7 +261,7 @@
         "src/main/resources/bin/darwin/ffprobe",
         "src/main/resources/bin/darwin/unrar"
       ],
-      "icon": "assets/icon.png",
+      "icon": "assets/icon.icns",
       "gatekeeperAssess": false,
       "extraResources": [
         {
