@@ -1004,8 +1004,16 @@ if (isElectron) {
       timeStamp,
     });
 
-  getGifMetadata = (filePath) =>
-    jsonPost('/api/media/gif-metadata', { path: filePath });
+  // The server gives the duration in seconds. The viewer times loops in
+  // milliseconds, as the desktop app's reader gives them: read as they came,
+  // every GIF looked a millisecond or two long and reported a loop on every
+  // check.
+  getGifMetadata = async (filePath) => {
+    const metadata = await jsonPost('/api/media/gif-metadata', {
+      path: filePath,
+    });
+    return metadata && { ...metadata, duration: metadata.duration * 1000 };
+  };
 
   findSubtitle = async () => null;
 }
