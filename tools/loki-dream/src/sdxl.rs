@@ -198,10 +198,15 @@ fn load_block(l: &mut Loader, p: &str) -> Result<Vec<Layer>> {
 
 impl Unet {
     pub fn load(dev: Arc<Device>, path: &Path) -> Result<Unet> {
+        Self::load_with(dev, path, None)
+    }
+
+    /// `lora`: LoRA parts of the UNet's weights, merged as they load (see lora.rs).
+    pub fn load_with(dev: Arc<Device>, path: &Path, lora: Option<Arc<crate::lora::Merges>>) -> Result<Unet> {
         let st = SafeTensors::open(path)?;
         ensure!(st.has(&format!("{P}input_blocks.0.0.weight")) && st.has(&format!("{P}label_emb.0.0.weight")), "{} is not an SDXL checkpoint", path.display());
         let (prediction, ztsnr) = prediction_of(&st);
-        let mut l = Loader::new(&st, dev.clone());
+        let mut l = Loader::new(&st, dev.clone()).with_lora(lora.clone());
         let t0 = std::time::Instant::now();
         let conv_in = Conv::load(&mut l, &format!("{P}input_blocks.0.0"), Some(LC_PAD), None)?;
         let ch = conv_in.co;
@@ -234,6 +239,9 @@ impl Unet {
             _ => "",
         });
         drop(l);
+        if let Some(m) = &lora {
+            loki_reshoot::lora_merge::warn_unapplied(m, P);
+        }
         st.drop_in_background();
         Ok(Unet { dev, conv_in, inputs, middle, outputs, out_norm, conv_out, time, label, ch, prediction, ztsnr })
     }
@@ -698,8 +706,28 @@ impl Unet {
 }
 
 // ------------------------------------------------------------------------------------------------ the run
-fn load_unet(dev: &Arc<Device>, p: &Path) -> Result<Rc<Unet>> {
-    crate::worker::load(&format!("sdxl unet {}", p.display()), p, || Unet::load(dev.clone(), p))
+fn load_unet(dev: &Arc<Device>, p: &Path, lora: Option<Arc<crate::lora::Merges>>) -> Result<Rc<Unet>> {
+    let key = match &lora {
+        Some(m) => format!("sdxl unet {} lora {}", p.display(), m.key),
+        None => format!("sdxl unet {}", p.display()),
+    };
+    crate::worker::load(&key, p, || Unet::load_with(dev.clone(), p, lora.clone()))
+}
+
+/// The run's LoRAs, split into the text encoders' half (`conditioner.*`) and the UNet's.
+fn plan_loras(cli: &Cli, st: &SafeTensors) -> Result<(Option<Arc<crate::lora::Merges>>, Option<Arc<crate::lora::Merges>>)> {
+    let specs = crate::lora::merge_specs(&cli.loras);
+    if specs.is_empty() {
+        return Ok((None, None));
+    }
+    let map = crate::lora::key_map(crate::arch::Arch::Sdxl, st)?;
+    let mut all = crate::lora::Merges::plan(&specs, &map, "SDXL")?;
+    for n in &all.notes {
+        crate::info!("  {n}");
+    }
+    let te = all.split_off("conditioner.");
+    let some = |m: crate::lora::Merges| if m.is_empty() { None } else { Some(Arc::new(m)) };
+    Ok((some(te), some(all)))
 }
 fn load_vae(dev: &Arc<Device>, p: &Path) -> Result<Rc<Vae>> {
     crate::worker::load(&format!("sd vae {}", p.display()), p, || Vae::load_sd(dev.clone(), p))
@@ -710,7 +738,7 @@ pub(crate) fn warm(cli: &Cli, ckpt: &Path) -> Result<()> {
     let dev = crate::worker::device()?;
     init_kernels(&dev)?;
     load_vae(&dev, cli.vae.as_deref().unwrap_or(ckpt))?;
-    load_unet(&dev, ckpt)?;
+    load_unet(&dev, ckpt, None)?;
     Ok(())
 }
 
@@ -760,9 +788,10 @@ pub(crate) fn run(cli: &Cli, plan: &Plan, distilled: bool) -> Result<()> {
     if let Some(n) = &plan.negative {
         texts.push(n.clone());
     }
+    let (te_lora, unet_lora) = plan_loras(cli, &SafeTensors::open(ckpt)?)?;
     let conds: Vec<TextCond> = {
         let st = SafeTensors::open(ckpt)?;
-        let te = SdxlText::load(dev.clone(), &st).context("SDXL text encoders")?;
+        let te = SdxlText::load(dev.clone(), &st, te_lora.clone()).context("SDXL text encoders")?;
         let tok = ClipTokenizer::new()?;
         let c = texts.iter().map(|t| te.encode(&tok, t)).collect::<Result<Vec<_>>>()?;
         drop(te);
@@ -781,7 +810,7 @@ pub(crate) fn run(cli: &Cli, plan: &Plan, distilled: bool) -> Result<()> {
     let mask_lat = plan.mask_gen.as_ref().map(|m| m.max_down(8).data.clone());
 
     // ---- phase 3: UNet; sample, decode, write each image as soon as it is ready
-    let unet = load_unet(&dev, ckpt)?;
+    let unet = load_unet(&dev, ckpt, unet_lora)?;
     let disc = Discrete::new(unet.ztsnr);
     let sigmas = schedule(&disc, scheduler, steps);
     let start = if x0.is_some() { crate::sampler::img2img_start(steps, cli.strength) } else { 0 };
@@ -814,6 +843,7 @@ pub(crate) fn run(cli: &Cli, plan: &Plan, distilled: bool) -> Result<()> {
         let mut rec = genmeta::Record::new(prog, env!("CARGO_PKG_VERSION"), &cli::file_stem(ckpt));
         rec.set("base_model", "SDXL")
             .set("architecture", "sdxl")
+            .set("loras", cli::lora_record(cli))
             .set("prompt", plan.prompts[job.prompt].clone())
             .set("negative", plan.negative.clone())
             .set("seed", job.seed)

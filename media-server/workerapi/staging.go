@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -136,6 +137,14 @@ func (p *Plan) input(v string, byLocal map[string]string) (string, bool) {
 	if k := strings.LastIndex(v, "@"); k > 0 {
 		if r, ok := p.input(v[:k], byLocal); ok {
 			return r + v[k:], true
+		}
+	}
+	// FILE:STRENGTH (loki-dream --lora); a drive letter's colon is never followed by a number alone
+	if k := strings.LastIndex(v, ":"); k > 1 {
+		if _, err := strconv.ParseFloat(v[k+1:], 64); err == nil {
+			if r, ok := p.input(v[:k], byLocal); ok {
+				return r + v[k:], true
+			}
 		}
 	}
 	return "", false

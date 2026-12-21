@@ -73,6 +73,8 @@ const DREAM_GUIDES: Record<string, string> = {
   moss: 'moss-image',
   krea2: 'krea2',
   flux2: 'flux2-klein',
+  // FLUX.1 reads plain prose through T5 like FLUX.2 does; it has no guide of its own
+  flux1: 'flux2-klein',
   anima: 'anima',
   sdxl: 'sdxl',
 };

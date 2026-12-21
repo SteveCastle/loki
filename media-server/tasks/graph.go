@@ -561,6 +561,7 @@ var dreamPromptGuides = map[string]string{
 	"moss":  "moss-image",
 	"krea2": "krea2",
 	"flux2": "flux2-klein",
+	"flux1": "flux2-klein", // no guide of its own: FLUX.2's prose rules
 	"anima": "anima",
 	"sdxl":  "sdxl",
 }

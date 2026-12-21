@@ -136,16 +136,132 @@ func readSafetensorsHeader(path string) ([]string, map[string]string, error) {
 	return names, meta, nil
 }
 
-var mossLoraKey = regexp.MustCompile(`layers[._](\d+)[._]proj[._](q|k|v|qkv|o|ffn_up_gate|ffn_down)\.(lora_down|lora_A)\.weight$`)
+// LoRA module names by architecture, as loki-dream maps them (ComfyUI's names for each model: the checkpoint's own
+// under the usual prefixes, kohya's flattened `lora_unet_...`, and the diffusers names).
+var (
+	mossLoraKey  = regexp.MustCompile(`layers[._](\d+)[._]proj[._](q|k|v|qkv|o|ffn_up_gate|ffn_down)\.(lora_down|lora_A)\.weight$`)
+	h3LoraKey    = regexp.MustCompile(`blocks[._]\d+[._](attn[._]qkv_proj|mlp[._]fc[12]|attn[._]out_proj)[._]`)
+	krea2LoraKey = regexp.MustCompile(`(blocks[._]\d+[._]attn[._](wq|wk|wv|wo|gate)[._]|transformer_blocks[._]\d+[._]attn[._]to_gate[._]|txtfusion|text_fusion[._](layerwise|refiner)_blocks)`)
+	animaLoraKey = regexp.MustCompile(`(blocks[._]\d+[._](self_attn|cross_attn)[._]output_proj|blocks[._]\d+[._]mlp[._]layer[12]|llm_adapter[._]|adaln_modulation_(self|cross)_attn)`)
+	// FLUX.2 klein in BFL names (block counts tell it from FLUX.1: klein has at most 8 double and 24 single blocks)
+	fluxBlockKey = regexp.MustCompile(`(double|single)_blocks[._](\d+)[._]`)
+	flux2DiffKey = regexp.MustCompile(`(single_transformer_blocks[._]\d+[._]attn[._]to_qkv_mlp_proj|transformer_blocks[._]\d+[._]ff(_context)?[._]linear_(in|out))`)
+	flux1DiffKey = regexp.MustCompile(`single_transformer_blocks[._]\d+[._](proj_mlp|norm[._]linear)`)
+	// FLUX.1's per-block modulation (FLUX.2 shares one modulation per stream)
+	flux1ModKey    = regexp.MustCompile(`(double_blocks[._]\d+[._](img|txt)_mod|single_blocks[._]\d+[._]modulation)[._]lin`)
+	sdxlLdmKey     = regexp.MustCompile(`(input_blocks|output_blocks|middle_block)[._]\d`)
+	sdxlTe2Key     = regexp.MustCompile(`(lora_te2_|text_encoder_2[._])`)
+	unetDiffKey    = regexp.MustCompile(`(down_blocks|up_blocks|mid_block)[._]`)
+	sd15DownAttKey = regexp.MustCompile(`down_blocks[._]0[._]attentions`)
+)
 
-// loraArch: the architecture a LoRA's tensors target ("" when none loki-dream can apply).
+// loraArch: the architecture a LoRA's tensors target ("" when none loki-dream can apply): moss, krea2, flux2, flux1,
+// anima, sdxl or h3 (MiniMax H3 Image; an H3 video LoRA has the same block names).
 func loraArch(names []string) string {
+	has := func(re *regexp.Regexp) bool {
+		for _, n := range names {
+			if re.MatchString(n) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case has(mossLoraKey):
+		return "moss"
+	case has(h3LoraKey):
+		return "h3"
+	case has(krea2LoraKey):
+		return "krea2"
+	case has(animaLoraKey):
+		return "anima"
+	}
+	maxDouble, maxSingle := -1, -1
 	for _, n := range names {
-		if mossLoraKey.MatchString(n) {
-			return "moss"
+		if m := fluxBlockKey.FindStringSubmatch(n); m != nil {
+			i, _ := strconv.Atoi(m[2])
+			if m[1] == "double" && i > maxDouble {
+				maxDouble = i
+			} else if m[1] == "single" && i > maxSingle {
+				maxSingle = i
+			}
 		}
 	}
+	if maxDouble >= 0 || maxSingle >= 0 {
+		if maxDouble < 8 && maxSingle < 24 && !has(flux1ModKey) {
+			return "flux2"
+		}
+		return "flux1"
+	}
+	if has(flux2DiffKey) {
+		return "flux2"
+	}
+	if has(flux1DiffKey) {
+		return "flux1"
+	}
+	if has(sdxlLdmKey) || has(sdxlTe2Key) || (has(unetDiffKey) && !has(sd15DownAttKey)) {
+		return "sdxl"
+	}
 	return ""
+}
+
+// splitLoraSpec: a `loras` line's file and strength ("" when none; a Windows drive letter is not one).
+func splitLoraSpec(s string) (string, string) {
+	s = strings.TrimSpace(s)
+	if i := strings.LastIndex(s, ":"); i > 0 && i < len(s)-1 {
+		if _, err := strconv.ParseFloat(strings.TrimSpace(s[i+1:]), 64); err == nil {
+			return s[:i], strings.TrimSpace(s[i+1:])
+		}
+	}
+	return s, ""
+}
+
+// loraFileArch: the architecture of a LoRA file ("" when unknown or unreadable).
+func loraFileArch(path string) string {
+	names, _, err := readSafetensorsHeader(path)
+	if err != nil {
+		return ""
+	}
+	return loraArch(names)
+}
+
+// fittingLoras drops the LoRAs made for another architecture than the model's (`modelArch`, "" = unknown: all kept),
+// telling the job's log. A LoRA of no known architecture is kept: the engine says what is wrong with it.
+func fittingLoras(specs []string, modelArch string, note func(string)) []string {
+	if modelArch == "" {
+		return specs
+	}
+	var out []string
+	for _, s := range specs {
+		path, _ := splitLoraSpec(s)
+		if a := loraFileArch(path); a != "" && a != modelArch {
+			note(fmt.Sprintf("LoRA %s is for %s, the model is %s: not used", filepath.Base(path), dreamArchName(a), dreamArchName(modelArch)))
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// dreamArchName: an architecture id for people.
+func dreamArchName(a string) string {
+	switch a {
+	case "moss":
+		return "MOSS-Image"
+	case "krea2":
+		return "Krea 2"
+	case "flux2":
+		return "FLUX.2 klein"
+	case "flux1":
+		return "FLUX.1"
+	case "anima":
+		return "Anima"
+	case "sdxl":
+		return "SDXL"
+	case "h3":
+		return "MiniMax H3 Image"
+	}
+	return a
 }
 
 // describeLora reads one file's header into a LoraInfo (nil when it is not a LoRA).

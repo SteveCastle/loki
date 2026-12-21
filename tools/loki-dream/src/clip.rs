@@ -291,8 +291,8 @@ pub struct ClipEncoder {
     tok_emb: Tensor,
     pos_emb: Tensor,
     quick_gelu: bool,
-    /// final LayerNorm and projection [out, in] for the pooled output (bigG)
-    pool: Option<((Tensor, Tensor), Tensor)>,
+    /// final LayerNorm and projection [out, in] for the pooled output (bigG; FLUX.1's CLIP-L pools without one)
+    pool: Option<((Tensor, Tensor), Option<Tensor>)>,
     /// padding token
     pub pad: u32,
 }
@@ -315,8 +315,8 @@ fn f32t(l: &mut Loader, name: &str) -> Result<Tensor> {
 impl ClipEncoder {
     /// CLIP ViT-L/14 text model in HF layout under `p` (`...text_model.`): 12 layers, 768 wide, quick GELU.
     /// Only the layers up to the penultimate output are loaded.
-    pub fn load_hf(dev: Arc<Device>, st: &SafeTensors, p: &str, pad: u32, pool: bool, proj: Option<&str>) -> Result<ClipEncoder> {
-        let mut l = Loader::new(st, dev.clone());
+    pub fn load_hf(dev: Arc<Device>, st: &SafeTensors, p: &str, pad: u32, pool: bool, proj: Option<&str>, lora: Option<Arc<crate::lora::Merges>>) -> Result<ClipEncoder> {
+        let mut l = Loader::new(st, dev.clone()).with_lora(lora);
         let tok_emb = linear::small_bf16(&mut l, &format!("{p}embeddings.token_embedding.weight"))?;
         let pos_emb = linear::small_bf16(&mut l, &format!("{p}embeddings.position_embedding.weight"))?;
         let dim = tok_emb.shape[1];
@@ -345,8 +345,11 @@ impl ClipEncoder {
             });
         }
         let pool = if pool {
-            let proj = proj.context("pooled output needs a text projection")?;
-            Some((ln(&mut l, &format!("{p}final_layer_norm"))?, bf16w(&mut l, proj)?))
+            let proj = match proj {
+                Some(p) => Some(bf16w(&mut l, p)?),
+                None => None,
+            };
+            Some((ln(&mut l, &format!("{p}final_layer_norm"))?, proj))
         } else {
             None
         };
@@ -355,8 +358,8 @@ impl ClipEncoder {
     }
 
     /// OpenCLIP ViT-bigG/14 text model under `p` (`...model.`): 32 layers, 1280 wide, GELU, `text_projection` [in, out].
-    pub fn load_openclip(dev: Arc<Device>, st: &SafeTensors, p: &str, pad: u32) -> Result<ClipEncoder> {
-        let mut l = Loader::new(st, dev.clone());
+    pub fn load_openclip(dev: Arc<Device>, st: &SafeTensors, p: &str, pad: u32, lora: Option<Arc<crate::lora::Merges>>) -> Result<ClipEncoder> {
+        let mut l = Loader::new(st, dev.clone()).with_lora(lora);
         let tok_emb = linear::small_bf16(&mut l, &format!("{p}token_embedding.weight"))?;
         let pos_emb = linear::small_bf16(&mut l, &format!("{p}positional_embedding"))?;
         let dim = tok_emb.shape[1];
@@ -367,7 +370,8 @@ impl ClipEncoder {
             let q = format!("{p}transformer.resblocks.{i}.");
             let qkv_name = format!("{q}attn.in_proj_weight");
             let qkv = {
-                let v = st.f32s(&qkv_name)?;
+                let mut v = st.f32s(&qkv_name)?;
+                l.merge_host(&qkv_name, &mut v, 3 * dim, dim)?;
                 let bits: Vec<u16> = v.iter().map(|&x| crate::tensor::bf16_bits(x)).collect();
                 l.uploaded += bits.len() * 2;
                 Tensor::from_bf16(&dev, &bits, &[3 * dim, dim])?
@@ -398,7 +402,7 @@ impl ClipEncoder {
             }
         }
         let proj = Tensor::from_bf16(&dev, &t, &[po, pi])?;
-        let pool = Some((ln(&mut l, &format!("{p}ln_final"))?, proj));
+        let pool = Some((ln(&mut l, &format!("{p}ln_final"))?, Some(proj)));
         Ok(ClipEncoder { dev, dim, heads: dim / 64, layers, tok_emb, pos_emb, quick_gelu: false, pool, pad })
     }
 
@@ -460,9 +464,14 @@ impl ClipEncoder {
                 let row = cur.rows(eos, 1);
                 let nrow = Tensor::new(dev, DType::BF16, &[1, d])?;
                 ops::layernorm(dev, &row, Some(w), Some(b), 1e-5, &nrow)?;
-                let out = Tensor::new(dev, DType::F32, &[1, proj.shape[0]])?;
-                ops::gemm_bf16(dev, &nrow, proj, None, Act::None, Epi::Store, &out)?;
-                Some(out.to_f32_vec(dev)?)
+                match proj {
+                    Some(proj) => {
+                        let out = Tensor::new(dev, DType::F32, &[1, proj.shape[0]])?;
+                        ops::gemm_bf16(dev, &nrow, proj, None, Act::None, Epi::Store, &out)?;
+                        Some(out.to_f32_vec(dev)?)
+                    }
+                    None => Some(nrow.to_f32_vec(dev)?),
+                }
             }
             None => None,
         };
@@ -484,14 +493,15 @@ pub struct TextCond {
 }
 
 impl SdxlText {
-    pub fn load(dev: Arc<Device>, st: &SafeTensors) -> Result<SdxlText> {
+    /// Both text encoders; `lora`: LoRA parts of their weights (`conditioner.*`), merged as they load.
+    pub fn load(dev: Arc<Device>, st: &SafeTensors, lora: Option<Arc<crate::lora::Merges>>) -> Result<SdxlText> {
         let lp = "conditioner.embedders.0.transformer.text_model.";
         ensure!(st.has(&format!("{lp}embeddings.token_embedding.weight")), "{}: no CLIP-L text encoder (conditioner.embedders.0) in this SDXL checkpoint", st.path);
-        let l = ClipEncoder::load_hf(dev.clone(), st, lp, EOS, false, None)?;
+        let l = ClipEncoder::load_hf(dev.clone(), st, lp, EOS, false, None, lora.clone())?;
         let g = if st.has("conditioner.embedders.1.model.token_embedding.weight") {
-            ClipEncoder::load_openclip(dev, st, "conditioner.embedders.1.model.", 0)?
+            ClipEncoder::load_openclip(dev, st, "conditioner.embedders.1.model.", 0, lora.clone())?
         } else if st.has("conditioner.embedders.1.transformer.text_model.embeddings.token_embedding.weight") {
-            ClipEncoder::load_hf(dev, st, "conditioner.embedders.1.transformer.text_model.", 0, true, Some("conditioner.embedders.1.transformer.text_projection"))?
+            ClipEncoder::load_hf(dev, st, "conditioner.embedders.1.transformer.text_model.", 0, true, Some("conditioner.embedders.1.transformer.text_projection"), lora.clone())?
         } else {
             bail!("{}: no OpenCLIP bigG text encoder (conditioner.embedders.1) in this SDXL checkpoint", st.path)
         };

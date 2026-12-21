@@ -46,7 +46,7 @@ func TestListLoras(t *testing.T) {
 	writeST(t, filepath.Join(runs, "zkx", "checkpoints", "step-000250", "state.safetensors"), []string{"params", "adam_m"}, nil)
 	// PEFT naming, ComfyUI prefix: still MOSS-Image
 	writeST(t, filepath.Join(extra, "peft_style.safetensors"), []string{"transformer.layers.3.proj.ffn_down.lora_A.weight", "transformer.layers.3.proj.ffn_down.lora_B.weight"}, map[string]string{"ss_network_dim": "32"})
-	// an SDXL LoRA: listed, no architecture loki-dream applies
+	// an SD 1.5 LoRA (attention on the first level): listed, no architecture loki-dream applies
 	writeST(t, filepath.Join(extra, "sdxl.safetensors"), []string{"lora_unet_down_blocks_0_attentions_0_proj_in.lora_down.weight"}, nil)
 	// not a LoRA
 	writeST(t, filepath.Join(extra, "model.safetensors"), []string{"layers.0.proj.q.weight"}, nil)
@@ -113,5 +113,70 @@ func TestListLoraRuns(t *testing.T) {
 	}
 	if len(r.Checkpoints) != 2 || r.Checkpoints[1].Step != 500 || len(r.Checkpoints[1].Samples) != 2 || filepath.Base(r.Checkpoints[1].Lora) != "inkwash-step000500.safetensors" {
 		t.Errorf("checkpoints: %+v", r.Checkpoints)
+	}
+}
+
+func TestLoraArch(t *testing.T) {
+	cases := []struct {
+		want  string
+		names []string
+	}{
+		{"moss", []string{"diffusion_model.layers.0.proj.q.lora_down.weight"}},
+		{"krea2", []string{"diffusion_model.blocks.3.attn.wq.lora_A.weight"}},
+		{"krea2", []string{"transformer.transformer_blocks.0.attn.to_gate.lora_A.weight"}},
+		{"krea2", []string{"lora_unet_blocks_7_attn_wo.lora_down.weight"}},
+		{"flux2", []string{"diffusion_model.double_blocks.4.img_attn.qkv.lora_A.weight", "diffusion_model.single_blocks.19.linear1.lora_A.weight"}},
+		{"flux2", []string{"lora_unet_double_blocks_0_img_mlp_0.lora_down.weight"}},
+		{"flux2", []string{"transformer.single_transformer_blocks.0.attn.to_qkv_mlp_proj.lora_A.weight"}},
+		{"flux1", []string{"diffusion_model.double_blocks.18.img_attn.qkv.lora_A.weight"}},    // FLUX.1 (19 double blocks)
+		{"flux1", []string{"transformer.single_transformer_blocks.0.proj_mlp.lora_A.weight"}}, // FLUX.1 diffusers
+		{"flux1", []string{"lora_unet_double_blocks_0_img_mod_lin.lora_down.weight"}},         // per-block modulation
+		{"anima", []string{"diffusion_model.blocks.0.self_attn.output_proj.lora_A.weight"}},
+		{"anima", []string{"lora_unet_blocks_0_mlp_layer1.lora_down.weight", "lora_te_layers_0_self_attn_q_proj.lora_down.weight"}},
+		{"sdxl", []string{"lora_unet_input_blocks_4_1_transformer_blocks_0_attn1_to_q.lora_down.weight"}},
+		{"sdxl", []string{"lora_te2_text_model_encoder_layers_0_mlp_fc1.lora_down.weight"}},
+		{"sdxl", []string{"unet.down_blocks.1.attentions.0.transformer_blocks.0.attn1.to_q.lora_A.weight"}},
+		{"", []string{"lora_unet_down_blocks_0_attentions_0_proj_in.lora_down.weight"}}, // SD 1.5
+		{"h3", []string{"diffusion_model.blocks.0.attn.qkv_proj.lora_A.weight", "diffusion_model.blocks.0.mlp.fc1.lora_A.weight"}},
+		{"", []string{"blocks.0.self_attn.q.lora_A.weight"}}, // Wan
+	}
+	for _, c := range cases {
+		if got := loraArch(c.names); got != c.want {
+			t.Errorf("%v: got %q, want %q", c.names, got, c.want)
+		}
+	}
+}
+
+func TestSplitLoraSpec(t *testing.T) {
+	for _, c := range [][3]string{
+		{`C:\l\x.safetensors:0.8`, `C:\l\x.safetensors`, "0.8"},
+		{`C:\l\x.safetensors`, `C:\l\x.safetensors`, ""},
+		{"/l/x.safetensors:1", "/l/x.safetensors", "1"},
+	} {
+		if p, s := splitLoraSpec(c[0]); p != c[1] || s != c[2] {
+			t.Errorf("%s: %q %q", c[0], p, s)
+		}
+	}
+}
+
+func TestFittingLoras(t *testing.T) {
+	dir := t.TempDir()
+	moss := filepath.Join(dir, "moss.safetensors")
+	sdxl := filepath.Join(dir, "sdxl.safetensors")
+	odd := filepath.Join(dir, "odd.safetensors")
+	writeST(t, moss, []string{"diffusion_model.layers.0.proj.q.lora_down.weight"}, nil)
+	writeST(t, sdxl, []string{"lora_unet_input_blocks_4_1_transformer_blocks_0_attn1_to_q.lora_down.weight"}, nil)
+	writeST(t, odd, []string{"something.lora_down.weight"}, nil)
+	specs := []string{moss + ":0.5", sdxl, odd}
+	var notes []string
+	got := fittingLoras(specs, "sdxl", func(s string) { notes = append(notes, s) })
+	if len(got) != 2 || got[0] != sdxl || got[1] != odd {
+		t.Errorf("sdxl model: %v", got)
+	}
+	if len(notes) != 1 || notes[0] != "LoRA moss.safetensors is for MOSS-Image, the model is SDXL: not used" {
+		t.Errorf("notes: %v", notes)
+	}
+	if got := fittingLoras(specs, "", func(string) {}); len(got) != 3 {
+		t.Errorf("unknown model: %v", got)
 	}
 }

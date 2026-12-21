@@ -36,11 +36,25 @@ pub struct Loader<'a> {
     pub st: &'a SafeTensors,
     pub dev: Arc<Device>,
     pub uploaded: usize,
+    /// LoRAs merged into the weights as they load (linear.rs, Conv::load, ...); None = the checkpoint as it is
+    pub lora: Option<Arc<crate::lora::Merges>>,
 }
 
 impl<'a> Loader<'a> {
     pub fn new(st: &'a SafeTensors, dev: Arc<Device>) -> Loader<'a> {
-        Loader { st, dev, uploaded: 0 }
+        Loader { st, dev, uploaded: 0, lora: None }
+    }
+    /// The same loader merging `lora` into what it loads.
+    pub fn with_lora(mut self, lora: Option<Arc<crate::lora::Merges>>) -> Loader<'a> {
+        self.lora = lora.filter(|m| !m.is_empty());
+        self
+    }
+    /// Add the LoRA parts of `name` (a full weight name) to its f32 values [n, k] on the host.
+    pub fn merge_host(&self, name: &str, w: &mut [f32], n: usize, k: usize) -> Result<()> {
+        match &self.lora {
+            Some(m) if m.targets(name) => m.apply_host(name, w, n, k),
+            _ => Ok(()),
+        }
     }
 
     fn upload_raw(&mut self, name: &str, dtype: DType, shape: Vec<usize>) -> Result<Tensor> {

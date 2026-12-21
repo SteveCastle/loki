@@ -88,9 +88,14 @@ pub struct Mod {
 
 impl Flux2 {
     pub fn load(dev: Arc<Device>, path: &Path, int8: bool) -> Result<Flux2> {
+        Self::load_with(dev, path, int8, None)
+    }
+
+    /// `lora`: LoRAs merged into the weights as they load (see lora.rs).
+    pub fn load_with(dev: Arc<Device>, path: &Path, int8: bool, lora: Option<Arc<crate::lora::Merges>>) -> Result<Flux2> {
         let st = SafeTensors::open(path)?;
         let p = crate::arch::prefix_of(&st, "double_stream_modulation_img.lin.weight").with_context(|| format!("{} is not a FLUX.2 model", path.display()))?;
-        let mut l = Loader::new(&st, dev.clone());
+        let mut l = Loader::new(&st, dev.clone()).with_lora(lora.clone());
         let t0 = std::time::Instant::now();
         let n = |s: &str| format!("{p}{s}");
         let img_in = linear::weight_bf16(&mut l, &n("img_in"))?;
@@ -149,6 +154,9 @@ impl Flux2 {
         ensure!(!st.has(&n("guidance_in.in_layer.weight")), "FLUX.2 dev (guidance-distilled, Mistral text encoder) is not supported; FLUX.2 klein is");
         crate::info!("  dit: FLUX.2 klein, dim {}, {} double + {} single blocks, {} {:.1} GB uploaded in {:.1}s", f.dim, f.doubles.len(), f.singles.len(), if int8 { "int8" } else { "bf16" }, l.uploaded as f64 / 1e9, t0.elapsed().as_secs_f64());
         drop(l);
+        if let Some(m) = &lora {
+            loki_reshoot::lora_merge::warn_unapplied(m, "");
+        }
         st.drop_in_background();
         Ok(f)
     }

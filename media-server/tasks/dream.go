@@ -194,6 +194,14 @@ func dreamTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 		}
 		spec = dreamSpecFor(p.Model)
 	}
+	if len(p.LoRAs) > 0 {
+		// every architecture takes LoRAs; one made for another than the model's is left out
+		name := p.Model
+		if name == "" {
+			name = DreamModels(ctx, false).Default
+		}
+		p.LoRAs = fittingLoras(p.LoRAs, dreamModelArch(name), func(s string) { q.PushJobStdout(j.ID, tag+": "+s) })
+	}
 	tool, err := resolveAITool(ctx, q, j.ID, tag, spec)
 	if err != nil {
 		return fail(err.Error(), err)

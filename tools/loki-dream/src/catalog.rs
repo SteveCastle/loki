@@ -17,8 +17,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// The architectures' default models, in the order they are offered.
-fn default_specs() -> [(Arch, &'static Spec); 6] {
-    [(Arch::Moss, &models::DIT_INT8), (Arch::Krea2, &models::KREA2_DIT), (Arch::Flux2, &models::KLEIN_DIT), (Arch::Anima, &models::ANIMA_DIT), (Arch::Sdxl, &models::SDXL_BASE), (Arch::H3Image, &models::H3_IMAGE_DIT)]
+fn default_specs() -> [(Arch, &'static Spec); 7] {
+    [(Arch::Moss, &models::DIT_INT8), (Arch::Krea2, &models::KREA2_DIT), (Arch::Flux2, &models::KLEIN_DIT), (Arch::Flux1, &models::FLUX1_DIT), (Arch::Anima, &models::ANIMA_DIT), (Arch::Sdxl, &models::SDXL_BASE), (Arch::H3Image, &models::H3_IMAGE_DIT)]
 }
 
 /// How a checkpoint stores its big weights: the dtype of most 2D weight bytes (int8 ConvRot, fp8, nvfp4, bf16, ...).
@@ -95,7 +95,10 @@ fn entry(path: &Path, a: Arch, st: Option<&SafeTensors>, local: bool, download: 
         "cfg": cfg,
         // MOSS-Image: --turbo applies the DMD2 LoRA; the other architectures have distilled checkpoints instead
         "turbo": a == Arch::Moss,
-        "loras": a == Arch::Moss,
+        // every architecture takes LoRAs: MOSS-Image unmerged, the others merged into the weights as they load
+        "loras": true,
+        // FLUX.1 dev's distilled guidance (an input of the model, not CFG), null for the others
+        "guidance": if a == Arch::Flux1 && !distilled { Some(crate::flux1::DEFAULT_GUIDANCE as f64) } else { None },
         // reference pictures (--ref) the model takes: MiniMax H3 Image's <Picture n>
         "references": if a == Arch::H3Image { loki_reshoot::h3image::MAX_REFS } else { 0 },
         "local": local,

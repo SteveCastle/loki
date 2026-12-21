@@ -270,4 +270,70 @@ __global__ void k_qlat_pack(const bf16* __restrict__ plane, int Cp, float* __res
     tok[i] = (z - mean[c]) / std[c];
 }
 
+// ------------------------------------------------------------------------------------------------ FLUX.1 / T5-XXL
+// out[m * ots + f] = bf16(gelu_tanh(x[m * xts + off + f]))   (FLUX.1 single block: the MLP part of linear1)
+__global__ void k_gelu_strided(const bf16* __restrict__ x, int64_t xts, int off, bf16* __restrict__ out, int64_t ots, int64_t M, int F) {
+    int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= M * F) return;
+    int64_t m = i / F;
+    int f = i % F;
+    out[m * ots + f] = f2bf(gelu_tanh_f(bf2f(x[m * xts + off + f])));
+}
+// T5 gated FFN: out[m, f] = bf16(bf16(gelu_tanh(r[f])) * r[F + f]) with r = x + m * 2F  (wi_0 | wi_1 fused)
+__global__ void k_geglu(const bf16* __restrict__ x, bf16* __restrict__ out, int64_t M, int F) {
+    int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= M * F) return;
+    int64_t m = i / F;
+    int f = i % F;
+    const bf16* r = x + m * 2 * F;
+    out[i] = f2bf(round_bf16(gelu_tanh_f(bf2f(r[f]))) * bf2f(r[F + f]));
+}
+// T5 self-attention, one (query, head) per block of 64 threads (head dim 64): softmax(q.k + bias) v without the
+// 1/sqrt(d) scale (Mesh TensorFlow initialisation). qkv rows [S, 3 * H * 64] of stride ts; bias [32 buckets, H] f32,
+// bucket[j - i + S - 1] the relative-position bucket; out [S, H * 64].
+__global__ void k_t5_attention(const bf16* __restrict__ qkv, int64_t ts, int S, int H, const float* __restrict__ bias, const int* __restrict__ bucket, bf16* __restrict__ out) {
+    extern __shared__ float sm[];
+    float* q = sm;
+    float* red = sm + 64;
+    float* p = sm + 128;
+    const int D = 64;
+    int i = blockIdx.x, h = blockIdx.y, t = threadIdx.x;
+    int64_t inner = (int64_t)H * D;
+    q[t] = bf2f(qkv[(int64_t)i * ts + h * D + t]);
+    __syncthreads();
+    float mx = -INFINITY;
+    for (int j = t; j < S; j += 64) {
+        const bf16* k = qkv + (int64_t)j * ts + inner + h * D;
+        float s = 0.f;
+        for (int d = 0; d < D; d++) s += q[d] * bf2f(k[d]);
+        s += bias[bucket[j - i + S - 1] * H + h];
+        p[j] = s;
+        mx = fmaxf(mx, s);
+    }
+    red[t] = mx;
+    __syncthreads();
+    for (int o = 32; o > 0; o >>= 1) {
+        if (t < o) red[t] = fmaxf(red[t], red[t + o]);
+        __syncthreads();
+    }
+    mx = red[0];
+    __syncthreads();
+    float sum = 0.f;
+    for (int j = t; j < S; j += 64) {
+        float e = __expf(p[j] - mx);
+        p[j] = e;
+        sum += e;
+    }
+    red[t] = sum;
+    __syncthreads();
+    for (int o = 32; o > 0; o >>= 1) {
+        if (t < o) red[t] += red[t + o];
+        __syncthreads();
+    }
+    sum = red[0];
+    float acc = 0.f;
+    for (int j = 0; j < S; j++) acc += p[j] * bf2f(qkv[(int64_t)j * ts + 2 * inner + h * D + t]);
+    out[(int64_t)i * inner + h * D + t] = f2bf(acc / sum);
+}
+
 }  // extern "C"

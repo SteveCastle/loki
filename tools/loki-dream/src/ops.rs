@@ -780,3 +780,22 @@ pub fn attn_groups(dev: &Device, x: &Tensor, q_off: usize, k_off: usize, v_off: 
 pub fn attention(dev: &Device, q: AttnView, k: AttnView, v: AttnView, out: AttnView, hq: usize, hk: usize, d: usize, causal: bool, kv_limit: Option<&Tensor>) -> Result<()> {
     flash_attn(dev, &AttnArgs { q, k1: k, v1: v, k2: AttnView::empty(), v2: AttnView::empty(), out, hq, hk, d, kv_limit, causal, causal_off: 0 })
 }
+
+/// out[m, f] (row stride ots) = gelu_tanh(x[m, off + f]) (x row stride xts)
+#[allow(clippy::too_many_arguments)]
+pub fn gelu_strided(dev: &Device, x: u64, xts: usize, off: usize, out: u64, ots: usize, m: usize, f: usize) -> Result<()> {
+    dev.launch_n("k_gelu_strided", m * f, &[Arg::Ptr(x), Arg::I64(xts as i64), Arg::I32(off as i32), Arg::Ptr(out), Arg::I64(ots as i64), Arg::I64(m as i64), Arg::I32(f as i32)])
+}
+/// out[M, F] = gelu_tanh(x[:, :F]) * x[:, F:] for x [M, 2F] (T5's gated FFN)
+pub fn geglu(dev: &Device, x: &Tensor, out: &Tensor) -> Result<()> {
+    let (m, f) = n_last(out);
+    ensure!(x.numel() == 2 * out.numel(), "geglu: shapes");
+    dev.launch_n("k_geglu", m * f, &[Arg::Ptr(x.ptr), Arg::Ptr(out.ptr), Arg::I64(m as i64), Arg::I32(f as i32)])
+}
+/// T5 self-attention (head dim 64, no score scaling, relative position bias): `qkv` [S, 3 * H * 64], `bias` [32, H] f32,
+/// `bucket` [2S - 1] i32 (bucket of key - query + S - 1), `out` [S, H * 64].
+pub fn t5_attention(dev: &Device, qkv: &Tensor, s: usize, h: usize, bias: &Tensor, bucket: &Tensor, out: &Tensor) -> Result<()> {
+    let smem = ((128 + s) * 4) as u32;
+    ensure!(smem <= 48 * 1024, "T5 attention: {s} tokens is too long");
+    dev.launch("k_t5_attention", (s as u32, h as u32, 1), (64, 1, 1), smem, &[Arg::Ptr(qkv.ptr), Arg::I64((3 * h * 64) as i64), Arg::I32(s as i32), Arg::I32(h as i32), Arg::Ptr(bias.ptr), Arg::Ptr(bucket.ptr), Arg::Ptr(out.ptr)])
+}

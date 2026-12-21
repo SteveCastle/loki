@@ -34,7 +34,7 @@ loki-dream --arch h3 -r person.png -r room.png -p "<Picture 1> reading in the ar
 | [loki-retouch](../loki-retouch) | image editing, upscaling, restoration, compositing | Qwen Image 2.1, MiniMax H3 Image |
 | [loki-reshoot](../loki-reshoot) | reference images / videos / audio -> video with sound | MiniMax H3 |
 | [loki-segment](../loki-segment) | concept / click / box segmentation, tracked roto of video | SAM 3.1 |
-| **loki-dream** (this tool) | text -> image, img2img, inpainting, LoRAs, reference pictures | Kromoss (MOSS-Image), Krea 2, FLUX.2 klein, Anima, SDXL, MiniMax H3 Image |
+| **loki-dream** (this tool) | text -> image, img2img, inpainting, LoRAs, reference pictures | Kromoss (MOSS-Image), Krea 2, FLUX.2 klein, FLUX.1, Anima, SDXL, MiniMax H3 Image |
 
 Shared conventions (`../CONVENTIONS.md`): stdout carries only results (the path of every image, one per line;
 `--json` one object; `-o -` the PNG). Progress, timings and warnings go to stderr (`-q` silences them). Exit status is 0 ok,
@@ -135,6 +135,7 @@ Wan, LTX, HiDream, Cosmos without Anima's adapter, and text encoders or VAEs giv
 | `moss` | Kromoss, MOSS-Image fine-tunes | Qwen3.5-9B | FLUX.2 small | 50 steps, CFG 3 (`--turbo`: DMD2 LoRA, 8 steps, CFG 1) |
 | `krea2` | Krea 2 Raw / Turbo and fine-tunes | Qwen3-VL-4B (12 hidden states) | Qwen-Image | Turbo: 8 steps, CFG 1. Raw: 28 steps, CFG 5.5 |
 | `flux2` | FLUX.2 klein 4B / 9B, base and distilled | Qwen3-4B / Qwen3-8B (hidden states 9, 18, 27) | FLUX.2 (full) | distilled: 4 steps, CFG 1. base: 50 steps, CFG 4 |
+| `flux1` | FLUX.1 dev / schnell and fine-tunes (12B, bf16 or fp8; int8 when it does not fit) | T5-XXL (final states, padded to 256 tokens, no mask) + CLIP-L pooled (`--clip`) | FLUX.1 `ae.safetensors` | dev: 20 steps, CFG 1, `--guidance` 3.5 (an input of the model), shift mu 1.15. schnell: 4 steps |
 | `anima` | Anima base / aesthetic / turbo | Qwen3-0.6B + T5 query tokens | Qwen-Image | 30 steps, CFG 4. Turbo: 10 steps, CFG 1 |
 
 **Variants.** Distillation does not show in the weights, so the file name decides: Krea 2 runs with Turbo settings unless the
@@ -153,7 +154,21 @@ and for float files too large to sit in bf16 next to the activations (Krea 2 bf1
 quantizer marked `full_precision_matrix_mult` (Krea 2's attention gate and output projection) stay bf16. Text encoders run in
 bf16 and are streamed layer by layer, as the Qwen3.5 encoder is. mxfp8 / int4 files are refused.
 
-**Not (yet) for the new architectures:** LoRAs (`--lora` is MOSS-Image only), `--skip-layers`, layout prompts, Anima's
+**LoRAs on every architecture.** `--lora FILE[:STRENGTH]` (repeatable) works with every model. MOSS-Image applies them
+unmerged (above); Krea 2, FLUX.2 klein, FLUX.1, Anima, SDXL and MiniMax H3 Image merge them into the weights as the model loads,
+`W += strength * alpha / rank * up . down` (one bf16 GEMM per weight on the GPU, f32 accumulation; `.diff` full deltas
+too). int8 ConvRot weights (the default Krea 2 and H3 Image files) are dequantized, patched and quantized again with the
+same rotation and new per-row scales. A merged model is cached under its LoRA set, so a resident worker reloads the
+model when the LoRAs change. Module names are ComfyUI's for each model (`comfy/lora.py`, `comfy/utils.py`): the
+checkpoint's own names under the usual prefixes (`diffusion_model.`, `transformer.`, `base_model.model.`, ...), kohya's
+flattened `lora_unet_...`, SimpleTuner `lycoris_...`, OneTrainer `lora_transformer_...`, and each architecture's diffusers
+names (Krea 2 `krea2_to_diffusers`; FLUX.2 `flux_to_diffusers` with q/k/v onto slices of the fused qkv / linear1 and
+ComfyUI's `linear1_qkv`; SDXL `unet_to_diffusers` incl. `.processor.to_*`, LoCon convs, and both text encoders as
+`lora_te1_` / `lora_te2_` / `text_encoder(_2).`, onto OpenCLIP's fused in_proj when the checkpoint stores bigG that way).
+A LoRA whose modules match nothing in the model is refused (one for another architecture); modules the model does not
+have, text-encoder modules of the LLM-encoded models, and LoHa / LoKr / DoRA / Tucker modules are reported and skipped.
+
+**Not (yet) for the new architectures:** `--skip-layers`, layout prompts, Anima's
 ComfyUI prompt weighting (`(word:1.5)` is read literally, as diffusers does), and FLUX.2's reference-image editing.
 
 ```
@@ -185,7 +200,7 @@ Sampling follows ComfyUI's `KSampler`: the scaled-linear DDPM schedule (0.00085.
 the model input scaled by 1/sqrt(sigma^2 + 1), the first noise by sqrt(1 + sigma_max^2), CFG on the denoised estimates, and
 img2img / inpainting as ComfyUI does it (the kept region re-noised to every step's sigma). The first noise is ComfyUI's CPU
 noise (`torch.randn([1, 4, H/8, W/8])` from the seed); `euler_ancestral`'s per-step noise comes from its own seeded stream,
-so ancestral runs are reproducible here but not seed-for-seed equal to ComfyUI's GPU noise. Not for SDXL (yet): LoRAs,
+so ancestral runs are reproducible here but not seed-for-seed equal to ComfyUI's GPU noise. Not for SDXL (yet):
 embeddings (`embedding:`), the refiner.
 
 ## MiniMax H3 Image
@@ -212,7 +227,7 @@ loki-dream --arch h3 --init photo.jpg --strength 0.6 -p "the same street as a wa
 | `--ref` | up to 16 pictures; the text encoder sees each at a 1024 px short edge, the DiT a VAE latent at 1024-2048 px (ComfyUI `MiniMaxH3ImageConditioning`) |
 | `--init` / `--strength` | img2img like ComfyUI's KSampler denoise (the tail of a longer schedule on the PDD grid; 0.5 starts at sigma 0.75) |
 | prompts | no chat template: `Picture i: <vision block>` per reference, then the prompt as given (`--show-prompt`). Long, specific English captions of the whole image work best (the official prompt expander turns short requests into such captions) |
-| not supported | CFG / negative prompt / `--shift` (distilled), `--mask`, LoRAs. Edits of one picture: `loki-retouch --model h3` |
+| not supported | CFG / negative prompt / `--shift` (distilled), `--mask`. Edits of one picture: `loki-retouch --model h3` |
 | noise | the seed's `torch.randn` on the CPU like ComfyUI, so a seed matches ComfyUI's run |
 
 Which checkpoint: the release's pruned int8 ConvRot DiT (`minimax_h3_image_pruned_int8_convrot`, 21 GB) is the default
@@ -306,6 +321,7 @@ cargo run --release --bin arch_check -- sdxl ... # SDXL text encoders / UNet / V
   (`uncond_skip_layers=(22,)`, the official default), and cond and uncond each run at their true text length.
 - **LoRA.** Unmerged (the card warns that the DMD deltas are near bf16's rounding step): `y += (x down^T) up^T * s` as two
   small bf16 GEMMs per targeted linear. q/k/v deltas land on their slices of the fused qkv. Rank 128 adds ~10% to a step.
+  The other architectures merge LoRAs instead (next section).
 - **VAE.** Implicit-GEMM convolutions on channels-last bf16 planes (shared with loki-retouch), two-pass deterministic
   GroupNorm, single-head mid attention, 2x2 (un)patchify and BatchNorm (de)standardization fused into the latent kernels.
 - **Qwen3 text encoder** (Krea 2's Qwen3-VL-4B language model, klein's Qwen3-4B / 8B, Anima's Qwen3-0.6B). Dense GQA

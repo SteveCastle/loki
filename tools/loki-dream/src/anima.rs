@@ -105,15 +105,21 @@ pub struct Mod {
 
 impl Anima {
     pub fn load(dev: Arc<Device>, path: &Path, int8: bool) -> Result<Anima> {
+        Self::load_with(dev, path, int8, None)
+    }
+
+    /// `lora`: LoRAs merged into the weights as they load (see lora.rs).
+    pub fn load_with(dev: Arc<Device>, path: &Path, int8: bool, lora: Option<Arc<crate::lora::Merges>>) -> Result<Anima> {
         let st = SafeTensors::open(path)?;
         let p0 = crate::arch::prefix_of(&st, "net.llm_adapter.embed.weight").map(|p| format!("{p}net.")).or_else(|| crate::arch::prefix_of(&st, "llm_adapter.embed.weight").map(|p| p.to_string())).with_context(|| format!("{} is not an Anima model", path.display()))?;
-        let mut l = Loader::new(&st, dev.clone());
+        let mut l = Loader::new(&st, dev.clone()).with_lora(lora.clone());
         let t0 = std::time::Instant::now();
         let n = |s: &str| format!("{p0}{s}");
         let w = model::want(int8);
         // x_embedder: [dim, 68] over (c, dy, dx) with the padding-mask channel last (always zero): keep the first 64 columns
-        let xw = st.f32s(&n("x_embedder.proj.1.weight"))?;
+        let mut xw = st.f32s(&n("x_embedder.proj.1.weight"))?;
         let xs = st.info(&n("x_embedder.proj.1.weight"))?.shape.clone();
+        l.merge_host(&n("x_embedder.proj.1.weight"), &mut xw, xs[0], xs[1])?;
         let dim = xs[0];
         ensure!(xs[1] == LATENT + 4, "Anima: x_embedder takes {} inputs, expected {}", xs[1], LATENT + 4);
         let bits: Vec<u16> = (0..dim).flat_map(|r| xw[r * xs[1]..r * xs[1] + LATENT].iter().map(|v| bf16_bits(*v)).collect::<Vec<_>>()).collect();
@@ -142,8 +148,9 @@ impl Anima {
         }
         ensure!(!blocks.is_empty(), "Anima: no blocks");
         // final linear rows are (dy, dx, c): reorder to (c, dy, dx)
-        let fw = st.f32s(&n("final_layer.linear.weight"))?;
+        let mut fw = st.f32s(&n("final_layer.linear.weight"))?;
         ensure!(fw.len() == LATENT * dim, "Anima: unexpected final layer shape");
+        l.merge_host(&n("final_layer.linear.weight"), &mut fw, LATENT, dim)?;
         let mut fb = vec![0u16; LATENT * dim];
         for c in 0..16 {
             for pq in 0..4 {
@@ -206,6 +213,9 @@ impl Anima {
         ensure!(an.ad_embed_dtype == "BF16" || an.ad_embed_dtype == "F16" || an.ad_embed_dtype == "F32", "Anima: adapter embedding dtype {}", an.ad_embed_dtype);
         crate::info!("  dit: Anima, {} blocks, dim {}, {} {:.1} GB uploaded in {:.1}s", an.blocks.len(), an.dim, if int8 { "int8" } else { "bf16" }, l.uploaded as f64 / 1e9, t0.elapsed().as_secs_f64());
         drop(l);
+        if let Some(m) = &lora {
+            loki_reshoot::lora_merge::warn_unapplied(m, "");
+        }
         st.drop_in_background();
         Ok(an)
     }

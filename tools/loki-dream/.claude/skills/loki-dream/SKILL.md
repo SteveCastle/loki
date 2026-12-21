@@ -1,15 +1,15 @@
 ---
 name: loki-dream
-description: Generate images from text with the local loki-dream CLI (Kromoss / MOSS-Image by default, or a Krea 2, FLUX.2 klein, Anima, SDXL or MiniMax H3 Image checkpoint via --model / --arch; Rust/CUDA, no Python/ComfyUI). Use when the user wants a new image from a prompt, several variations, a fast 8-step draft (--turbo), a native 4-16 MP image or one built from up to 16 reference pictures (MiniMax H3 Image, --arch h3 -r FILE), an img2img variation of an existing picture, inpainting a masked region, a LoRA applied, or a structured layout prompt (text and objects placed in boxes). Composes with loki-retouch / loki-segment / loki-reshoot through stdin/stdout.
+description: Generate images from text with the local loki-dream CLI (Kromoss / MOSS-Image by default, or a Krea 2, FLUX.2 klein, FLUX.1 (dev / schnell), Anima, SDXL or MiniMax H3 Image checkpoint via --model / --arch; Rust/CUDA, no Python/ComfyUI). Use when the user wants a new image from a prompt, several variations, a fast 8-step draft (--turbo), a native 4-16 MP image or one built from up to 16 reference pictures (MiniMax H3 Image, --arch h3 -r FILE), an img2img variation of an existing picture, inpainting a masked region, a LoRA applied, or a structured layout prompt (text and objects placed in boxes). Composes with loki-retouch / loki-segment / loki-reshoot through stdin/stdout.
 ---
 
 # loki-dream: prompt in, image out
 
 `loki-dream` runs Kromoss (lodestones' full fine-tune of OpenMOSS MOSS-Image, 5B DiT) with the Qwen3.5-9B text encoder and
 the FLUX.2 small VAE, locally on the NVIDIA GPU (RTX 4090 class, 24 GB) in a standalone engine. `--model FILE` (alias `--dit`, a
-path or a bare file name in the model folders) swaps in any Krea 2, FLUX.2 klein (4B/9B), Anima, SDXL-architecture or MiniMax H3 Image checkpoint instead: the
+path or a bare file name in the model folders) swaps in any Krea 2, FLUX.2 klein (4B/9B), FLUX.1 (dev/schnell + fine-tunes; T5-XXL + CLIP-L + ae.safetensors, `--guidance` 3.5 for dev, `--clip FILE`), Anima, SDXL-architecture or MiniMax H3 Image checkpoint instead: the
 architecture is detected from the file and its own text encoder, VAE, schedule and defaults follow (`--arch krea2|flux2|anima|sdxl|h3`
-picks an architecture's default model). Other architectures (FLUX.1, SD 1.x/2.x, SDXL refiners, Qwen-Image, ...) are refused with their name. It is one of the `loki-`
+picks an architecture's default model). Other architectures (Chroma, SD 1.x/2.x, SDXL refiners, Qwen-Image, ...) are refused with their name. It is one of the `loki-`
 toolkit's small composable tools: `loki-retouch` edits images, `loki-segment` makes masks, `loki-reshoot` animates them.
 
 ## 0. Locate and sanity-check

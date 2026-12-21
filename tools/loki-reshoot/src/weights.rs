@@ -77,19 +77,7 @@ impl<'a> Loader<'a> {
             return self.bf16(&name);
         }
         let q = self.qlinear(prefix)?;
-        let out = Tensor::new(&self.dev, DType::BF16, &[q.n, q.k])?;
-        let chunk = ((64usize << 20) / (q.k * 4)).clamp(1, q.n);
-        let tmp = Tensor::new(&self.dev, DType::F32, &[chunk, q.k])?;
-        let idx: Vec<i32> = (0..chunk as i32).collect();
-        let tokens = Tensor::from_buf(self.dev.upload(&idx)?, DType::F32, &[chunk]); // i32 row indices
-        let mut r = 0;
-        while r < q.n {
-            let c = chunk.min(q.n - r);
-            let (t, s) = (q.w.rows(r, c), q.scale.reshape(&[q.n, 1]).rows(r, c));
-            crate::ops::embed_int8(&self.dev, &t, &s, &tokens.rows(0, c), &tmp.rows(0, c))?;
-            crate::ops::to_bf16(&self.dev, &tmp.rows(0, c), &out.rows(r, c))?;
-            r += c;
-        }
+        let out = dequantize(&self.dev, &q)?;
         self.dev.sync()?;
         Ok(out)
     }
@@ -157,6 +145,66 @@ impl<'a> Loader<'a> {
         self.uploaded += len * 4;
         Tensor::from_f32(&self.dev, &v, &[len])
     }
+}
+
+/// An int8 ConvRot linear back to dense bf16 [N, K] (dequantized and un-rotated on the GPU, in chunks of rows).
+pub fn dequantize(dev: &Device, q: &QLinear) -> Result<Tensor> {
+    let out = Tensor::new(dev, DType::BF16, &[q.n, q.k])?;
+    let chunk = ((64usize << 20) / (q.k * 4)).clamp(1, q.n);
+    let tmp = Tensor::new(dev, DType::F32, &[chunk, q.k])?;
+    let idx: Vec<i32> = (0..chunk as i32).collect();
+    let tokens = Tensor::from_buf(dev.upload(&idx)?, DType::F32, &[chunk]); // i32 row indices
+    let mut r = 0;
+    while r < q.n {
+        let c = chunk.min(q.n - r);
+        let (t, s) = (q.w.rows(r, c), q.scale.reshape(&[q.n, 1]).rows(r, c));
+        crate::ops::embed_int8(dev, &t, &s, &tokens.rows(0, c), &tmp.rows(0, c))?;
+        crate::ops::to_bf16(dev, &tmp.rows(0, c), &out.rows(r, c))?;
+        r += c;
+    }
+    Ok(out)
+}
+
+/// Add the LoRA parts of `weight` (a full tensor name) to its bf16 values `w` [n, k] on the GPU: the large low-rank
+/// ones as one GEMM (up . down accumulated in f32 onto the weight), the rest as a host-computed delta.
+pub fn merge_bf16(dev: &Device, m: &crate::lora_merge::Merges, weight: &str, w: &Tensor) -> Result<()> {
+    use crate::lora_merge::Patch;
+    use crate::ops::{Act, Epi};
+    use crate::tensor::bf16_bits;
+    if !m.targets(weight) {
+        return Ok(());
+    }
+    let n = w.shape[0];
+    let k = w.numel() / n;
+    for p in m.take(weight, n, k)? {
+        let dst = w.rows(p.row0, p.n).reshape(&[p.n, k]);
+        match &p.patch {
+            Patch::LowRank { down, up, r } if k % 8 == 0 && p.work() > (1 << 22) => {
+                let r8 = r.div_ceil(8) * 8;
+                let mut a = vec![0u16; p.n * r8];
+                for i in 0..p.n {
+                    for j in 0..*r {
+                        a[i * r8 + j] = bf16_bits(up[i * r + j]);
+                    }
+                }
+                let mut b = vec![0u16; k * r8];
+                for j in 0..*r {
+                    for c in 0..k {
+                        b[c * r8 + j] = bf16_bits(down[j * k + c]);
+                    }
+                }
+                let at = Tensor::from_bf16(dev, &a, &[p.n, r8])?;
+                let bt = Tensor::from_bf16(dev, &b, &[k, r8])?;
+                crate::ops::gemm_bf16(dev, &at, &bt, None, Act::None, Epi::AddRes(&dst), &dst)?;
+            }
+            _ => {
+                let d: Vec<u16> = p.delta().iter().map(|&x| bf16_bits(x)).collect();
+                let dt = Tensor::from_bf16(dev, &d, &[p.n, k])?;
+                crate::ops::add_inplace(dev, &dst, &dt)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 impl QLinear {

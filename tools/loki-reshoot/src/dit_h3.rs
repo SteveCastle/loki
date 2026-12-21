@@ -353,6 +353,20 @@ fn int8_linear<'a>(st: &'a SafeTensors, prefix: &str, n: usize, k: usize) -> Res
     }
 }
 
+/// `int8_linear` with the LoRA parts of `prefix.weight` added: dequantized on the GPU, patched, quantized again.
+fn int8_linear_merged<'a>(dev: &Device, st: &'a SafeTensors, prefix: &str, n: usize, k: usize, lora: Option<&crate::lora_merge::Merges>) -> Result<(std::borrow::Cow<'a, [u8]>, std::borrow::Cow<'a, [u8]>)> {
+    let (wb, sb) = int8_linear(st, prefix, n, k)?;
+    let wname = format!("{prefix}.weight");
+    let Some(m) = lora.filter(|m| m.targets(&wname)) else { return Ok((wb, sb)) };
+    let q = QLinear { w: Tensor::from_buf(dev.upload(&wb[..])?, DType::I8, &[n, k]), scale: Tensor::from_buf(dev.upload(&sb[..])?, DType::F32, &[n]), n, k };
+    let w = crate::weights::dequantize(dev, &q)?;
+    drop(q);
+    crate::weights::merge_bf16(dev, m, &wname, &w)?;
+    let bits: Vec<u8> = dev.dtoh_at::<u8>(w.ptr, n * k * 2)?;
+    let (qw, qs) = quantize_convrot(&bits, true, n, k);
+    Ok((std::borrow::Cow::Owned(qw), std::borrow::Cow::Owned(qs)))
+}
+
 /// Float rows [n, k] (bf16 or fp16 bytes) -> int8 ConvRot: each 256-group rotated by the normalized Hadamard matrix
 /// (the activations' rotation in `hadamard_quant_row`, so the int8 GEMM sees (xH)(WH)^T = xW^T), then per-row absmax.
 fn quantize_convrot(src: &[u8], bf16: bool, n: usize, k: usize) -> (Vec<u8>, Vec<u8>) {
@@ -729,6 +743,12 @@ impl Dit {
     /// `vsa`: run Video Sparse Attention at steps with sigma <= this (needs a FastH3 model, which ships the gates; other
     /// models ignore it).
     pub fn load_opts(dev: Arc<Device>, path: &Path, vsa: Option<f32>) -> Result<Dit> {
+        Dit::load_merged(dev, path, vsa, None)
+    }
+
+    /// `lora`: LoRAs merged into the block linears as they load (int8 ConvRot weights are dequantized, patched and
+    /// quantized again with the same rotation; see lora_merge.rs).
+    pub fn load_merged(dev: Arc<Device>, path: &Path, vsa: Option<f32>, lora: Option<&crate::lora_merge::Merges>) -> Result<Dit> {
         let st = SafeTensors::open(path)?;
         let vsa = vsa.filter(|_| st.has("blocks.0.attn.to_gate_compress.weight"));
         if vsa.is_some() && attn_kernel().0 != "k_h3_attn_v6" {
@@ -820,7 +840,7 @@ impl Dit {
             for i in 0..LAYERS {
                 let p = format!("blocks.{i}");
                 let qlin = |take: &mut dyn FnMut(DType, &[usize], Option<&[u8]>) -> Result<Tensor>, q: &str, n: usize, k: usize| -> Result<QLinear> {
-                    let (wb, sb) = int8_linear(&st, &format!("{p}.{q}"), n, k)?;
+                    let (wb, sb) = int8_linear_merged(&dev, &st, &format!("{p}.{q}"), n, k, lora)?;
                     let w = take(DType::I8, &[n, k], Some(&wb))?;
                     let scale = take(DType::F32, &[n], Some(&sb))?;
                     Ok(QLinear { w, scale, n, k })
@@ -830,7 +850,7 @@ impl Dit {
                 // fc1: [gate | up] rows interleaved (gate_j, up_j) on the host for the fused SwiGLU epilogue
                 let (fc1_scale, fc1_w) = {
                     let (n, k) = (2 * FFN, HIDDEN);
-                    let (wb, sb) = int8_linear(&st, &format!("{p}.mlp.fc1"), n, k)?;
+                    let (wb, sb) = int8_linear_merged(&dev, &st, &format!("{p}.mlp.fc1"), n, k, lora)?;
                     let mut wi = vec![0u8; n * k];
                     let mut si = vec![0u8; n * 4];
                     for r in 0..n {
@@ -926,6 +946,9 @@ impl Dit {
             crate::info!("  dit: video sparse attention (VSA, {:.0}% of key tiles)", vsa::KEEP * 100.0);
         }
         crate::info!("  dit: {:.2} GB uploaded in {:.1}s, {} MB free", (uploaded + l.uploaded) as f64 / 1e9, t0.elapsed().as_secs_f64(), dev.free_mem()? >> 20);
+        if let Some(m) = lora {
+            crate::lora_merge::warn_unapplied(m, "");
+        }
         Ok(Dit {
             dev,
             prof: Profiler::new(),

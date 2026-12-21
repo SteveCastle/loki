@@ -1,5 +1,6 @@
 pub mod cuda;
 pub mod image;
+pub mod lora_merge;
 pub mod ops;
 pub mod safetensors;
 pub mod tensor;

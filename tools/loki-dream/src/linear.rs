@@ -170,6 +170,15 @@ pub fn stored(l: &Loader, prefix: &str) -> Result<(Stored, bool)> {
 pub fn weight_bf16(l: &mut Loader, prefix: &str) -> Result<Tensor> {
     let (st, _) = stored(l, prefix)?;
     let wname = format!("{prefix}.weight");
+    if st == Stored::Int8ConvRot {
+        // dense again (and patched, with a LoRA): the int8 rows dequantized and un-rotated
+        let q = l.qlinear(prefix)?;
+        let w = dequantize(&l.dev, &q)?;
+        if let Some(m) = l.lora.clone() {
+            crate::lora::merge_bf16(&l.dev, &m, &wname, &w)?;
+        }
+        return Ok(w);
+    }
     let info = l.st.info(&wname)?.clone();
     let n = info.shape[0];
     let mut k: usize = info.shape[1..].iter().product::<usize>().max(1);
@@ -205,7 +214,28 @@ pub fn weight_bf16(l: &mut Loader, prefix: &str) -> Result<Tensor> {
             l.uploaded += sb.len();
             dev.launch_n("k_nvfp4_to_bf16", n * k, &[Arg::Ptr(raw.ptr), Arg::Ptr(sc.ptr), Arg::I32(sinfo.shape[1] as i32), Arg::F32(g), Arg::Ptr(out.ptr), Arg::I32(n as i32), Arg::I32(k as i32), Arg::I32(1) /* comfy/float.py packs the first value into the high nibble */])?;
         }
-        Stored::Int8ConvRot => bail!("{prefix}: an int8 ConvRot weight cannot be read as bf16"),
+        Stored::Int8ConvRot => unreachable!("handled above"),
+    }
+    if let Some(m) = l.lora.clone() {
+        crate::lora::merge_bf16(&dev, &m, &wname, &out)?;
+    }
+    Ok(out)
+}
+
+/// An int8 ConvRot linear back to bf16 rows [N, K] (dequantized and un-rotated on the GPU, in chunks of rows).
+pub fn dequantize(dev: &Device, q: &QLinear) -> Result<Tensor> {
+    let out = Tensor::new(dev, DType::BF16, &[q.n, q.k])?;
+    let chunk = ((64usize << 20) / (q.k * 4)).clamp(1, q.n);
+    let tmp = Tensor::new(dev, DType::F32, &[chunk, q.k])?;
+    let idx: Vec<i32> = (0..chunk as i32).collect();
+    let tokens = Tensor::from_buf(dev.upload(&idx)?, DType::F32, &[chunk]); // i32 row indices
+    let scale = q.scale.reshape(&[q.n, 1]);
+    let mut r = 0;
+    while r < q.n {
+        let c = chunk.min(q.n - r);
+        ops::embed_int8(dev, &q.w.rows(r, c), &scale.rows(r, c), &tokens.rows(0, c), &tmp.rows(0, c))?;
+        ops::to_bf16(dev, &tmp.rows(0, c), &out.rows(r, c))?;
+        r += c;
     }
     Ok(out)
 }
@@ -238,7 +268,21 @@ pub fn lin_cat(l: &mut Loader, prefixes: &[&str], want: Want) -> Result<Lin> {
     let any_i8 = kinds.iter().any(|(s, _)| *s == Stored::Int8ConvRot);
     if any_i8 {
         ensure!(kinds.iter().all(|(s, _)| *s == Stored::Int8ConvRot), "{}: mixed int8 and float parts cannot be fused", prefixes.join(", "));
-        return Ok(Lin::I8(if prefixes.len() == 1 { l.qlinear(prefixes[0])? } else { l.qlinear_cat(prefixes)? }));
+        let q = if prefixes.len() == 1 { l.qlinear(prefixes[0])? } else { l.qlinear_cat(prefixes)? };
+        let Some(m) = l.lora.clone().filter(|m| prefixes.iter().any(|p| m.targets(&format!("{p}.weight")))) else {
+            return Ok(Lin::I8(q));
+        };
+        // a LoRA on an int8 ConvRot linear: back to bf16, add it, quantize again (same rotation, new per-row scales)
+        let w = dequantize(&l.dev, &q)?;
+        drop(q);
+        let mut off = 0;
+        for p in prefixes {
+            let wname = format!("{p}.weight");
+            let rows = l.st.info(&wname)?.shape[0];
+            crate::lora::merge_bf16(&l.dev, &m, &wname, &w.rows(off, rows))?;
+            off += rows;
+        }
+        return Ok(Lin::I8(quantize(&l.dev, &w)?));
     }
     let full = kinds.iter().any(|(_, f)| *f);
     let parts: Vec<Tensor> = prefixes.iter().map(|p| weight_bf16(l, p)).collect::<Result<_>>()?;

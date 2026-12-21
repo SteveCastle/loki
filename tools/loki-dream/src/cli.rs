@@ -1,5 +1,5 @@
 //! Command-line front end of loki-dream: text -> image with Kromoss (MOSS-Image), Krea 2, FLUX.2 klein, Anima, SDXL or
-//! MiniMax H3 Image, plus img2img, inpainting, (MOSS-Image) LoRAs and (H3) reference pictures. The diffusion model file
+//! MiniMax H3 Image, plus img2img, inpainting, LoRAs (every architecture) and (H3) reference pictures. The diffusion model file
 //! decides the architecture (`arch::detect`).
 //!
 //! loki- toolkit conventions: results are written to files whose paths are printed on stdout (one per line), or one JSON
@@ -41,6 +41,7 @@ MODELS (the diffusion model file decides the architecture; it is detected from t
   moss    Kromoss / MOSS-Image (default)  Qwen3.5-9B + FLUX.2 small VAE   50 steps CFG 3; --turbo: 8-step DMD2 LoRA
   krea2   Krea 2 (raw / turbo)             Qwen3-VL-4B + Qwen-Image VAE   raw 28 steps CFG 5.5; turbo 8 steps CFG 1
   flux2   FLUX.2 klein 4B / 9B             Qwen3-4B / 8B + FLUX.2 VAE     base 50 steps CFG 4; distilled 4 steps CFG 1
+  flux1   FLUX.1 dev / schnell (12B)       T5-XXL + CLIP-L + FLUX.1 VAE   dev 20 steps CFG 1 guidance 3.5; schnell 4 steps
   anima   Anima (base / aesthetic / turbo) Qwen3-0.6B + Qwen-Image VAE    30 steps CFG 4; turbo 10 steps CFG 1
   sdxl    SDXL and SDXL-architecture checkpoints (UNet, CLIP-L + bigG and VAE in one file; default: SDXL base 1.0)
                                                                           30 steps CFG 6; distilled 8 steps CFG 1
@@ -48,7 +49,8 @@ MODELS (the diffusion model file decides the architecture; it is detected from t
   Which variant a checkpoint is goes by its name: Krea 2 is turbo unless named raw/base (its fine-tunes are turbo-based),
   klein is distilled unless named base, Anima is base unless named turbo, SDXL is distilled when named lightning / turbo /
   hyper / dmd / lcm; --turbo forces the distilled settings and --steps / --cfg override any default. Other architectures
-  (FLUX.1, SD 1.x / 2.x, SDXL refiners, Qwen-Image, ...) are refused by name.
+  (Chroma, SD 1.x / 2.x, SDXL refiners, Qwen-Image, ...) are refused by name. FLUX.1 dev is guidance-distilled: its
+  --guidance (default 3.5) is an input of the model, not CFG; schnell is the model without a guidance input.
 
 SIZE (default 1024x1024; the models work in multiples of 16 pixels, SDXL 32; about 1 megapixel is their home ground)
   --size WxH | --aspect W:H [--megapixels MP (default 1)] | --megapixels MP (square)
@@ -78,7 +80,7 @@ REFERENCE PICTURES (MiniMax H3 Image)
   -r/--ref FILE (up to 16) are <Picture 1>, <Picture 2>, ... in the prompt: people, products, styles or layouts to draw
   from (\"the woman from <Picture 1> holding the bag from <Picture 2>, on the street of <Picture 3>\"). The model reads
   long, specific English descriptions of the whole image best. To change one picture (keep everything else), edit it
-  with loki-retouch --model h3. No CFG, negative prompt, --shift, --mask or LoRAs: it is distilled to 6 steps at CFG 1.
+  with loki-retouch --model h3. No CFG, negative prompt, --shift or --mask: it is distilled to 6 steps at CFG 1.
 
 LAYOUT PROMPTS (MOSS-Image)
   MOSS-Image understands a structured layout prompt: a compact JSON object given as the prompt, e.g.
@@ -95,14 +97,14 @@ EXAMPLES
   PROG --model flux-2-klein-4b -p \"a red apple on a wooden table\"
   PROG --arch anima -p \"masterpiece, best quality, 1girl, silver hair, night city\"
   PROG --init photo.jpg --mask sky.png --strength 1 -p \"a sky full of hot air balloons\"
-  PROG --lora style.safetensors:0.8 -p \"...\"                             # any MOSS-Image LoRA (kohya/ComfyUI/diffusers keys)
+  PROG --lora style.safetensors:0.8 -p \"...\"                             # a LoRA for the model's architecture (kohya/ComfyUI/diffusers keys)
   PROG --arch h3 --size 4096x4096 -P long_caption.txt                    # MiniMax H3 Image, native 16 MP
   PROG --arch h3 -r face.png -r jacket.png -p \"<Picture 1> wearing the jacket from <Picture 2>, studio portrait\"
   PROG --turbo -o - -p \"a red apple\" | loki-reshoot --animate - -d 5 -o apple.mp4
 ";
 
 #[derive(Parser, Debug)]
-#[command(version, about = "loki-dream: text-to-image on a standalone CUDA engine: Kromoss (MOSS-Image), Krea 2, FLUX.2 klein, Anima, SDXL and MiniMax H3 Image, each with its own text encoder and VAE. Text to image, img2img, inpainting, LoRAs (MOSS-Image), reference pictures (H3), turbo. Part of the loki- toolkit.", after_help = HELP)]
+#[command(version, about = "loki-dream: text-to-image on a standalone CUDA engine: Kromoss (MOSS-Image), Krea 2, FLUX.2 klein, Anima, SDXL and MiniMax H3 Image, each with its own text encoder and VAE. Text to image, img2img, inpainting, LoRAs, reference pictures (H3), turbo. Part of the loki- toolkit.", after_help = HELP)]
 pub(crate) struct Cli {
     /// What to draw. Repeatable: several prompts in one run (models load once).
     #[arg(short, long)]
@@ -139,6 +141,10 @@ pub(crate) struct Cli {
     /// Classifier-free guidance scale (default: the model's own; 1 = no negative branch).
     #[arg(long)]
     pub(crate) cfg: Option<f32>,
+    /// FLUX.1 dev: the distilled guidance the model takes as an input (default 3.5; ComfyUI's FluxGuidance). One pass
+    /// per step, unlike --cfg.
+    #[arg(long)]
+    pub(crate) guidance: Option<f32>,
     /// Noise seed (default: random). Several images use seed, seed+1, ...
     #[arg(long)]
     pub(crate) seed: Option<u64>,
@@ -152,7 +158,10 @@ pub(crate) struct Cli {
     /// Turbo LoRA flavour: dmd2 (default: best PartiPrompts score, more contrast and detail) or dmd.
     #[arg(long, value_name = "dmd2|dmd", default_value = "dmd2", hide = true)]
     pub(crate) turbo_lora: String,
-    /// Apply a LoRA (repeatable): FILE or FILE:STRENGTH. MOSS-Image only: Kromoss/MOSS-format (kohya) and ComfyUI/diffusers keys.
+    /// Apply a LoRA (repeatable): FILE or FILE:STRENGTH, made for the model's architecture (kohya, ComfyUI, diffusers /
+    /// PEFT, OneTrainer and SimpleTuner key names, as ComfyUI loads them). MOSS-Image applies it unmerged; Krea 2,
+    /// FLUX.2 klein, Anima, SDXL (UNet and both text encoders) and MiniMax H3 Image merge it into the weights as the
+    /// model loads (int8 weights are dequantized, patched and quantized again), so changing LoRAs reloads the model.
     #[arg(long = "lora", value_name = "FILE[:SCALE]")]
     pub(crate) loras: Vec<String>,
     /// SDXL sampler: euler_ancestral (default), euler (distilled checkpoints' default) or dpmpp_2m.
@@ -203,19 +212,25 @@ pub(crate) struct Cli {
     /// GPU in bf16, else bf16).
     #[arg(long, value_name = "int8|bf16")]
     pub(crate) precision: Option<String>,
-    /// Diffusion model file (alias --model): Kromoss or a MOSS-Image fine-tune, a Krea 2, FLUX.2 klein, Anima, SDXL or
-    /// MiniMax H3 Image checkpoint (bf16, fp16, fp8 or int8 ConvRot). The architecture is detected from the file. A bare
+    /// Diffusion model file (alias --model): Kromoss or a MOSS-Image fine-tune, a Krea 2, FLUX.2 klein, FLUX.1, Anima,
+    /// SDXL or MiniMax H3 Image checkpoint (bf16, fp16, fp8 or int8 ConvRot). The architecture is detected from the file. A bare
     /// file name is looked up in the models folders. Default: $LOKI_DREAM_DIT, else --arch's default model.
     #[arg(long, visible_alias = "model", short = 'm')]
     pub(crate) dit: Option<PathBuf>,
-    /// Architecture whose default model to use when no --model is given: moss (default), krea2, flux2, anima, sdxl, h3.
+    /// Architecture whose default model to use when no --model is given: moss (default), krea2, flux2, flux1, anima,
+    /// sdxl, h3.
     /// With --model it must match the file.
     #[arg(long, value_name = "NAME")]
     pub(crate) arch: Option<String>,
-    /// Text encoder file (the architecture's own: Qwen3.5-9B, Qwen3-VL-4B, Qwen3-4B / 8B, Qwen3-0.6B or Qwen3-VL-32B).
+    /// Text encoder file (the architecture's own: Qwen3.5-9B, Qwen3-VL-4B, Qwen3-4B / 8B, Qwen3-0.6B, Qwen3-VL-32B, or
+    /// FLUX.1's T5-XXL).
     #[arg(long)]
     pub(crate) text_encoder: Option<PathBuf>,
-    /// VAE file (FLUX.2 small / full VAE, Qwen-Image VAE or the H3 Image VAE, by architecture).
+    /// FLUX.1: the CLIP-L text encoder file (clip_l.safetensors) for its pooled prompt vector.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) clip: Option<PathBuf>,
+    /// VAE file (FLUX.2 small / full VAE, Qwen-Image VAE, the FLUX.1 VAE (ae.safetensors) or the H3 Image VAE, by
+    /// architecture).
     #[arg(long)]
     pub(crate) vae: Option<PathBuf>,
 
@@ -365,11 +380,12 @@ pub(crate) enum ModelChoice {
 }
 
 /// The default models a bare --model name can download, by architecture.
-const DEFAULT_SPECS: [(Arch, &models::Spec); 8] = [
+const DEFAULT_SPECS: [(Arch, &models::Spec); 9] = [
     (Arch::Moss, &models::DIT_INT8),
     (Arch::Moss, &models::DIT_BF16),
     (Arch::Krea2, &models::KREA2_DIT),
     (Arch::Flux2, &models::KLEIN_DIT),
+    (Arch::Flux1, &models::FLUX1_DIT),
     (Arch::Anima, &models::ANIMA_DIT),
     (Arch::Anima, &models::ANIMA_TURBO_DIT),
     (Arch::Sdxl, &models::SDXL_BASE),
@@ -438,6 +454,7 @@ fn default_spec(cli: &Cli, a: Arch) -> Result<&'static models::Spec> {
         },
         Arch::Krea2 => &models::KREA2_DIT,
         Arch::Flux2 => &models::KLEIN_DIT,
+        Arch::Flux1 => &models::FLUX1_DIT,
         Arch::Anima => &models::ANIMA_DIT,
         Arch::Sdxl => &models::SDXL_BASE,
         Arch::H3Image => &models::H3_IMAGE_DIT,
@@ -677,8 +694,14 @@ fn run(prog: &'static str, argv: Vec<String>) -> Result<()> {
         ensure!(cli.sampler.is_none() && cli.scheduler.is_none(), "--sampler / --scheduler are SDXL settings ({} model given)", a.name());
     }
     if a != Arch::Moss {
-        ensure!(cli.loras.is_empty(), "--lora is supported for MOSS-Image models only ({} model given)", a.name());
+        for l in crate::lora::merge_specs(&cli.loras) {
+            ensure!(l.path.is_file(), "LoRA {} not found", l.path.display());
+        }
         ensure!(cli.skip_layers.is_none(), "--skip-layers is a MOSS-Image setting ({} model given)", a.name());
+    }
+    if a != Arch::Flux1 {
+        ensure!(cli.guidance.is_none(), "--guidance is FLUX.1 dev's distilled guidance ({} model given; use --cfg)", a.name());
+        ensure!(cli.clip.is_none(), "--clip is FLUX.1's CLIP-L text encoder ({} model given)", a.name());
     }
     if a == Arch::H3Image {
         ensure!(cfg == 1.0, "MiniMax H3 Image is distilled to CFG 1 (one pass per step, no negative prompt); drop --cfg");
@@ -782,6 +805,16 @@ fn run(prog: &'static str, argv: Vec<String>) -> Result<()> {
         Arch::Sdxl => crate::sdxl::run(&cli, &plan, distilled),
         Arch::H3Image => crate::h3::run(&cli, &plan),
         _ => crate::engines::run(&cli, &plan, distilled),
+    }
+}
+
+/// The generation record's `loras` (the --lora files as given, with their strengths); None without LoRAs.
+pub(crate) fn lora_record(cli: &Cli) -> Option<Vec<serde_json::Value>> {
+    let v: Vec<serde_json::Value> = crate::lora::merge_specs(&cli.loras).iter().map(|l| serde_json::json!({"path": l.path.display().to_string(), "strength": l.strength})).collect();
+    if v.is_empty() {
+        None
+    } else {
+        Some(v)
     }
 }
 

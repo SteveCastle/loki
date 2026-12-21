@@ -38,7 +38,7 @@ type DreamModel struct {
 	// File is the bare file name a job names in `model`.
 	File  string `json:"file"`
 	Label string `json:"label"`
-	// Architecture: moss | krea2 | flux2 | anima | sdxl; ArchitectureName for people.
+	// Architecture: moss | krea2 | flux2 | flux1 | anima | sdxl | h3; ArchitectureName for people.
 	Architecture     string `json:"architecture"`
 	ArchitectureName string `json:"architecture_name"`
 	// Distilled checkpoints run few steps without guidance (no negative prompt).

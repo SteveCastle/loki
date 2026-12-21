@@ -5,7 +5,7 @@
 // `dream` (loki-dream, text -> image) tasks. No React in here: it is
 // unit-tested and shared by the palette's one-click chips and the Transform flow.
 
-import { lorasField, type ChosenLora } from '../dream/loras';
+import { lorasField, lorasFor, type ChosenLora } from '../dream/loras';
 import { DREAM_ENABLED } from '../../features';
 import type { EnhanceRequestBody } from './enhance-prompt';
 
@@ -234,6 +234,8 @@ export interface TransformSettings {
   dreamModel: string;
   /** Its display name (summaries), '' = derive from the file. */
   dreamLabel: string;
+  /** Its architecture (moss | krea2 | flux2 | anima | sdxl | h3; '' = not known yet): which chosen LoRAs a run takes. */
+  dreamArch: string;
   /** Its Turbo quality is the 8-step distillation LoRA (MOSS-Image models). */
   dreamTurbo: boolean;
   /** A step-distilled checkpoint: always its own steps, without guidance (no quality choice, no Avoid prompt). */
@@ -262,8 +264,9 @@ export interface TransformSettings {
    */
   fixFaces: boolean;
   /**
-   * Generate / Reimagine: LoRAs applied to the model (GET /api/loras), each FILE:SCALE. Sent only to a model that
-   * takes LoRAs (MOSS-Image: its Turbo is a LoRA); kept when another model is picked so switching back restores them.
+   * Generate / Reimagine: LoRAs applied to the model (GET /api/loras), each FILE:SCALE. Every architecture takes
+   * LoRAs; a run sends those made for its model's architecture (`lorasFor`), the others stay chosen so switching
+   * back restores them.
    */
   dreamLoras: ChosenLora[];
 }
@@ -324,6 +327,7 @@ export const BASE_SETTINGS: TransformSettings = {
   strength: 0.8,
   dreamModel: '',
   dreamLabel: '',
+  dreamArch: '',
   dreamTurbo: true,
   dreamDistilled: false,
   dreamSteps: 0,
@@ -538,7 +542,7 @@ export function runSummary(id: IntentId, s: TransformSettings): string {
   else if (engine === 'dream') {
     if (s.dreamModel) parts.push(dreamModelName(s));
     parts.push(dreamQualityLabel(s));
-    const loras = dreamRecipe(s) === 'lora' ? (s.dreamLoras || []).filter((l) => l.scale !== 0) : [];
+    const loras = lorasFor(s.dreamLoras || [], s.dreamArch);
     if (loras.length) parts.push(loras.length === 1 ? `LoRA ${loras[0].name || 'x1'}` : `${loras.length} LoRAs`);
   } else parts.push(engine === 'reshoot' && s.reshootModel === 'fast' ? 'fast model' : qualityLabel(engine, s.quality));
   if (engine === 'reshoot') parts.push(s.reshootPasses === 1 ? 'one pass' : 'two-pass');
@@ -1542,7 +1546,7 @@ function buildDreamJobs(
     put(f, 'prompt', prompt);
     put(f, 'model', s.dreamModel);
     const kind = dreamRecipe(s);
-    if (kind === 'lora') put(f, 'loras', lorasField(s.dreamLoras || []));
+    put(f, 'loras', lorasField(lorasFor(s.dreamLoras || [], s.dreamArch)));
     // Turbo (the LoRA) and a distilled checkpoint run their own steps at CFG 1, which ignores a negative prompt:
     // send neither.
     if (kind === 'lora' && s.quality === 'draft') put(f, 'turbo', true);

@@ -151,10 +151,10 @@ function FlowSession({ req }: { req: NonNullable<ReturnType<typeof useFlowReques
     if (!m) return;
     const r = dreamRecipeOf(m);
     const label = settings.dreamModel ? m.label : '';
-    if (r.dreamTurbo !== settings.dreamTurbo || r.dreamDistilled !== settings.dreamDistilled || r.dreamSteps !== settings.dreamSteps || label !== settings.dreamLabel) {
+    if (r.dreamTurbo !== settings.dreamTurbo || r.dreamDistilled !== settings.dreamDistilled || r.dreamSteps !== settings.dreamSteps || r.dreamArch !== settings.dreamArch || label !== settings.dreamLabel) {
       patch({ ...r, dreamLabel: label });
     }
-  }, [isDreamIntent, dreamModels.catalog, settings.dreamModel, settings.dreamTurbo, settings.dreamDistilled, settings.dreamSteps, settings.dreamLabel, patch]);
+  }, [isDreamIntent, dreamModels.catalog, settings.dreamModel, settings.dreamTurbo, settings.dreamDistilled, settings.dreamSteps, settings.dreamArch, settings.dreamLabel, patch]);
 
   // A starting prompt and negative written the way the model's card recommends, put in when the boxes are empty (or
   // still hold another model's sample) as the model's architecture changes; text the user wrote is never replaced.

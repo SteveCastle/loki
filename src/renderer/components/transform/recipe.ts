@@ -76,6 +76,7 @@ function knownSettings(raw: Json): Partial<TransformSettings> {
             scale: typeof l.scale === 'number' && Number.isFinite(l.scale) ? l.scale : 1,
             name: typeof l.name === 'string' ? l.name : undefined,
             trigger: typeof l.trigger === 'string' ? l.trigger : undefined,
+            ...(typeof l.arch === 'string' && l.arch ? { arch: l.arch } : {}),
           }));
     } else if (k === 'soundTrack') {
       if (v && typeof v === 'object' && typeof (v as any).path === 'string' && (v as any).path) {
@@ -272,12 +273,18 @@ function fromDream(rec: Json, args: string[]): RebuiltTask | null {
       s.dreamSteps = typeof rec.steps === 'number' ? rec.steps : 0;
     }
   }
-  // the run's own LoRAs (the turbo LoRA is the quality, not a choice)
-  if (!other && Array.isArray(rec.loras)) {
+  // the run's own LoRAs (the turbo LoRA is the quality, not a choice); every architecture records them
+  if (typeof rec.architecture === 'string' && rec.architecture) s.dreamArch = rec.architecture;
+  if (Array.isArray(rec.loras)) {
     s.dreamLoras = (rec.loras as unknown[])
       .filter((l): l is { path: string; strength?: number } => !!l && typeof l === 'object' && typeof (l as any).path === 'string')
       .filter((l) => !/8-steps-dmd2?-lora/i.test(l.path))
-      .map((l) => ({ path: l.path, scale: typeof l.strength === 'number' ? l.strength : 1, name: l.path.split(/[\\/]/).pop()?.replace(/\.safetensors$/i, '') }));
+      .map((l) => ({
+        path: l.path,
+        scale: typeof l.strength === 'number' ? l.strength : 1,
+        name: l.path.split(/[\\/]/).pop()?.replace(/\.safetensors$/i, ''),
+        ...(s.dreamArch ? { arch: s.dreamArch } : {}),
+      }));
   }
   if (other) {
     s.quality = 'balanced';

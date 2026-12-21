@@ -35,6 +35,12 @@ pub const KLEIN4B_TE: Spec = Spec { repo: "Comfy-Org/Flux-2-Klein-4B", what: "Qw
 pub const KLEIN9B_TE: Spec = Spec { repo: "Comfy-Org/Flux-2-Klein-9B", what: "Qwen3-8B text encoder", patterns: &["qwen_3_8b.", "qwen_3_8b", "qwen3-8b", "qwen3_8b"], hf_path: "split_files/text_encoders/qwen_3_8b.safetensors", size_gb: 16.4 };
 pub const FLUX2_VAE: Spec = Spec { repo: "Comfy-Org/Flux-2-Klein-4B", what: "FLUX.2 VAE", patterns: &["flux2-vae.safetensors", "flux2_vae.safetensors"], hf_path: "split_files/vae/flux2-vae.safetensors", size_gb: 0.34 };
 
+// ---- FLUX.1 (black-forest-labs/FLUX.1-schnell is ungated; dev is gated, so a dev file is used when it is found locally)
+pub const FLUX1_DIT: Spec = Spec { repo: "black-forest-labs/FLUX.1-schnell", what: "FLUX.1 schnell diffusion model", patterns: &["flux1-dev", "flux1_dev", "flux1-schnell", "flux1_schnell"], hf_path: "flux1-schnell.safetensors", size_gb: 23.8 };
+pub const FLUX1_T5: Spec = Spec { repo: "comfyanonymous/flux_text_encoders", what: "T5-XXL text encoder", patterns: &["t5xxl_fp16", "t5xxl*fp16", "t5-v1_1-xxl*fp16"], hf_path: "t5xxl_fp16.safetensors", size_gb: 9.8 };
+pub const FLUX1_CLIP: Spec = Spec { repo: "comfyanonymous/flux_text_encoders", what: "CLIP-L text encoder", patterns: &["^clip_l.", "^clip_l_fp", "^clip_l_bf16"], hf_path: "clip_l.safetensors", size_gb: 0.25 };
+pub const FLUX1_VAE: Spec = Spec { repo: "black-forest-labs/FLUX.1-schnell", what: "FLUX.1 VAE", patterns: &["^ae.safetensors", "flux1*vae", "^flux_vae"], hf_path: "ae.safetensors", size_gb: 0.34 };
+
 // ---- SDXL (stabilityai/stable-diffusion-xl-base-1.0: one file with the UNet, both text encoders and the VAE)
 // ---- MiniMax H3 Image (Comfy-Org/MiniMax-H3-Image), run by loki-reshoot's H3 engine
 pub const H3_IMAGE_DIT: Spec = Spec { repo: "Comfy-Org/MiniMax-H3-Image", what: "MiniMax H3 Image diffusion model (int8)", patterns: &["minimax_h3_image_pruned_int8", "minimax_h3_image*int8"], hf_path: "diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors", size_gb: 21.0 };
@@ -164,7 +170,19 @@ pub fn search_dirs() -> Vec<PathBuf> {
 /// Whether `path` is `spec`'s own file: a `.safetensors` whose (lowercase) name matches one of the spec's patterns.
 pub fn is_spec_file(spec: &Spec, path: &Path) -> bool {
     let f = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-    f.ends_with(".safetensors") && spec.patterns.iter().any(|pat| pat.split('*').all(|part| f.contains(part)))
+    f.ends_with(".safetensors") && spec.patterns.iter().any(|pat| pattern_matches(pat, &f))
+}
+
+/// A spec pattern against a lowercase file name: every `*`-separated part is contained in the name; a leading `^`
+/// anchors the first part to the start (`^ae.safetensors` is FLUX.1's VAE, not flux2-vae.safetensors).
+pub fn pattern_matches(pat: &str, f: &str) -> bool {
+    match pat.strip_prefix('^') {
+        Some(rest) => {
+            let mut parts = rest.split('*');
+            parts.next().map_or(true, |first| f.starts_with(first)) && parts.all(|part| f.contains(part))
+        }
+        None => pat.split('*').all(|part| f.contains(part)),
+    }
 }
 
 pub fn find_local(spec: &Spec) -> Option<PathBuf> {
@@ -175,7 +193,7 @@ pub fn find_local(spec: &Spec) -> Option<PathBuf> {
             for pat in spec.patterns {
                 for n in &names {
                     let f = n.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-                    if f.ends_with(".safetensors") && pat.split('*').all(|part| f.contains(part)) {
+                    if f.ends_with(".safetensors") && pattern_matches(pat, &f) {
                         return Some(n.clone());
                     }
                 }

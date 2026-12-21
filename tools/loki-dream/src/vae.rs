@@ -72,6 +72,9 @@ impl Conv {
             2 => (info.shape[0], info.shape[1], 1, 1),
             _ => anyhow::bail!("{prefix}: unexpected conv weight rank"),
         };
+        if info.shape.len() != 5 {
+            l.merge_host(&wname, &mut w, co, ci * kh * kw)?;
+        }
         Self::from_parts(l, prefix, &w, (co, ci, kh, kw), ci_pad, co_pad)
     }
     pub(crate) fn from_parts(l: &mut Loader, prefix: &str, w: &[f32], (co, ci, kh, kw): (usize, usize, usize, usize), ci_pad: Option<usize>, co_pad: Option<usize>) -> Result<Conv> {
@@ -197,8 +200,9 @@ pub struct Vae {
     enc_mid: (ResBlock, AttnBlock, ResBlock),
     enc_norm: Norm,
     enc_out: Conv,
-    quant: Conv,
-    post_quant: Conv,
+    /// None for the FLUX.1 autoencoder (no quant convs)
+    quant: Option<Conv>,
+    post_quant: Option<Conv>,
     dec_in: Conv,
     dec_mid: (ResBlock, AttnBlock, ResBlock),
     dec_up: Vec<(Vec<ResBlock>, Option<Conv>)>,
@@ -207,6 +211,11 @@ pub struct Vae {
     pub bn_mean: Option<Tensor>,
     pub bn_var: Option<Tensor>,
 }
+
+/// FLUX.1's latent channels, scale and shift (`latent_formats.Flux`).
+pub const FLUX1_Z: usize = 16;
+pub const FLUX1_SCALE: f32 = 0.3611;
+pub const FLUX1_SHIFT: f32 = 0.1159;
 
 /// SDXL's latent scale factor.
 pub const SDXL_SCALE: f32 = 0.13025;
@@ -280,6 +289,42 @@ impl Vae {
         Self::from_st(dev, st)
     }
 
+    /// The FLUX.1 autoencoder (`ae.safetensors`, original LDM names): 16 latent channels at 1/8, no quant convs; the DiT
+    /// sees 2x2 patches of it (64 channels at 1/16) as (z - 0.1159) * 0.3611.
+    pub fn load_flux1(dev: Arc<Device>, path: &Path) -> Result<Vae> {
+        let st = SafeTensors::open(path)?;
+        let st = st.renamed(|k| sd_vae_name(k.strip_prefix("vae.").unwrap_or(k), 4));
+        ensure!(st.has("decoder.conv_in.weight"), "{} is not a VAE", path.display());
+        let z = st.info("decoder.conv_in.weight")?.shape[1];
+        ensure!(z == FLUX1_Z && !st.has("bn.running_mean"), "{} is not the FLUX.1 autoencoder ({z} latent channels; FLUX.1 uses ae.safetensors, 16)", path.display());
+        Self::from_st(dev, st)
+    }
+
+    fn flux1_norm(&self) -> Result<(Tensor, Tensor)> {
+        Ok((Tensor::from_f32(&self.dev, &[FLUX1_SHIFT; FLUX1_Z], &[FLUX1_Z])?, Tensor::from_f32(&self.dev, &[1.0 / FLUX1_SCALE; FLUX1_Z], &[FLUX1_Z])?))
+    }
+
+    /// FLUX.1: RGB f32 HWC in [0, 1] (multiples of 16) -> the DiT's latent tokens f32 [h/16 * w/16, 64].
+    pub fn encode_flux1(&self, rgb: &[f32], h: usize, w: usize) -> Result<Tensor> {
+        ensure!(h % 16 == 0 && w % 16 == 0, "vae encode: size must be a multiple of 16");
+        let dev = &self.dev;
+        let q = self.moments(rgb, h, w)?;
+        let (lh, lw) = (h / 16, w / 16);
+        let (mean, std) = self.flux1_norm()?;
+        let tok = Tensor::new(dev, DType::F32, &[lh * lw, 4 * FLUX1_Z])?;
+        dev.launch_n("k_qlat_pack", lh * lw * 4 * FLUX1_Z, &[Arg::Ptr(q.t.ptr), Arg::I32(q.c as i32), Arg::Ptr(tok.ptr), Arg::I32(lh as i32), Arg::I32(lw as i32), Arg::I32(FLUX1_Z as i32), Arg::Ptr(mean.ptr), Arg::Ptr(std.ptr)])?;
+        Ok(tok)
+    }
+
+    /// FLUX.1: latent tokens f32 [h*w, 64] -> RGB u8 [h*16, w*16, 3].
+    pub fn decode_flux1(&self, tok: &Tensor, h: usize, w: usize) -> Result<Vec<u8>> {
+        let dev = &self.dev;
+        let (mean, std) = self.flux1_norm()?;
+        let z = Plane::new(dev, 2 * h, 2 * w, FLUX1_Z)?;
+        dev.launch_n("k_qlat_unpack", h * w * 4 * FLUX1_Z, &[Arg::Ptr(tok.ptr), Arg::Ptr(z.t.ptr), Arg::I32(h as i32), Arg::I32(w as i32), Arg::I32(FLUX1_Z as i32), Arg::I32(FLUX1_Z as i32), Arg::Ptr(mean.ptr), Arg::Ptr(std.ptr)])?;
+        self.decode_plane(z)
+    }
+
     fn from_st(dev: Arc<Device>, st: SafeTensors) -> Result<Vae> {
         let mut l = Loader::new(&st, dev.clone());
         let t0 = std::time::Instant::now();
@@ -317,8 +362,8 @@ impl Vae {
         let enc_mid = (res(&mut l, "encoder.mid_block.resnets.0")?, attn(&mut l, "encoder.mid_block.attentions.0")?, res(&mut l, "encoder.mid_block.resnets.1")?);
         let enc_norm = norm(&mut l, "encoder.conv_norm_out")?;
         let enc_out = Conv::load(&mut l, "encoder.conv_out", None, None)?;
-        let quant = Conv::load(&mut l, "quant_conv", None, None)?;
-        let post_quant = Conv::load(&mut l, "post_quant_conv", Some(8), Some(8))?;
+        let quant = if l.st.has("quant_conv.weight") { Some(Conv::load(&mut l, "quant_conv", None, None)?) } else { None };
+        let post_quant = if l.st.has("post_quant_conv.weight") { Some(Conv::load(&mut l, "post_quant_conv", Some(8), Some(8))?) } else { None };
         let dec_in = Conv::load(&mut l, "decoder.conv_in", Some(8), None)?;
         let dec_mid = (res(&mut l, "decoder.mid_block.resnets.0")?, attn(&mut l, "decoder.mid_block.attentions.0")?, res(&mut l, "decoder.mid_block.resnets.1")?);
         let mut dec_up = Vec::new();
@@ -440,8 +485,9 @@ impl Vae {
         let moments = Plane::new(dev, x.h, x.w, self.enc_out.co)?;
         self.conv(&hn, &self.enc_out, 1, 1, false, None, &moments)?;
         drop(hn);
-        let q = Plane::new(dev, x.h, x.w, self.quant.co)?;
-        self.conv(&moments, &self.quant, 1, 0, false, None, &q)?;
+        let Some(quant) = &self.quant else { return Ok(moments) };
+        let q = Plane::new(dev, x.h, x.w, quant.co)?;
+        self.conv(&moments, quant, 1, 0, false, None, &q)?;
         Ok(q)
     }
 
@@ -470,9 +516,14 @@ impl Vae {
 
     fn decode_plane(&self, z: Plane) -> Result<Vec<u8>> {
         let dev = &self.dev;
-        let z2 = Plane::new(dev, z.h, z.w, self.post_quant.co)?;
-        self.conv(&z, &self.post_quant, 1, 0, false, None, &z2)?;
-        drop(z);
+        let z2 = match &self.post_quant {
+            Some(pq) => {
+                let z2 = Plane::new(dev, z.h, z.w, pq.co)?;
+                self.conv(&z, pq, 1, 0, false, None, &z2)?;
+                z2
+            }
+            None => z,
+        };
         let mut x = Plane::new(dev, z2.h, z2.w, self.dec_in.co)?;
         self.conv(&z2, &self.dec_in, 1, 1, false, None, &x)?;
         drop(z2);

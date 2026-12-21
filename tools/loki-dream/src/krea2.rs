@@ -115,9 +115,14 @@ fn load_block(l: &mut Loader, b: &str, want: Want, table: bool) -> Result<Block>
 
 impl Krea2 {
     pub fn load(dev: Arc<Device>, path: &Path, int8: bool) -> Result<Krea2> {
+        Self::load_with(dev, path, int8, None)
+    }
+
+    /// `lora`: LoRAs merged into the weights as they load (see lora.rs).
+    pub fn load_with(dev: Arc<Device>, path: &Path, int8: bool, lora: Option<Arc<crate::lora::Merges>>) -> Result<Krea2> {
         let st = SafeTensors::open(path)?;
         let p = crate::arch::prefix_of(&st, "txtfusion.projector.weight").with_context(|| format!("{} is not a Krea 2 model", path.display()))?;
-        let mut l = Loader::new(&st, dev.clone());
+        let mut l = Loader::new(&st, dev.clone()).with_lora(lora.clone());
         let t0 = std::time::Instant::now();
         let n = |s: &str| format!("{p}{s}");
         let w = model::want(int8);
@@ -164,6 +169,9 @@ impl Krea2 {
         ensure!(k.first.w.shape[1] == LATENT, "Krea 2: expected {LATENT} latent channels");
         crate::info!("  dit: Krea 2, {} blocks, dim {}, {} {:.1} GB uploaded in {:.1}s", k.blocks.len(), k.dim, if int8 { "int8" } else { "bf16" }, l.uploaded as f64 / 1e9, t0.elapsed().as_secs_f64());
         drop(l);
+        if let Some(m) = &lora {
+            loki_reshoot::lora_merge::warn_unapplied(m, "");
+        }
         st.drop_in_background();
         Ok(k)
     }

@@ -41,6 +41,7 @@ fn paths(cli: &Cli, dit: &Path) -> Result<Paths> {
         dit: dit.to_path_buf(),
         text_encoder: models::resolve(cli.text_encoder.clone(), &models::H3_TE)?,
         vae: models::resolve(cli.vae.clone(), &models::H3_IMAGE_VAE)?,
+        loras: crate::lora::merge_specs(&cli.loras),
     })
 }
 
@@ -100,6 +101,7 @@ pub(crate) fn run(cli: &Cli, plan: &Plan) -> Result<()> {
             .set("sampler", "euler")
             .set("scheduler", "simple (PDD grid)")
             .set("precision", "int8")
+            .set("loras", cli::lora_record(cli))
             .set("text_encoder", p.text_encoder.file_name().map(|f| f.to_string_lossy().into_owned()))
             .set("vae", p.vae.file_name().map(|f| f.to_string_lossy().into_owned()));
         let img = Rgb8 { w: out.image.w, h: out.image.h, data: out.image.data };

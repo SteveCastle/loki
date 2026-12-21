@@ -52,6 +52,14 @@ func TestPlanArgs(t *testing.T) {
 		t.Error("an unknown path must not map")
 	}
 
+	// a LoRA with a strength (loki-dream --lora FILE:STRENGTH): the file goes, the strength stays
+	lora := filepath.Join(root, "style.safetensors")
+	fakeFS(t, map[string]int64{lora: 5}, map[string]bool{gen: true})
+	p = PlanArgs([]string{"--lora", lora + ":0.8", "--lora", lora, "-p", "a cat"})
+	if want := []string{"--lora", "$JOB/in/0/style.safetensors:0.8", "--lora", "$JOB/in/0/style.safetensors", "-p", "a cat"}; !reflect.DeepEqual(p.Args, want) || len(p.Inputs) != 1 {
+		t.Fatalf("lora: %q %+v", p.Args, p.Inputs)
+	}
+
 	// an existing output folder: created on the worker, written into by name
 	p = PlanArgs([]string{"-o", gen, "-p", "a cat"})
 	if p.Args[1] != "$JOB/out/0/Generated/" || !reflect.DeepEqual(p.Dirs, []string{"out/0/Generated"}) {

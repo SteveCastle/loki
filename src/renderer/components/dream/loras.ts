@@ -11,7 +11,7 @@ export interface LoraFile {
   file: string;
   /** The run name (loki-tune), else the file name without extension. */
   name: string;
-  /** The architecture it applies to: 'moss' (MOSS-Image), '' = none the engine can apply. */
+  /** The architecture it applies to: moss | krea2 | flux2 | flux1 | anima | sdxl | h3, '' = none the engine can apply. */
   arch: string;
   trigger?: string;
   /** The checkpoint it was trained against (file name). */
@@ -41,6 +41,8 @@ export interface ChosenLora {
   /** For display and the trigger hint when the list is not loaded. */
   name?: string;
   trigger?: string;
+  /** The architecture it is made for (from the list when it was chosen), so a run leaves it out for another model. */
+  arch?: string;
 }
 
 const EMPTY: LoraList = { loras: [], dirs: [], loaded: false, loading: false };
@@ -78,21 +80,27 @@ export function parseLoraList(body: unknown): Pick<LoraList, 'loras' | 'dirs'> {
   return { loras, dirs };
 }
 
-const ARCH_NAMES: Record<string, string> = { moss: 'MOSS-Image', krea2: 'Krea 2', flux2: 'FLUX.2 klein', anima: 'Anima', sdxl: 'SDXL' };
+export const ARCH_NAMES: Record<string, string> = { moss: 'MOSS-Image', krea2: 'Krea 2', flux2: 'FLUX.2 klein', flux1: 'FLUX.1', anima: 'Anima', sdxl: 'SDXL', h3: 'MiniMax H3 Image' };
 
 /**
  * Whether a LoRA can be applied with a model (undefined: the server's default model, assumed MOSS-Image), and why
- * not. loki-dream applies LoRAs to MOSS-Image models only; `note` warns when it was trained on another checkpoint.
+ * not. loki-dream applies a LoRA to a model of the architecture it was made for (older engines: MOSS-Image only, which
+ * their model list says); `note` warns when it was trained on another checkpoint.
  */
-export function loraFits(l: Pick<LoraFile, 'arch' | 'baseModel'>, m: Pick<DreamModel, 'arch' | 'file' | 'label'> | undefined): { ok: boolean; why?: string; note?: string } {
+export function loraFits(l: Pick<LoraFile, 'arch' | 'baseModel'>, m: (Pick<DreamModel, 'arch' | 'file' | 'label'> & { loras?: boolean }) | undefined): { ok: boolean; why?: string; note?: string } {
   if (!l.arch) return { ok: false, why: 'not a LoRA type the engine can apply' };
   const arch = m?.arch || 'moss';
-  if (arch !== 'moss') return { ok: false, why: `${ARCH_NAMES[arch] || arch} models take no LoRAs here` };
+  if (m?.loras === false) return { ok: false, why: `${ARCH_NAMES[arch] || arch} models take no LoRAs on this server (update its loki-dream)` };
   if (l.arch !== arch) return { ok: false, why: `made for ${ARCH_NAMES[l.arch] || l.arch}` };
   if (l.baseModel && m?.file && !sameModelFile(l.baseModel, m.file)) {
     return { ok: true, note: `trained on ${l.baseModel.replace(/\.safetensors$/i, '')}` };
   }
   return { ok: true };
+}
+
+/** The chosen LoRAs a run on a model of `arch` takes ('' = unknown: all; a LoRA of unknown kind is always sent). */
+export function lorasFor(chosen: ChosenLora[], arch: string | undefined): ChosenLora[] {
+  return chosen.filter((c) => c.scale !== 0 && (!arch || !c.arch || c.arch === arch));
 }
 
 /** The job's `loras` field: one path:scale per line (scale 1 written as the bare path). */

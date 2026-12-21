@@ -64,6 +64,8 @@ impl SafeTensors {
             "F32" => b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect(),
             "BF16" => b.chunks_exact(2).map(|c| half::bf16::from_bits(u16::from_le_bytes(c.try_into().unwrap())).to_f32()).collect(),
             "F16" => b.chunks_exact(2).map(|c| half::f16::from_bits(u16::from_le_bytes(c.try_into().unwrap())).to_f32()).collect(),
+            // fp8 checkpoints store their biases and norm scales in fp8 too (FLUX.1)
+            "F8_E4M3" => b.iter().map(|&x| crate::linear::fp8_e4m3_to_f32(x)).collect(),
             other => bail!("tensor {name}: unsupported dtype {other}"),
         })
     }

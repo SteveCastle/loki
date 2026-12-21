@@ -1,5 +1,5 @@
 // The LoRA picker of Generate / Reimagine: any number of LoRAs from the server's list (loras.ts), each with a
-// strength, offered only when they fit the chosen model (MOSS-Image LoRAs for MOSS-Image models). Chosen LoRAs that
+// strength, offered only when they fit the chosen model (a LoRA made for the model's architecture). Chosen LoRAs that
 // do not fit the model stay listed but greyed (and are not sent) so switching models back keeps them.
 import React, { useMemo, useState } from 'react';
 import type { DreamModel } from './dream-models';
@@ -43,7 +43,7 @@ export default function LoraPicker({ list, model, value, onChange, onRefresh, pr
   const fitting = list.loras.filter((l) => loraFits(l, model).ok).length;
   const add = (l: LoraFile) => {
     if (chosen(l.path)) onChange(value.filter((c) => !same(c.path, l.path)));
-    else onChange([...value, { path: l.path, scale: 1, name: l.name, trigger: l.trigger }]);
+    else onChange([...value, { path: l.path, scale: 1, name: l.name, trigger: l.trigger, ...(l.arch ? { arch: l.arch } : {}) }]);
   };
   const setScale = (i: number, scale: number) => onChange(value.map((c, j) => (j === i ? { ...c, scale } : c)));
   const promptLower = (prompt || '').toLowerCase();

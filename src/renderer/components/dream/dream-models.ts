@@ -17,7 +17,7 @@ export interface DreamModel {
   /** The file name a job sends as `model`. */
   file: string;
   label: string;
-  /** moss | krea2 | flux2 | anima | sdxl */
+  /** moss | krea2 | flux2 | flux1 | anima | sdxl | h3 */
   arch: string;
   archName: string;
   /** Few steps without guidance. */
@@ -26,6 +26,8 @@ export interface DreamModel {
   cfg: number;
   /** Turbo = the MOSS-Image distillation LoRA. */
   turbo: boolean;
+  /** The engine applies LoRAs to this model (every architecture since LoRAs are merged; older engines: MOSS-Image only). */
+  loras: boolean;
   /** The checkpoint is on the engine's machine; false = the first run downloads `downloadGb`. */
   local: boolean;
   format?: string;
@@ -87,6 +89,7 @@ export function parseDreamCatalog(body: unknown): Omit<DreamCatalog, 'loaded' | 
       steps: num(r.steps) ?? 0,
       cfg: num(r.cfg) ?? 0,
       turbo: r.turbo === true,
+      loras: typeof r.loras === 'boolean' ? r.loras : (str(r.architecture) || 'moss') === 'moss',
       local: r.local !== false,
       format: str(r.format) || undefined,
       sizeGb: num(r.size_gb),
@@ -132,12 +135,14 @@ export function dreamRecipeOf(m: DreamModel | undefined): {
   dreamTurbo: boolean;
   dreamDistilled: boolean;
   dreamSteps: number;
+  dreamArch: string;
 } {
-  if (!m) return { dreamTurbo: true, dreamDistilled: false, dreamSteps: 0 };
+  if (!m) return { dreamTurbo: true, dreamDistilled: false, dreamSteps: 0, dreamArch: '' };
   return {
     dreamTurbo: m.turbo,
     dreamDistilled: m.distilled,
     dreamSteps: m.turbo ? 0 : m.steps,
+    dreamArch: m.arch,
   };
 }
 
@@ -185,6 +190,12 @@ export const DREAM_PROMPT_GUIDES: Record<string, DreamPromptGuide> = {
       'A ceramic coffee cup on a sunlit wooden café table, steam rising from it, a folded newspaper beside it, warm morning light through the window, shallow depth of field, editorial food photography',
     negative: 'blurry, low quality, distorted, watermark',
     tip: 'Lead with the main subject, then the action, setting, style and lighting. FLUX.2 follows long, precise prose: describe what you want rather than what to avoid.',
+  },
+  flux1: {
+    prompt:
+      'A ceramic coffee cup on a sunlit wooden café table, steam rising from it, a folded newspaper beside it, warm morning light through the window, shallow depth of field, editorial food photography',
+    negative: 'blurry, low quality, distorted, watermark',
+    tip: 'Write natural sentences: the main subject first, then the setting, style and lighting. FLUX.1 dev takes no negative prompt (its guidance is built in); describe what you want instead.',
   },
   anima: {
     prompt:

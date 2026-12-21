@@ -27,12 +27,18 @@ describe('LoRAs: list, fit and job field', () => {
     expect(LIST.loras[0].baseModel).toBe('kromoss_bf16.safetensors');
   });
 
-  it('fits MOSS-Image LoRAs to MOSS-Image models only, noting another base model', () => {
+  it('fits a LoRA to models of its own architecture, noting another base model', () => {
     expect(loraFits(LIST.loras[0], KROMOSS).ok).toBe(true);
     expect(loraFits(LIST.loras[0], undefined).ok).toBe(true);
     expect(loraFits(LIST.loras[0], FINETUNE)).toEqual({ ok: true, note: 'trained on kromoss_bf16' });
-    expect(loraFits(LIST.loras[0], KREA).ok).toBe(false);
+    expect(loraFits(LIST.loras[0], KREA)).toEqual({ ok: false, why: 'made for MOSS-Image' });
     expect(loraFits(LIST.loras[3], KROMOSS)).toEqual({ ok: false, why: 'not a LoRA type the engine can apply' });
+    for (const arch of ['krea2', 'flux2', 'anima', 'sdxl', 'h3']) {
+      expect(loraFits({ arch }, { ...KREA, arch }).ok).toBe(true);
+      expect(loraFits({ arch }, KROMOSS).ok).toBe(false);
+    }
+    // an older engine lists which models take LoRAs
+    expect(loraFits({ arch: 'krea2' }, { ...KREA, loras: false })).toEqual({ ok: false, why: 'Krea 2 models take no LoRAs on this server (update its loki-dream)' });
   });
 
   it('writes one path:scale per line, the bare path at full strength, dropping zero', () => {
@@ -45,14 +51,38 @@ describe('LoRAs: list, fit and job field', () => {
     ).toBe('C:\\a.safetensors\nC:\\b.safetensors:0.75');
   });
 
-  it('Generate sends the LoRAs to a MOSS-Image model, and none to another architecture', () => {
+  it('Generate sends each model the LoRAs made for its architecture, whatever its recipe', () => {
     const fixed = { random: () => 0.5 };
-    const s = { ...settingsFor('generate'), prompt: 'zkx, a man', dreamLoras: [{ path: 'C:\\zkx.safetensors', scale: 0.8, name: 'zkx' }] };
+    const zkx = { path: 'C:\\zkx.safetensors', scale: 0.8, name: 'zkx', arch: 'moss' };
+    const krea = { path: 'C:\\krea_style.safetensors', scale: 1, name: 'krea_style', arch: 'krea2' };
+    const s = { ...settingsFor('generate'), prompt: 'zkx, a man', dreamArch: 'moss', dreamLoras: [zkx, krea] };
     expect(buildJobs('generate', s, [], fixed).jobs[0].fields.loras).toBe('C:\\zkx.safetensors:0.8');
     expect(runSummary('generate', s)).toContain('LoRA zkx');
-    const other = { ...s, dreamModel: 'krea2_turbo.safetensors', dreamTurbo: false, dreamDistilled: true };
-    expect(buildJobs('generate', other, [], fixed).jobs[0].fields.loras).toBeUndefined();
-    expect(runSummary('generate', other)).not.toContain('LoRA');
+    // a distilled Krea 2 checkpoint takes its own LoRA, not the MOSS-Image one
+    const other = { ...s, dreamModel: 'krea2_turbo.safetensors', dreamArch: 'krea2', dreamTurbo: false, dreamDistilled: true };
+    expect(buildJobs('generate', other, [], fixed).jobs[0].fields.loras).toBe('C:\\krea_style.safetensors');
+    expect(runSummary('generate', other)).toContain('LoRA krea_style');
+    // a base SDXL model (steps recipe): neither
+    const sdxl = { ...s, dreamModel: 'sd_xl_base_1.0.safetensors', dreamArch: 'sdxl', dreamTurbo: false, dreamDistilled: false };
+    expect(buildJobs('generate', sdxl, [], fixed).jobs[0].fields.loras).toBeUndefined();
+    expect(runSummary('generate', sdxl)).not.toContain('LoRA');
+    // the architecture not known yet (an old setting): all sent, the server leaves out what does not fit
+    expect(buildJobs('generate', { ...other, dreamArch: '' }, [], fixed).jobs[0].fields.loras).toBe('C:\\zkx.safetensors:0.8\nC:\\krea_style.safetensors');
+  });
+
+  it('a result of another architecture rebuilds with its LoRAs', () => {
+    const task = taskFromRecord({
+      loki: 1,
+      tool: 'loki-dream',
+      prompt: 'a castle',
+      architecture: 'sdxl',
+      dit: 'juggernaut.safetensors',
+      steps: 30,
+      args: ['-p', 'a castle', '--steps', '30', '--lora', 'C:\\l\\detail.safetensors:0.5'],
+      loras: [{ path: 'C:\\l\\detail.safetensors', strength: 0.5 }],
+    });
+    expect(task?.settings.dreamArch).toBe('sdxl');
+    expect(task?.settings.dreamLoras).toEqual([{ path: 'C:\\l\\detail.safetensors', scale: 0.5, name: 'detail', arch: 'sdxl' }]);
   });
 
   it('a result made with LoRAs rebuilds with them (not the turbo LoRA)', () => {
@@ -89,7 +119,7 @@ describe('LoRAs: the picker', () => {
     fireEvent.click(screen.getByLabelText('Checkpoints'));
     expect(options()).toHaveLength(4);
     fireEvent.click(options()[0]);
-    expect(onChange).toHaveBeenLastCalledWith([{ path: LIST.loras[0].path, scale: 1, name: 'zkx', trigger: 'zkx' }]);
+    expect(onChange).toHaveBeenLastCalledWith([{ path: LIST.loras[0].path, scale: 1, name: 'zkx', trigger: 'zkx', arch: 'moss' }]);
     fireEvent.change(screen.getByLabelText('Search LoRAs'), { target: { value: 'ink' } });
     expect(options()).toHaveLength(1);
   });
@@ -108,9 +138,9 @@ describe('LoRAs: the picker', () => {
     expect(onChange).toHaveBeenLastCalledWith([chosen[0]]);
   });
 
-  it('keeps chosen LoRAs greyed when the model takes none, and hides a trigger already in the prompt', () => {
+  it("keeps chosen LoRAs greyed when they are for another model's architecture, and hides a trigger already in the prompt", () => {
     setup([{ path: LIST.loras[0].path, scale: 1, name: 'zkx', trigger: 'zkx' }], KREA, 'zkx, a man');
-    expect(screen.getByText(/not used: Krea 2 models take no LoRAs here/)).toBeTruthy();
+    expect(screen.getByText(/not used: made for MOSS-Image/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: '+ zkx' })).toBeNull();
     expect((screen.getByLabelText('zkx strength') as HTMLInputElement).disabled).toBe(true);
   });

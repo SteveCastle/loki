@@ -175,12 +175,14 @@ pub struct Paths {
     pub dit: PathBuf,
     pub text_encoder: PathBuf,
     pub vae: PathBuf,
+    /// LoRAs merged into the DiT as it loads (MiniMax H3 / ComfyUI module names)
+    pub loras: Vec<crate::lora_merge::Spec>,
 }
 
 impl Paths {
     /// Resolve each file: explicit path / bare name, else the model folders, else a download.
     pub fn resolve(dit: Option<PathBuf>, text_encoder: Option<PathBuf>, vae: Option<PathBuf>) -> Result<Paths> {
-        Ok(Paths { dit: models::resolve(dit, &DIT)?, text_encoder: models::resolve(text_encoder, &TEXT_ENCODER)?, vae: models::resolve(vae, &VAE)? })
+        Ok(Paths { dit: models::resolve(dit, &DIT)?, text_encoder: models::resolve(text_encoder, &TEXT_ENCODER)?, vae: models::resolve(vae, &VAE)?, loras: Vec::new() })
     }
 }
 
@@ -216,17 +218,39 @@ fn load_te(dev: &Arc<Device>, host: &dyn Host, p: &Path) -> Result<Rc<TextEncode
 fn load_vae(dev: &Arc<Device>, host: &dyn Host, p: &Path) -> Result<Rc<ImageVae>> {
     load(host, &format!("h3-image-vae {}", p.display()), p, || ImageVae::load(dev.clone(), p)).context("loading the H3 Image VAE")
 }
-fn load_dit(dev: &Arc<Device>, host: &dyn Host, p: &Path) -> Result<Rc<Dit>> {
-    let d = load(host, &format!("h3-image-dit {}", p.display()), p, || Dit::load(dev.clone(), p)).context("loading the H3 Image DiT")?;
+fn load_dit(dev: &Arc<Device>, host: &dyn Host, p: &Path, loras: &[crate::lora_merge::Spec]) -> Result<Rc<Dit>> {
+    let lora = plan_loras(p, loras)?;
+    let key = match &lora {
+        Some(m) => format!("h3-image-dit {} lora {}", p.display(), m.key),
+        None => format!("h3-image-dit {}", p.display()),
+    };
+    let d = load(host, &key, p, || Dit::load_merged(dev.clone(), p, None, lora.as_ref())).context("loading the H3 Image DiT")?;
     ensure!(d.is_image(), "{} is an H3 audio-video model (loki-reshoot's), not MiniMax H3 Image", p.display());
     Ok(d)
+}
+
+/// The LoRAs of a run read and mapped onto the DiT's weights (ComfyUI's MiniMaxH3 names: the checkpoint's own,
+/// under the usual prefixes). The PDD output-head bank and the adaLN tables are not merged into.
+fn plan_loras(dit: &Path, specs: &[crate::lora_merge::Spec]) -> Result<Option<crate::lora_merge::Merges>> {
+    if specs.is_empty() {
+        return Ok(None);
+    }
+    let st = crate::safetensors::SafeTensors::open(dit)?;
+    let mut map = crate::lora_merge::KeyMap::new();
+    let prefix = ["model.diffusion_model.", "diffusion_model.", ""].into_iter().find(|p| st.has(&format!("{p}blocks.0.attn.qkv_proj.weight"))).unwrap_or("");
+    map.add_model(st.tensors.keys(), prefix);
+    let m = crate::lora_merge::Merges::plan(specs, &map, MODEL_NAME)?;
+    for n in &m.notes {
+        crate::info!("  {n}");
+    }
+    Ok(Some(m))
 }
 
 /// Every model of a run, loaded in the order a run uses them (worker warm-up).
 pub fn warm(dev: &Arc<Device>, host: &dyn Host, paths: &Paths) -> Result<()> {
     load_te(dev, host, &paths.text_encoder)?;
     load_vae(dev, host, &paths.vae)?;
-    load_dit(dev, host, &paths.dit)?;
+    load_dit(dev, host, &paths.dit, &paths.loras)?;
     Ok(())
 }
 
@@ -315,7 +339,7 @@ pub fn generate_many(dev: &Arc<Device>, host: &dyn Host, paths: &Paths, reqs: &[
     // ---- 3. sampling: euler on the PDD grid (cfg 1: one DiT pass per step)
     let mut latents: Vec<(Tensor, Vec<f64>)> = Vec::with_capacity(reqs.len());
     {
-        let dit = load_dit(dev, host, &paths.dit)?;
+        let dit = load_dit(dev, host, &paths.dit, &paths.loras)?;
         let grid = dit.pdd_grid().map(|g| g.to_vec()).context("this H3 Image checkpoint declares no PDD sigma grid (pdd_sigmas)")?;
         for (ri, req) in reqs.iter().enumerate() {
             let t0 = std::time::Instant::now();

@@ -107,7 +107,7 @@ fn sdxl(args: &[String]) -> Result<()> {
         "te" => {
             let prompts: Vec<String> = serde_json::from_value(d.json("prompts.json")?)?;
             let st = SafeTensors::open(&ckpt)?;
-            let te = SdxlText::load(dev.clone(), &st)?;
+            let te = SdxlText::load(dev.clone(), &st, None)?;
             let tok = ClipTokenizer::new()?;
             for (i, p) in prompts.iter().enumerate() {
                 let c = &chunks(&tok, p)[0];
@@ -226,6 +226,7 @@ fn main() -> Result<()> {
                             metrics(&format!("te{i} hidden {l}"), &pick(&got), &pick(&want));
                         }
                     }
+                    Cond::Flux1(..) => bail!("FLUX.1 conditioning is not checked here"),
                     Cond::Anima(src, valid, t5) => {
                         let got = src.to_f32_vec(&dev)?;
                         std::fs::write(d.dir.join(format!("native_te{i}_qwen.bin")), got.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>())?;
@@ -305,6 +306,7 @@ fn main() -> Result<()> {
                 }
                 Arch::Moss => bail!("use dream_check for MOSS-Image"),
                 Arch::Sdxl => bail!("SDXL is checked with the sdxl command"),
+                Arch::Flux1 => bail!("FLUX.1 has no reference check here"),
                 Arch::H3Image => bail!("MiniMax H3 Image is checked in loki-reshoot (dit_image_check, ivae_check, h3image_check)"),
             }
             dev.sync()?;
