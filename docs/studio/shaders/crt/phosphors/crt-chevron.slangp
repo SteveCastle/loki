@@ -1,0 +1,29 @@
+shaders = 3
+
+shader0 = signal.slang
+scale_type0 = source
+scale0 = 0.5
+filter_linear0 = true
+wrap_mode0 = clamp_to_edge
+
+shader1 = chevron.slang
+scale_type1 = viewport
+scale1 = 1.0
+mipmap_input1 = true
+float_framebuffer1 = true
+filter_linear1 = true
+wrap_mode1 = clamp_to_edge
+
+shader2 = glass.slang
+mipmap_input2 = true
+filter_linear2 = true
+wrap_mode2 = clamp_to_edge
+
+parameters = "pitch;row_height;width;height;growth;drive;glow"
+pitch = 9
+row_height = 1.55
+width = 0.5
+height = 0.88
+growth = 0.22
+drive = 1.55
+glow = 0.38

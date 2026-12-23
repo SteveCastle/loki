@@ -89,6 +89,68 @@ test('dropping a bin asset over an occupied row creates a separate track at the 
   }
 });
 
+test('dragging the visual stack to + Layer lifts it above the video in one undo step', () => {
+  const { comp, history, host, timeline } = setup();
+  host.onSelect = noop;
+  const first = model.newEffect({ fxKind: 'preset', label: 'First' });
+  first.params.mix = { anim: true, keys: [{ t: 1, v: 0.5, e: 'in' }], driver: { freq: 2, phase: 0.25 } };
+  const last = model.newEffect({ fxKind: 'custom', label: 'Last', source: 'shader' });
+  last.enabled = false;
+  const audio = model.newEffect({ fxKind: 'audio', audioId: 'gain', label: 'Gain' });
+  const video = { id: 'video', kind: 'media', start: 3, dur: 4, effects: [first, audio, last] };
+  const adj = model.newFxClip(null, 0, 12);
+  comp.tracks.push({ clips: [adj] }, { clips: [video] });
+  const before = structuredClone(comp);
+  const ctx = {
+    ...model, comp, history, timeline, document, collapsedSections: new Set(),
+    onModelChange: noop, setStatus: noop,
+    clipTakesAudioFx: c => c === video,
+    clipTakesVisualFx: appFunction('clipTakesVisualFx', {}),
+  };
+  ctx.moveClipEffects = appFunction('moveClipEffects', ctx);
+  const gripFor = appFunction('effectGrip', ctx);
+  const add = timeline.$('.tl-add-layer');
+  timeline.headRows.innerHTML = '<div class="tl-head-row track" data-track-idx="0"></div>';
+  const head = timeline.headRows.firstChild;
+  const send = (el, type) => {
+    const event = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', {
+      value: { types: ['application/x-lowkey-effects'], setData: noop },
+    });
+    el.dispatchEvent(event);
+  };
+  const stack = gripFor(video, [first, last]);
+  const sound = gripFor(video, [audio]);
+  document.body.append(stack, sound);
+  send(sound, 'dragstart');
+  assert.equal(document.querySelector('.fx-drop-ready'), null);
+  send(sound, 'dragend');
+  send(stack, 'dragstart');
+  send(add, 'dragover');
+  assert.ok(add.classList.contains('fx-drop-over'));
+  send(add, 'drop');
+  assert.equal(document.querySelector('.fx-drop-ready'), null);
+  const lifted = comp.tracks[1].clips[0];
+  assert.equal(lifted.kind, 'fx');
+  assert.equal(lifted.start, video.start);
+  assert.equal(lifted.dur, video.dur);
+  assert.deepEqual(lifted.effects, [first, last]);
+  assert.deepEqual(video.effects, [audio]);
+  assert.ok(timeline.selClips.has(lifted.id));
+  assert.deepEqual(history.undo(comp), before);
+  assert.deepEqual(history.redo(before), comp);
+
+  // Moving one effect to a longer adjustment keeps its absolute timing.
+  const single = gripFor(lifted, [first], 'ƒx');
+  document.body.append(single);
+  send(single, 'dragstart');
+  send(head, 'drop');
+  assert.deepEqual(adj.effects, [first]);
+  assert.deepEqual(lifted.effects, [last]);
+  assert.equal(first.params.mix.keys[0].t, 4);
+  assert.equal(first.params.mix.driver.phase, -5.75);
+});
+
 test('trim to a clip that ends mid-frame keeps its exact end (no black sliver, no short cycle)', () => {
   const { comp, timeline } = setup();
   const loop = { id: 'loop', kind: 'audio', start: 0, dur: 3.7537, props: {} };

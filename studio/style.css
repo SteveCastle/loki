@@ -945,8 +945,28 @@ body.mask-editing #mask-overlay.paint-preview-hidden {
 .fx-twirl, .fx-sec-twirl { width: 16px; }
 .fx-sec-twirl { flex: none; }
 .fx-on { accent-color: var(--accent); flex: none; margin: 0 1px; }
-.fx-badge { flex: none; font-size: 11px; color: #c0a6ff; width: 12px; text-align: center; }
-.fx-entry.audio .fx-badge { color: #6fd3bd; }
+.fx-grip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 2px;
+  color: #c0a6ff;
+  font-size: 11px;
+  cursor: grab;
+  user-select: none;
+  border-radius: 3px;
+}
+.fx-grip::before {
+  content: '';
+  width: 8px;
+  height: 12px;
+  background: radial-gradient(circle, currentColor 1px, transparent 1.3px) 0 0 / 4px 4px;
+}
+.fx-grip:hover { background: color-mix(in srgb, currentColor 15%, transparent); }
+.fx-grip:active { cursor: grabbing; }
+.fx-stack-grip { font-size: 10px; white-space: nowrap; }
+.insp-sec.audio .fx-grip { color: #6fd3bd; }
 .fx-entry.off .fx-name { text-decoration: line-through; }
 .fx-name {
   flex: 1;
@@ -1619,6 +1639,15 @@ body.roto-analyzing #gizmo { display: none; }
   color: var(--fg);
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.tl .fx-drop-ready {
+  outline: 1px dashed var(--accent);
+  outline-offset: -2px;
+}
+.tl .fx-drop-ready.fx-drop-over {
+  outline: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 38%, var(--bg3));
+  color: var(--fg);
 }
 .tl-head-rows { will-change: transform; }
 

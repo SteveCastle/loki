@@ -386,6 +386,73 @@ export class Timeline {
     this.scrollEl.addEventListener('pointerdown', (e) => this._marqueeStart(e));
   }
 
+  /** While an inspector grip is being dragged, intercept only that drag
+   * before the normal media drop handlers. A track name is unambiguous
+   * only on a one-clip track. null means create an adjustment layer. */
+  beginEffectDrag(grip, accepts, move) {
+    const add = this.$('.tl-add-layer');
+    const label = add.textContent;
+    const targets = new Map();
+    const offer = (el, clip) => {
+      if (!accepts(clip)) return;
+      targets.set(el, clip);
+      el.classList.add('fx-drop-ready');
+    };
+    const comp = this.host.comp();
+    const byId = new Map();
+    for (const track of comp.tracks) for (const clip of track.clips) byId.set(clip.id, clip);
+    for (const el of this.rowsEl.querySelectorAll('.tl-clip')) {
+      const clip = byId.get(el.dataset.clipId);
+      if (clip) offer(el, clip);
+    }
+    for (const el of this.headRows.querySelectorAll('.tl-head-row.track')) {
+      const clips = comp.tracks[+el.dataset.trackIdx]?.clips;
+      if (clips?.length === 1) offer(el, clips[0]);
+    }
+    offer(add, null);
+    if (targets.has(add)) add.textContent = '＋ New adjustment layer';
+
+    let hover = null;
+    const clear = () => {
+      hover?.classList.remove('fx-drop-over');
+      hover = null;
+    };
+    const finish = () => {
+      clear();
+      for (const el of targets.keys()) el.classList.remove('fx-drop-ready');
+      add.textContent = label;
+      grip.removeEventListener('dragend', finish);
+      document.removeEventListener('dragstart', finish, true);
+      document.removeEventListener('dragover', drag, true);
+      document.removeEventListener('drop', drag, true);
+      document.removeEventListener('dragleave', leave, true);
+    };
+    const leave = e => { if (!e.relatedTarget) clear(); };
+    const drag = e => {
+      // Parameter compilation can replace the inspector mid-drag. Don't
+      // capture later file drops if the detached grip misses dragend.
+      if (!e.dataTransfer.types.includes('application/x-lowkey-effects')) return finish();
+      const el = e.target.closest?.('.fx-drop-ready');
+      e.preventDefault();
+      e.stopPropagation();
+      if (hover !== el) clear();
+      const valid = targets.has(el);
+      e.dataTransfer.dropEffect = valid ? 'move' : 'none';
+      if (e.type === 'drop') {
+        finish();
+        if (valid) move(targets.get(el));
+      } else if (valid) {
+        hover = el;
+        hover.classList.add('fx-drop-over');
+      }
+    };
+    grip.addEventListener('dragend', finish);
+    document.addEventListener('dragstart', finish, true);
+    document.addEventListener('dragover', drag, true);
+    document.addEventListener('drop', drag, true);
+    document.addEventListener('dragleave', leave, true);
+  }
+
   _toolbarAction(act, e = null) {
     const h = this.host;
     const frame = 1 / h.comp().fps;

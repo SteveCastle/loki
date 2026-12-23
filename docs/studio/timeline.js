@@ -200,6 +200,9 @@ export class Timeline {
         <button class="btn tl-tb tl-toggle" data-act="razor" title="split tool (C) — click a clip to cut it there · Shift+click cuts every track · Esc to leave">🔪</button>
         <button class="btn tl-tb tl-toggle" data-act="snap" title="snapping (frames, edges, playhead)">🧲</button>
         <button class="btn tl-tb tl-toggle" data-act="loop" title="loop playback">🔁</button>
+        <span class="tl-sep"></span>
+        <button class="btn tl-tb tl-toggle" data-act="grid-lines" title="show / hide the beat grid lines (snapping still works while they're hidden)">▥</button>
+        <button class="btn tl-tb tl-beat-edit" data-act="beat-edit" title="cut to the beat — re-edit every track onto the snap track’s beat grid… (Shift+click: again with the last settings)">♩✂</button>
         <span class="tl-flex"></span>
         <span class="tl-zoom-label" title="timeline zoom"></span>
         <button class="btn tl-tb" data-act="zoom-out" title="zoom out (−)">−</button>
@@ -259,7 +262,7 @@ export class Timeline {
 
     this.toolbar.addEventListener('click', (e) => {
       const act = e.target.closest('[data-act]')?.dataset.act;
-      if (act) this._toolbarAction(act);
+      if (act) this._toolbarAction(act, e);
     });
     // "+ Layer" heads the layer-name column, so it sits in the corner cell
     // above the rows it creates. The host owns what a layer actually is.
@@ -377,14 +380,80 @@ export class Timeline {
     for (const ev of ['click', 'dblclick'])
       this.rowsEl.addEventListener(ev, (e) => { if (this.tool === 'razor') e.stopPropagation(); }, true);
 
-    // Click empty space clears selection.
-    this.rowsEl.addEventListener('pointerdown', (e) => {
-      if (e.target === this.rowsEl || e.target.classList.contains('tl-row'))
-        this._select(null, e.shiftKey);
-    });
+    // Empty lane space: a click clears the selection, a drag box-selects
+    // (scrolling at the edges). Razor presses never get here — the capture
+    // handler above stops them.
+    this.scrollEl.addEventListener('pointerdown', (e) => this._marqueeStart(e));
   }
 
-  _toolbarAction(act) {
+  /** While an inspector grip is being dragged, intercept only that drag
+   * before the normal media drop handlers. A track name is unambiguous
+   * only on a one-clip track. null means create an adjustment layer. */
+  beginEffectDrag(grip, accepts, move) {
+    const add = this.$('.tl-add-layer');
+    const label = add.textContent;
+    const targets = new Map();
+    const offer = (el, clip) => {
+      if (!accepts(clip)) return;
+      targets.set(el, clip);
+      el.classList.add('fx-drop-ready');
+    };
+    const comp = this.host.comp();
+    const byId = new Map();
+    for (const track of comp.tracks) for (const clip of track.clips) byId.set(clip.id, clip);
+    for (const el of this.rowsEl.querySelectorAll('.tl-clip')) {
+      const clip = byId.get(el.dataset.clipId);
+      if (clip) offer(el, clip);
+    }
+    for (const el of this.headRows.querySelectorAll('.tl-head-row.track')) {
+      const clips = comp.tracks[+el.dataset.trackIdx]?.clips;
+      if (clips?.length === 1) offer(el, clips[0]);
+    }
+    offer(add, null);
+    if (targets.has(add)) add.textContent = '＋ New adjustment layer';
+
+    let hover = null;
+    const clear = () => {
+      hover?.classList.remove('fx-drop-over');
+      hover = null;
+    };
+    const finish = () => {
+      clear();
+      for (const el of targets.keys()) el.classList.remove('fx-drop-ready');
+      add.textContent = label;
+      grip.removeEventListener('dragend', finish);
+      document.removeEventListener('dragstart', finish, true);
+      document.removeEventListener('dragover', drag, true);
+      document.removeEventListener('drop', drag, true);
+      document.removeEventListener('dragleave', leave, true);
+    };
+    const leave = e => { if (!e.relatedTarget) clear(); };
+    const drag = e => {
+      // Parameter compilation can replace the inspector mid-drag. Don't
+      // capture later file drops if the detached grip misses dragend.
+      if (!e.dataTransfer.types.includes('application/x-lowkey-effects')) return finish();
+      const el = e.target.closest?.('.fx-drop-ready');
+      e.preventDefault();
+      e.stopPropagation();
+      if (hover !== el) clear();
+      const valid = targets.has(el);
+      e.dataTransfer.dropEffect = valid ? 'move' : 'none';
+      if (e.type === 'drop') {
+        finish();
+        if (valid) move(targets.get(el));
+      } else if (valid) {
+        hover = el;
+        hover.classList.add('fx-drop-over');
+      }
+    };
+    grip.addEventListener('dragend', finish);
+    document.addEventListener('dragstart', finish, true);
+    document.addEventListener('dragover', drag, true);
+    document.addEventListener('drop', drag, true);
+    document.addEventListener('dragleave', leave, true);
+  }
+
+  _toolbarAction(act, e = null) {
     const h = this.host;
     const frame = 1 / h.comp().fps;
     switch (act) {
@@ -397,6 +466,20 @@ export class Timeline {
       case 'razor': this.setTool(this.tool === 'razor' ? 'select' : 'razor'); break;
       case 'snap': this.snap = !this.snap; this._syncToggles(); break;
       case 'loop': h.toggleLoop(); this._syncToggles(); break;
+      // Cut every track to the beat: the dialog, or Shift+click to run it
+      // again straight away with the last settings (a new shuffle, say).
+      case 'beat-edit': h.beatEdit?.({ again: !!e?.shiftKey }); break;
+      // The same flag as the Snap grid section's "show lines" box, and the
+      // same undoable edit, so the two never disagree.
+      case 'grid-lines': {
+        const comp = h.comp();
+        if (!comp.grid) { h.status('no beat grid — right-click the music → Use as snap track'); break; }
+        const show = comp.grid.show === false;
+        h.history.record(comp, () => { comp.grid.show = show; });
+        h.onModelChange({ structural: false });
+        h.status(show ? 'beat grid lines shown' : 'beat grid lines hidden — snapping still follows the grid');
+        break;
+      }
       case 'zoom-in': this._setZoom(this.pps * 1.5, h.time()); break;
       case 'zoom-out': this._setZoom(this.pps / 1.5, h.time()); break;
       case 'fit': this.zoomFit(); break;
@@ -407,6 +490,10 @@ export class Timeline {
     this.root.querySelector('[data-act=snap]').classList.toggle('active', this.snap);
     this.root.querySelector('[data-act=razor]').classList.toggle('active', this.tool === 'razor');
     this.root.querySelector('[data-act=loop]').classList.toggle('active', this.host.looping());
+    const grid = this.host.comp().grid;
+    const gl = this.root.querySelector('[data-act=grid-lines]');
+    gl.disabled = !grid;
+    gl.classList.toggle('active', !!grid && grid.show !== false);
   }
 
   _bindGlobal() {
@@ -983,7 +1070,20 @@ export class Timeline {
       });
       this.host.onModelChange({ structural: true });
     });
-    head.append(eye, spk, grip, name, del);
+    head.append(eye, spk, grip, name);
+    // A colour-graded track says so; the badge opens the Color panel on it.
+    if (this.host.trackGraded?.(track)) {
+      const badge = document.createElement('button');
+      badge.className = 'tl-mini tl-grade-badge';
+      badge.textContent = '◐';
+      badge.title = 'colour graded — every clip on this track takes the grade · click to open Color';
+      badge.addEventListener('click', () => this.host.openColor?.(trackIdx));
+      head.appendChild(badge);
+    }
+    head.appendChild(del);
+    head.dataset.trackIdx = String(trackIdx);
+    head.classList.toggle('sel', this._trackAllSelected(track));
+    head.title = 'click: select this track’s clips · Ctrl+click: add / remove · Shift+click: range of tracks · drag: reorder';
     head.addEventListener('pointerdown', (e) => this._trackDragStart(e, trackIdx, head));
 
     const row = this._mkRow('track', TRACK_H);
@@ -1022,12 +1122,13 @@ export class Timeline {
   }
 
   /** Drag a track head vertically to reorder tracks. Other blocks shift
-   * out of the way live; the drop commits one splice to the model. */
+   * out of the way live; the drop commits one splice to the model. A press
+   * that never becomes a drag is a click: it selects the track's clips
+   * (Ctrl/⌘ toggles the track, Shift selects the range of tracks). */
   _trackDragStart(e, trackIdx, head) {
     if (e.button !== 0) return;
     if (e.target.closest('button, input')) return;
     const comp = this.host.comp();
-    if (comp.tracks.length < 2) return;
     const y0 = e.clientY;
     const pointerId = e.pointerId;
     let blocks = null;         // built once the drag passes the threshold
@@ -1036,7 +1137,7 @@ export class Timeline {
     const move = (ev) => {
       if (ev.pointerId !== pointerId) return;
       if (!blocks) {
-        if (Math.abs(ev.clientY - y0) < 5) return;
+        if (Math.abs(ev.clientY - y0) < 5 || comp.tracks.length < 2) return;
         blocks = this._trackBlocks();
         this.root.classList.add('tl-reordering');
         for (const el of blocks[trackIdx].els) el.classList.add('tl-drag-src');
@@ -1067,11 +1168,17 @@ export class Timeline {
       });
     };
 
-    const finish = (commit) => {
+    const finish = (commit, ev = null) => {
       removeEventListener('pointermove', move);
       removeEventListener('pointerup', up);
       removeEventListener('pointercancel', cancel);
-      if (!blocks) return;
+      if (!blocks) {
+        if (commit) this.selectTrackClips(trackIdx, {
+          toggle: !!(ev?.ctrlKey || ev?.metaKey),
+          range: !!ev?.shiftKey,
+        });
+        return;
+      }
       for (const b of blocks) {
         for (const el of b.els) {
           el.style.transform = '';
@@ -1087,11 +1194,48 @@ export class Timeline {
         this.host.onModelChange({ structural: true });
       }
     };
-    const up = (ev) => { if (ev.pointerId === pointerId) finish(true); };
+    const up = (ev) => { if (ev.pointerId === pointerId) finish(true, ev); };
     const cancel = (ev) => { if (ev.pointerId === pointerId) finish(false); };
     addEventListener('pointermove', move);
     addEventListener('pointerup', up);
     addEventListener('pointercancel', cancel);
+  }
+
+  /**
+   * Select clips by track (a click on a track head). Plain: that track's
+   * clips. `toggle` (Ctrl/⌘): add the track's clips to the selection, or
+   * take them out if they are all in it already. `range` (Shift): every
+   * clip on the tracks from the last clicked track head to this one (with
+   * Ctrl/⌘ too, added to the selection). The anchor is the track itself, so
+   * reordering tracks between clicks still ranges from the right one.
+   */
+  selectTrackClips(trackIdx, { toggle = false, range = false } = {}) {
+    const comp = this.host.comp();
+    const track = comp.tracks[trackIdx];
+    if (!track) return;
+    const ids = (t) => t.clips.map((c) => c.id);
+    const anchor = comp.tracks.indexOf(this._trackAnchor);
+    let sel;
+    if (range && anchor >= 0) {
+      sel = toggle ? new Set(this._actSel()) : new Set();
+      const [lo, hi] = anchor < trackIdx ? [anchor, trackIdx] : [trackIdx, anchor];
+      for (let i = lo; i <= hi; i++) for (const id of ids(comp.tracks[i])) sel.add(id);
+    } else if (toggle) {
+      sel = new Set(this._actSel());
+      const mine = ids(track);
+      const all = mine.length > 0 && mine.every((id) => sel.has(id));
+      for (const id of mine) { if (all) sel.delete(id); else sel.add(id); }
+      this._trackAnchor = track;
+    } else {
+      sel = new Set(ids(track));
+      this._trackAnchor = track;
+    }
+    this.selClips = sel;
+    if (!toggle) this.selKeys.clear();
+    this._refreshSelectionStyles();
+    this.host.onSelect();
+    const n = [...sel].length;
+    this.host.status(n ? `${n} clip${n === 1 ? '' : 's'} selected` : 'nothing selected');
   }
 
   /* ---- clip ---- */
@@ -1502,6 +1646,134 @@ export class Timeline {
       el.classList.toggle('sel', this.selClips.has(el.dataset.clipId));
     for (const el of this.rowsEl.querySelectorAll('.tl-kf'))
       el.classList.toggle('sel', this.selKeys.has(el._key));
+    const tracks = this.host.comp().tracks;
+    for (const el of this.headRows.querySelectorAll('.tl-head-row.track'))
+      el.classList.toggle('sel', this._trackAllSelected(tracks[+el.dataset.trackIdx]));
+  }
+
+  /** A track head shows as selected when every clip on it is. */
+  _trackAllSelected(track) {
+    return !!track?.clips.length && track.clips.every((c) => this.selClips.has(c.id));
+  }
+
+  /* ---- marquee (box) selection ------------------------------------------
+   * A drag that starts on empty lane space draws a box; every clip and
+   * keyframe it touches is selected, live. Shift / Ctrl / ⌘ add to what was
+   * selected before. Near or past an edge of the lanes the timeline scrolls
+   * that way (faster the further out), so the box reaches the whole comp.
+   * A press that never moves is a click: it clears the selection as before. */
+
+  _isEmptyLaneTarget(t) {
+    return t === this.rowsEl || t === this.contentEl || t === this.scrollEl
+      || !!t?.classList?.contains('tl-row') || !!t?.classList?.contains('tl-prop-lane')
+      || !!t?.classList?.contains('tl-kf-seg');
+  }
+
+  _marqueeStart(e) {
+    if (e.button !== 0 || this.tool !== 'select' || e.altKey) return;
+    if (!this._isEmptyLaneTarget(e.target)) return;
+    // A press on the native vertical scrollbar targets the scroller too.
+    if (e.target === this.scrollEl && e.clientX - this.scrollEl.getBoundingClientRect().left >= this.scrollEl.clientWidth) return;
+    e.preventDefault();
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+    const pointerId = e.pointerId;
+    const baseClips = additive ? new Set(this._actSel()) : new Set();
+    const baseKeys = additive ? new Set(this.selKeys) : new Set();
+    // The box is kept in CONTENT coordinates, so it stays pinned to the
+    // timeline while the view scrolls under the pointer.
+    const toContent = (cx, cy) => {
+      const r = this.contentEl.getBoundingClientRect();
+      return { x: cx - r.left, y: cy - r.top };
+    };
+    const a = toContent(e.clientX, e.clientY);
+    const x0 = e.clientX, y0 = e.clientY;
+    let ptr = { x: e.clientX, y: e.clientY };
+    let box = null, raf = 0, items = null;
+
+    const update = () => {
+      const b = toContent(ptr.x, ptr.y);
+      const r = this.contentEl.getBoundingClientRect();
+      const bx0 = Math.max(0, Math.min(a.x, b.x)), bx1 = Math.min(r.width, Math.max(a.x, b.x));
+      const by0 = Math.max(0, Math.min(a.y, b.y)), by1 = Math.min(r.height, Math.max(a.y, b.y));
+      Object.assign(box.style, {
+        left: `${bx0}px`, top: `${by0}px`,
+        width: `${Math.max(0, bx1 - bx0)}px`, height: `${Math.max(0, by1 - by0)}px`,
+      });
+      items ??= [
+        ...[...this.rowsEl.querySelectorAll('.tl-clip')].map((el) => ({ el, id: el.dataset.clipId })),
+        ...[...this.rowsEl.querySelectorAll('.tl-kf')].map((el) => ({ el, key: el._key })),
+      ];
+      const clips = new Set(baseClips), keys = new Set(baseKeys);
+      for (const it of items) {
+        const q = it.el.getBoundingClientRect();
+        const hit = q.right - r.left >= bx0 && q.left - r.left <= bx1 && q.bottom - r.top >= by0 && q.top - r.top <= by1;
+        if (!hit) continue;
+        if (it.id) clips.add(it.id);
+        else if (it.key) keys.add(it.key);
+      }
+      this.selClips = clips;
+      this.selKeys = keys;
+      this._refreshSelectionStyles();
+    };
+
+    // Edge auto-scroll: runs every frame while the pointer is in the edge
+    // band or past it, even when the pointer itself holds still.
+    const EDGE = 28;
+    const tick = () => {
+      raf = 0;
+      if (!box) return;
+      const s = this.scrollEl.getBoundingClientRect();
+      const over = (v, lo, hi) => (v < lo + EDGE ? v - (lo + EDGE) : v > hi - EDGE ? v - (hi - EDGE) : 0);
+      const dx = over(ptr.x, s.left, s.left + this.scrollEl.clientWidth);
+      const dy = over(ptr.y, s.top, s.top + this.scrollEl.clientHeight);
+      if (!dx && !dy) return;
+      const speed = (d) => (d ? Math.sign(d) * Math.min(48, 2 + Math.abs(d) * 0.6) : 0);
+      const sx = this.scrollEl.scrollLeft, sy = this.scrollEl.scrollTop;
+      this.scrollEl.scrollLeft = clamp(sx + speed(dx), 0, Math.max(0, this.scrollEl.scrollWidth - this.scrollEl.clientWidth));
+      this.scrollEl.scrollTop = clamp(sy + speed(dy), 0, Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight));
+      if (this.scrollEl.scrollLeft === sx && this.scrollEl.scrollTop === sy) return;   // at the end: stop
+      update();
+      raf = requestAnimationFrame(tick);
+    };
+
+    const move = (ev) => {
+      if (ev.pointerId !== pointerId) return;
+      ptr = { x: ev.clientX, y: ev.clientY };
+      if (!box) {
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
+        box = document.createElement('div');
+        box.className = 'tl-marquee';
+        this.contentEl.appendChild(box);
+        this.root.classList.add('tl-marqueeing');
+      }
+      update();
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+    const finish = (commit) => {
+      removeEventListener('pointermove', move);
+      removeEventListener('pointerup', up);
+      removeEventListener('pointercancel', cancel);
+      if (raf) cancelAnimationFrame(raf);
+      if (!box) {
+        if (commit) this._select(null, additive);   // a plain click on empty space
+        return;
+      }
+      box.remove();
+      this.root.classList.remove('tl-marqueeing');
+      if (!commit) {
+        this.selClips = baseClips;
+        this.selKeys = baseKeys;
+        this._refreshSelectionStyles();
+      }
+      this.host.onSelect();
+      const n = this.selClips.size, k = this.selKeys.size;
+      if (commit) this.host.status([n && `${n} clip${n === 1 ? '' : 's'}`, k && `${k} keyframe${k === 1 ? '' : 's'}`].filter(Boolean).join(' · ') + (n || k ? ' selected' : 'nothing selected'));
+    };
+    const up = (ev) => { if (ev.pointerId === pointerId) finish(true); };
+    const cancel = (ev) => { if (ev.pointerId === pointerId) finish(false); };
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', up);
+    addEventListener('pointercancel', cancel);
   }
 
   get selectedClip() {

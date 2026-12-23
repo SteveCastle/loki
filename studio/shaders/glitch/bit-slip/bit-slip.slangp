@@ -1,0 +1,19 @@
+shaders = 1
+
+shader0        = bit-slip.slang
+filter_linear0 = true
+scale_type0    = source
+scale0         = 1.0
+wrap_mode0     = clamp_to_edge
+
+parameters = "amount;density;band_height;duration;slip_bits;drift;lane_fault;bad_bit;rate;seed"
+amount         = 1.0
+density        = 0.45
+band_height    = 9.0
+duration       = 0.65
+slip_bits      = 3.0
+drift          = 2.0
+lane_fault     = 0.35
+bad_bit        = 6.0
+rate           = 5.0
+seed           = 13.0

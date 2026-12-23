@@ -1,0 +1,18 @@
+shaders = 1
+
+shader0        = composite-crawl.slang
+filter_linear0 = true
+scale_type0    = source
+scale0         = 1.0
+wrap_mode0     = clamp_to_edge
+
+parameters = "amount;pitch;line_height;comb;dot_leak;chroma_gain;phase_error;phase_drift;rate"
+amount         = 1.0
+pitch          = 2.0
+line_height    = 2.0
+comb           = 0.15
+dot_leak       = 0.4
+chroma_gain    = 1.3
+phase_error    = 0.0
+phase_drift    = 12.0
+rate           = 2.0

@@ -1,0 +1,39 @@
+shaders = 4
+
+shader0        = dct-x.slang
+filter_linear0 = true
+scale_type0    = source
+scale0         = 1.0
+wrap_mode0     = clamp_to_edge
+float_framebuffer0 = true
+
+shader1        = quantize.slang
+filter_linear1 = true
+scale_type1    = source
+scale1         = 1.0
+wrap_mode1     = clamp_to_edge
+float_framebuffer1 = true
+
+shader2        = idct-y.slang
+filter_linear2 = true
+scale_type2    = source
+scale2         = 1.0
+wrap_mode2     = clamp_to_edge
+float_framebuffer2 = true
+
+shader3        = jpeg-crush.slang
+filter_linear3 = true
+scale_type3    = source
+scale3         = 1.0
+wrap_mode3     = clamp_to_edge
+
+parameters = "amount;quality;pixel_size;subsample;chroma_loss;damage;restart;rate;seed"
+amount         = 1.0
+quality        = 7.0
+pixel_size     = 2.0
+subsample      = 1.0
+chroma_loss    = 1.2
+damage         = 0.0
+restart        = 32.0
+rate           = 3.0
+seed           = 17.0

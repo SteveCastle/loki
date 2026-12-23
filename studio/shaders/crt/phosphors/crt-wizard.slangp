@@ -1,0 +1,20 @@
+shaders = 3
+
+shader0 = signal.slang
+scale_type0 = source
+scale0 = 0.5
+filter_linear0 = true
+wrap_mode0 = clamp_to_edge
+
+shader1 = wizard.slang
+scale_type1 = viewport
+scale1 = 1.0
+mipmap_input1 = true
+float_framebuffer1 = true
+filter_linear1 = true
+wrap_mode1 = clamp_to_edge
+
+shader2 = glass.slang
+mipmap_input2 = true
+filter_linear2 = true
+wrap_mode2 = clamp_to_edge

@@ -1374,6 +1374,19 @@ function compositeFrame(t) {
 
 function specFor(clip, effect) {
   let spec = fxSpecs.get(effect.id);
+  // A media chain can still be tearing down when a moved effect starts
+  // rendering on its new owner (also on undo). Never let the two engines
+  // share a mutable runtime pointer or the old clip's mask resources.
+  if (spec && spec.clipId !== clip.id) {
+    spec.runtime?.destroy();
+    spec.runtime = null;
+    spec = {
+      clipId: clip.id, groupId: clip.id, effectId: effect.id, enabled: true,
+      path: spec.path, dir: spec.dir, textureOverrides: spec.textureOverrides,
+      runtime: null, savedParams: null, error: null, lastCompileError: spec.lastCompileError,
+    };
+    fxSpecs.set(effect.id, spec);
+  }
   if (!spec) {
     spec = {
       clipId: clip.id, effectId: effect.id, groupId: clip.id,
@@ -1391,8 +1404,6 @@ function specFor(clip, effect) {
     fxSpecs.set(effect.id, spec);
     restoreSpecExtras(clip, effect, spec);
   }
-  spec.clipId = clip.id;      // a split/duplicate re-homes an effect
-  spec.groupId = clip.id;
   spec.label = effect.name;
   return spec;
 }
@@ -12691,6 +12702,69 @@ function renderEffectStack(clip) {
   // effect deliberately with a mask, which is the tool for it.
 }
 
+/** A drop on + Layer lifts the effects onto a new adjustment immediately
+ * above their source. The track insertion and transfer undo together. */
+function moveClipEffects(source, effects, target) {
+  const from = findClip(comp, source.id);
+  if (from?.clip !== source || !effects.length || history.open ||
+      effects.some(effect => !effectsOf(source).includes(effect))) return;
+  const audio = isAudioEffect(effects[0]);
+  if (target) {
+    if (target === source || findClip(comp, target.id)?.clip !== target ||
+        !(audio ? clipTakesAudioFx(target) : clipTakesVisualFx(target))) return;
+  } else if (audio) return;
+
+  const dest = target ?? newFxClip(null, source.start, source.dur);
+  history.record(comp, () => {
+    if (!target) {
+      const track = newTrack(dest.name);
+      track.clips.push(dest);
+      comp.tracks.splice(comp.tracks.indexOf(from.track), 0, track);
+    }
+    source.effects = effectsOf(source).filter(effect => !effects.includes(effect));
+    (dest.effects ??= []).push(...effects);
+    // A full-length adjustment can start before the footage. Preserve
+    // timeline sync when lifting onto it or bringing the effects back.
+    // Between unrelated clips keep timing relative to the start instead.
+    const covers = (a, b) => a.kind === 'fx' && a.start <= b.start && clipEnd(a) >= clipEnd(b);
+    const offset = dest.start - source.start;
+    if (offset && (covers(dest, source) || covers(source, dest))) {
+      for (const effect of effects) for (const prop of Object.values(effect.params ?? {})) {
+        for (const key of prop.keys ?? []) key.t -= offset;
+        const d = prop.driver;
+        if (d && d.source !== 'audio' && d.source !== 'track')
+          d.phase = (d.phase ?? 0) + offset * (d.freq ?? 0);
+      }
+    }
+  });
+  collapsedSections.delete(audio ? 'audio' : 'visual');
+  timeline.selectClip(dest.id);
+  onModelChange({ structural: true });
+  setStatus(`moved ${effects.length === 1 ? effects[0].name : effects.length + ' effects'} to ${dest.name}`);
+}
+
+function effectGrip(clip, effects, badge = '') {
+  const audio = isAudioEffect(effects[0]);
+  const grip = document.createElement('span');
+  grip.className = 'fx-grip' + (badge ? ' fx-badge' : ' fx-stack-grip');
+  grip.textContent = badge || 'Move all';
+  const what = badge ? effects[0].name : 'all ' + (audio ? 'audio' : 'visual') + ' effects';
+  grip.title = audio ? `Drag ${what} to another clip with sound`
+    : `Drag ${what} to a timeline clip or ＋ Layer for a new adjustment layer`;
+  grip.draggable = true;
+  grip.addEventListener('click', e => e.stopPropagation());
+  grip.addEventListener('dragstart', e => {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('application/x-lowkey-effects', JSON.stringify(effects.map(f => f.id)));
+    const row = grip.closest('.fx-entry-head');
+    if (row) e.dataTransfer.setDragImage(row, e.clientX - row.getBoundingClientRect().left, row.offsetHeight / 2);
+    timeline.beginEffectDrag(grip,
+      target => target !== clip && (audio ? clipTakesAudioFx(target) : !target || clipTakesVisualFx(target)),
+      target => moveClipEffects(clip, effects, target));
+  });
+  return grip;
+}
+
 function fxSection(clip, kind) {
   const audio = kind === 'audio';
   const effects = audio ? audioEffectsOf(clip) : visualEffectsOf(clip);
@@ -12707,7 +12781,7 @@ function fxSection(clip, kind) {
     hint: audio
       ? 'level + effects on this clip'
       : (clip.kind === 'fx' ? 'applied to every layer below' : 'this clip only'),
-    actions: [add],
+    actions: effects.length > 1 ? [effectGrip(clip, effects), add] : [add],
   });
   if (collapsed) return sec;
 
@@ -12767,9 +12841,7 @@ function effectRow(clip, effect) {
     onModelChange({ structural: true });
   };
 
-  const badge = document.createElement('span');
-  badge.className = 'fx-badge';
-  badge.textContent = audio ? '♪' : effect.fxKind === 'custom' ? '✎' : 'ƒx';
+  const badge = effectGrip(clip, [effect], audio ? '♪' : effect.fxKind === 'custom' ? '✎' : 'ƒx');
 
   const name = document.createElement('input');
   name.className = 'fx-name';

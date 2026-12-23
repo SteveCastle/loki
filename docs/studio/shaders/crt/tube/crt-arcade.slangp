@@ -1,0 +1,49 @@
+# Linear beam drive -> scanned phosphor surface -> glass and display transfer.
+shaders = 3
+
+shader0 = drive.slang
+filter_linear0 = true
+float_framebuffer0 = true
+# Two banks of 768 scanlines keep the previous field intact on paused redraws.
+scale_type_y0 = absolute
+scale_y0 = 1536
+wrap_mode0 = clamp_to_edge
+
+shader1 = arcade.slang
+filter_linear1 = true
+float_framebuffer1 = true
+mipmap_input1 = true
+scale_type1 = viewport
+scale1 = 1.0
+wrap_mode1 = clamp_to_edge
+
+shader2 = glass.slang
+filter_linear2 = true
+mipmap_input2 = true
+scale_type2 = viewport
+scale2 = 1.0
+wrap_mode2 = clamp_to_edge
+
+parameters = "amount;lines;interlace;persistence;video_blur;chroma_blur;drive;gun_gamma;focus;bloom;edge_focus;convergence;regulation;curvature;overscan;corners;pitch;mask_strength;scatter;halation;ambient;warmth"
+amount         = 1
+lines          = 240
+interlace      = 0
+persistence    = 0.35
+video_blur     = 0.24
+chroma_blur    = 0
+drive          = 1.18
+gun_gamma      = 2.35
+focus          = 0.17
+bloom          = 0.16
+edge_focus     = 0.08
+convergence    = 0.32
+regulation     = 0.25
+curvature      = 0.35
+overscan       = 3
+corners        = 5
+pitch          = 4.8
+mask_strength  = 0.4
+scatter        = 0.12
+halation       = 0.07
+ambient        = 0.12
+warmth         = 0

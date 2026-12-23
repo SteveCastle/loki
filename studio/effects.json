@@ -215,8 +215,38 @@
       "category": "crt"
     },
     {
+      "name": "crt-aperture",
+      "path": "shaders/crt/tube/crt-aperture.slangp",
+      "category": "crt"
+    },
+    {
+      "name": "crt-arcade",
+      "path": "shaders/crt/tube/crt-arcade.slangp",
+      "category": "crt"
+    },
+    {
+      "name": "crt-chevron",
+      "path": "shaders/crt/phosphors/crt-chevron.slangp",
+      "category": "crt"
+    },
+    {
+      "name": "crt-delta",
+      "path": "shaders/crt/tube/crt-delta.slangp",
+      "category": "crt"
+    },
+    {
+      "name": "crt-honeycomb",
+      "path": "shaders/crt/phosphors/crt-honeycomb.slangp",
+      "category": "crt"
+    },
+    {
       "name": "crt-tv",
       "path": "shaders/crt/crt-tv/crt-tv.slangp",
+      "category": "crt"
+    },
+    {
+      "name": "crt-wizard",
+      "path": "shaders/crt/phosphors/crt-wizard.slangp",
       "category": "crt"
     },
     {
@@ -360,6 +390,16 @@
       "category": "dither"
     },
     {
+      "name": "bit-slip",
+      "path": "shaders/glitch/bit-slip/bit-slip.slangp",
+      "category": "glitch"
+    },
+    {
+      "name": "block-shift",
+      "path": "shaders/glitch/block-shift/block-shift.slangp",
+      "category": "glitch"
+    },
+    {
       "name": "broadcast-breakup",
       "path": "shaders/glitch/broadcast-breakup/broadcast-breakup.slangp",
       "category": "glitch"
@@ -367,6 +407,11 @@
     {
       "name": "chroma-shift",
       "path": "shaders/glitch/chroma-shift/chroma-shift.slangp",
+      "category": "glitch"
+    },
+    {
+      "name": "composite-crawl",
+      "path": "shaders/glitch/composite-crawl/composite-crawl.slangp",
       "category": "glitch"
     },
     {
@@ -387,6 +432,11 @@
     {
       "name": "feedback-echo",
       "path": "shaders/glitch/feedback-echo/feedback-echo.slangp",
+      "category": "glitch"
+    },
+    {
+      "name": "jpeg-crush",
+      "path": "shaders/glitch/jpeg-crush/jpeg-crush.slangp",
       "category": "glitch"
     },
     {

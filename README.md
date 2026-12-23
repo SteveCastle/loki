@@ -170,7 +170,7 @@ Inside the desktop app it's the same code with a shorter path: right-click any i
 - **Timeline and layers**: tracks top to bottom like After Effects, drag/trim/split clips, zoomable timeline, timecode scrubbing
 - **Keyframes on everything**: position, scale, rotation, opacity, and every parameter of every effect, with per-segment easing. Keyframe times are clip-relative, so moving a clip carries its animation with it.
 - **Effect stacks on any layer**: every clip owns an ordered stack of shaders. On a media clip the stack processes that clip alone before it composites; on an fx clip it processes everything below it, i.e. an adjustment layer. Same data model, two scopes.
-- **78 bundled effects** across 12 categories: adjust, blur & bloom, stylize, colour split, dithering, CRT & retro displays, motion-reactive, tempo-synced, glitch & analog, overlay, atmosphere, glass
+- **111 effects** across 13 categories including [Glitch & analog](studio/README.md#glitch--analog), [CRT & retro displays](studio/README.md#crt-tubes), motion-reactive effects and music visualisers
 - **A live shader editor**: write GLSL/Slang against the current frame and watch it compile in the browser (glslang → SPIR-V → WGSL, both toolchains shipped as wasm). Your shader becomes a normal effect with keyframable parameters.
 - **Masks**: paint by hand, chroma-key a colour out, or use another layer's alpha/luma as a matte, stacked as nodes on any clip. A clip's mask gates its whole effect stack as one group, so masking six effects is one operation. Expand and feather run as GPU post-passes.
 - **Shape and title layers**: draw shapes right onto the preview or drop in text. A shape layer holds a list of shapes and its box shrink-wraps to them without anything shifting on screen.
@@ -274,7 +274,7 @@ loki/
 ├── studio/             # Lowkey Studio: static WebGPU compositor (source of truth)
 │   ├── engine/         # slangfx-web runtime: multi-pass WebGPU engine + toolchain glue
 │   ├── vendor/         # glslang.wasm (GLSL→SPIR-V) + twgsl.wasm (SPIR-V→WGSL)
-│   ├── shaders/        # The 78 bundled .slangp effect presets
+│   ├── shaders/        # Bundled .slangp effect presets
 │   └── publish.mjs     # Sync studio/ → docs/studio/
 └── docs/               # Source for lowkeyviewer.com (includes the published studio/)
 ```

@@ -45,7 +45,7 @@ import {
   isAudioEffect, visualEffectsOf, audioEffectsOf,
   clipRate, clipReversed, clipLoopSpan, clipLoopPhase, clipPingPong, clipPlayingBackward, srcTime, clipSourceSpan, retimeClip, loopSrc, wrappedSrcTime,
   clipTimeRemap, enableTimeRemap, disableTimeRemap, freezeClipAt, clipSpeedAt, TIME_PROP,
-  newTrackClip, resolveOverlaps, SPLAT_PROPS, isSplatClip, DEPTH_PROPS, isDepthClip,
+  newTrackClip, resolveOverlaps, SPLAT_PROPS, isSplatClip, DEPTH_PROPS, isDepthClip, reidEffects,
 } from './comp.js';
 import {
   SPLAT_EXTS, parseSplatFile, uploadScene, SplatRenderer, frameCamera, sceneBounds,
@@ -62,8 +62,13 @@ import { analyzeMixAsync, detectBeats, sampleLevel, samplePulse } from './audio-
 import { AUDIO_EFFECTS, audioEffectDef, controlTargets } from './audio-fx.js';
 import {
   analyzeTrack, DIVISIONS, DEFAULT_DIVISION, GRID_MODES, DEFAULT_MODE, HIT_BANDS, DEFAULT_HIT_MIN,
-  gridMode, activeHits, gridSummary,
+  gridMode, activeHits, gridSummary, beatClock,
 } from './beat-grid.js';
+import { EDIT_LENGTHS, DEFAULT_LENGTHS, EDIT_STRATEGIES, DEFAULT_STRATEGY, lengthsInBeats, planBeatEdit } from './beat-edit.js';
+import {
+  GRADE_PRIMARIES, GRADE_WHEELS, newGrade, isNeutralGrade, resetGradePart, wheelHueColor,
+  gradeUniforms, parseCube, lutToStrip,
+} from './color-grade.js';
 import { responseWidget } from './audio-widgets.js';
 import { LAYER_ICONS, clipIcon, shapeIconCanvas } from './icons.js';
 import { Muxer as WebMMuxer, ArrayBufferTarget } from './vendor/webm-muxer.mjs';
@@ -81,6 +86,16 @@ const $ = (id) => document.getElementById(id);
 const statusEl = $('status');
 const canvas = $('preview');
 const inspectorEl = $('inspector');
+// The sidebar's mode (Inspector | Color) and the colour panel's state —
+// declared up here because renderInspector reads them from the first render.
+const SIDEBAR_KEY = 'lowkey-studio.sidebar-mode';
+const colorPanelEl = $('color-panel');
+let sidebarMode = (() => {
+  try { return localStorage.getItem(SIDEBAR_KEY) === 'color' ? 'color' : 'inspect'; } catch { return 'inspect'; }
+})();
+let colorPick = null;        // a track chosen in the colour panel (else: follow focus)
+let gradeCompare = false;    // "hold to compare": every track grade reads neutral
+const lutBitmaps = new Map();   // lut id -> ImageBitmap | 'loading' | 'error'
 const addLayerSearch = $('add-layer-search');
 const addLayerList = $('add-layer-list');
 
@@ -1359,6 +1374,19 @@ function compositeFrame(t) {
 
 function specFor(clip, effect) {
   let spec = fxSpecs.get(effect.id);
+  // A media chain can still be tearing down when a moved effect starts
+  // rendering on its new owner (also on undo). Never let the two engines
+  // share a mutable runtime pointer or the old clip's mask resources.
+  if (spec && spec.clipId !== clip.id) {
+    spec.runtime?.destroy();
+    spec.runtime = null;
+    spec = {
+      clipId: clip.id, groupId: clip.id, effectId: effect.id, enabled: true,
+      path: spec.path, dir: spec.dir, textureOverrides: spec.textureOverrides,
+      runtime: null, savedParams: null, error: null, lastCompileError: spec.lastCompileError,
+    };
+    fxSpecs.set(effect.id, spec);
+  }
   if (!spec) {
     spec = {
       clipId: clip.id, effectId: effect.id, groupId: clip.id,
@@ -1376,8 +1404,6 @@ function specFor(clip, effect) {
     fxSpecs.set(effect.id, spec);
     restoreSpecExtras(clip, effect, spec);
   }
-  spec.clipId = clip.id;      // a split/duplicate re-homes an effect
-  spec.groupId = clip.id;
   spec.label = effect.name;
   return spec;
 }
@@ -1409,6 +1435,60 @@ function liveEffects(clip) {
   return visualEffectsOf(clip).filter((e) => e.enabled !== false);
 }
 
+/* ---- track colour grade ------------------------------------------------
+ * A track's grade (`track.grade`, color-grade.js) is applied to every media
+ * clip on it as the FIRST layer of the clip's own chain: footage is
+ * corrected before any creative effect sees it, and a clip dragged onto a
+ * graded track is graded without anyone touching it. The grade is colour
+ * only, so it never joins the coverage (matte) chain — a clip with nothing
+ * but a grade keeps its plain silhouette. A neutral or switched-off grade
+ * isn't in the chain at all, so an ungraded track costs nothing. */
+
+const GRADE_PRESET = 'shaders/color/grade/grade.slangp';
+
+/** The grade a track applies, or null when it would change nothing. */
+function trackGrade(track) {
+  const g = track?.grade;
+  return g && g.enabled !== false && !isNeutralGrade(g) ? g : null;
+}
+
+/** The synthetic effect entry a graded track puts first in a clip's chain. */
+function gradeEntry(clip) {
+  if (clip.kind !== 'media') return null;
+  return trackGrade(trackOf(comp, clip))
+    ? { id: `grade:${clip.id}`, name: 'Track grade', fxKind: 'preset', path: GRADE_PRESET, grade: true }
+    : null;
+}
+
+/** The layers a media clip's private chain runs: the track grade, then
+ * the clip's own enabled visual effects. */
+function chainEffects(clip) {
+  const ge = gradeEntry(clip);
+  const own = liveEffects(clip);
+  return ge ? [ge, ...own] : own;
+}
+
+/* LUT textures, decoded once from the project's strip PNGs (comp.luts).
+ * A chain is built with the LUT only once its bitmap exists; stackKey
+ * includes that readiness, so the chain rebuilds the moment it lands.
+ * (The cache, `lutBitmaps`, is declared at the top of the file.) */
+function lutBitmap(id) {
+  if (!id) return null;
+  const have = lutBitmaps.get(id);
+  if (have && typeof have === 'object') return have;
+  if (have) return null;
+  const entry = comp.luts?.[id];
+  if (!entry?.dataURL) return null;
+  lutBitmaps.set(id, 'loading');
+  fetch(entry.dataURL)
+    .then((r) => r.blob())
+    // Exact texel values: no colour management, no premultiply.
+    .then((b) => createImageBitmap(b, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }))
+    .then((bmp) => { lutBitmaps.set(id, bmp); noteActivity(); })
+    .catch((e) => { lutBitmaps.set(id, 'error'); console.warn('slangfx: LUT decode failed:', e); });
+  return null;
+}
+
 /** Enabled audio effects of a clip, in signal-chain order. */
 function liveAudioEffects(clip) {
   return audioEffectsOf(clip).filter((e) => e.enabled !== false);
@@ -1434,7 +1514,12 @@ function activeFxEntries(t) {
 /** Identity of the built chain: which effects, in which order, under which
  * clip. Changing any of it forces a rebuild. */
 function stackKey(clip) {
-  return `${clip.id}[${liveEffects(clip).map((e) => e.id).join(',')}]`;
+  const grade = (e) => {
+    const id = trackGrade(trackOf(comp, clip))?.lut?.id;
+    return `grade~${id && lutBitmap(id) ? id : 'nolut'}`;
+  };
+  const effects = clip.kind === 'media' ? chainEffects(clip) : liveEffects(clip);
+  return `${clip.id}[${effects.map((e) => (e.grade ? grade(e) : e.id)).join(',')}]`;
 }
 
 function syncFxChain(t) {
@@ -1553,7 +1638,7 @@ function gcCompositorItems() {
 function gcMediaChains() {
   for (const clipId of [...mediaChains.keys()]) {
     const clip = findClip(comp, clipId)?.clip;
-    if (!clip || clip.kind !== 'media' || !liveEffects(clip).length)
+    if (!clip || clip.kind !== 'media' || !chainEffects(clip).length)
       destroyMediaChain(clipId);
   }
 }
@@ -1566,8 +1651,10 @@ function gcMediaChains() {
 function gcEffectState() {
   const live = new Set();
   for (const track of comp.tracks)
-    for (const clip of track.clips)
+    for (const clip of track.clips) {
       for (const effect of effectsOf(clip)) live.add(effect.id);
+      if (clip.kind === 'media' && trackGrade(track)) live.add(`grade:${clip.id}`);
+    }
   for (const [id, spec] of fxSpecs) {
     if (live.has(id)) continue;
     spec.runtime?.destroy();
@@ -1588,17 +1675,24 @@ function syncMediaChain(clip, entry) {
   entry.building = true;
   // No group mask here: a media clip's mask cuts its alpha at composite
   // time (green screen), which already covers the effected result.
-  const effects = liveEffects(clip);
+  const effects = chainEffects(clip);
   entry.fx.layers = effects.map((effect) => {
     const spec = specFor(clip, effect);
     spec.maskState = null;
+    if (effect.grade) {
+      // The track grade: its LUT (if loaded) replaces the identity strip.
+      spec.grade = true;
+      const bmp = lutBitmap(trackGrade(trackOf(comp, clip))?.lut?.id);
+      spec.textureOverrides = bmp ? { LUT: bmp } : null;
+    }
     return spec;
   });
   // The matte chain runs the same presets over its own runtimes. Distinct
   // spec objects: the engine writes layer.runtime into them, and the two
-  // chains must not fight over that pointer.
-  entry.matte.layers = effects.map((effect) => ({
-    ...specFor(clip, effect), maskState: null, runtime: null,
+  // chains must not fight over that pointer. The grade is colour only and
+  // can't move coverage, so it stays out of the matte.
+  entry.matte.layers = effects.filter((effect) => !effect.grade).map((effect) => ({
+    ...specFor(clip, effect), maskState: null, runtime: null, textureOverrides: null,
   }));
   entry.promise = Promise.all([entry.fx.rebuild(), entry.matte.rebuild()])
     .catch((e) => console.error('slangfx: media chain rebuild failed:', e))
@@ -1631,7 +1725,7 @@ const mediaFxViews = new Map();   // clipId -> {view, covView}
 function prepareMediaFx(t, activeMedia) {
   mediaFxViews.clear();
   for (const { clip } of activeMedia) {
-    if (!liveEffects(clip).length) continue;
+    if (!chainEffects(clip).length) continue;
     const entry = mediaChainFor(clip);
     if (!entry) continue;
     const d = drawForClip(clip, t);
@@ -1673,6 +1767,14 @@ function applyParamsFor(engine, t, isMatte = false) {
     const rt = layer.runtime;
     if (!rt) continue;
     const hit = findClip(comp, layer.clipId);
+    if (layer.grade) {
+      // The track grade reads its track's numbers, not effect params. The
+      // LUT mix only counts when this runtime actually has the LUT bound.
+      const g = hit && !gradeCompare ? trackGrade(hit.track) : null;
+      const u = gradeUniforms(g ?? newGrade(), !!rt.textureOverrides?.LUT);
+      for (const meta of rt.paramMeta) rt.paramValues.set(meta.name, u[meta.name] ?? meta.default);
+      continue;
+    }
     const effect = hit && findEffect(hit.clip, layer.effectId);
     if (!effect) continue;
     const tc = t - hit.clip.start;
@@ -2130,7 +2232,9 @@ const timelineHost = {
   toggleAnim,
   toggleKey,
   onModelChange,
-  onSelect: () => { focusIsFallback = false; renderInspector(); },
+  onSelect: () => { focusIsFallback = false; colorPick = null; renderInspector(); },
+  trackGraded: (track) => !!trackGrade(track),
+  openColor: (trackIdx) => { colorPick = comp.tracks[trackIdx] ?? null; setSidebarMode('color'); },
   isFallbackSelection: () => focusIsFallback,
   addMediaAt: (files, t, trackIdx) => importFiles(files, { t, trackIdx }),
   addAssetAt: (assetId, t, trackIdx) => addAssetAt(assetId, t, trackIdx),
@@ -2147,6 +2251,7 @@ const timelineHost = {
   makeDepthLayer: (clip) => makeDepthLayer(clip),
   setSnapTrack: (clip) => setSnapTrack(clip),
   clearSnapTrack,
+  beatEdit: (opts) => beatEditAction(opts),
   undo: appUndo,
   redo: appRedo,
   addLayerMenu: (anchor) => showAddLayerMenu(anchor),
@@ -3499,6 +3604,431 @@ function openRetimeDialog(clips) {
   wrap.querySelector('#rt-apply').addEventListener('click', apply);
   speedInput.focus();
   speedInput.select();
+}
+
+/* =====================================================================
+ * Cut to the beat — re-edit every track onto the snap track's grid.
+ *
+ * beat-edit.js plans each track (which clip, where, how long); this part
+ * finds the tracks, says how much footage each clip has, and applies the
+ * plan as ONE undo step. Picture tracks only: the snap track's own track,
+ * sound, adjustment layers and tracker nulls are left alone. Clips are
+ * trimmed (never retimed), keep their order, effects, masks and keys.
+ * =================================================================== */
+
+const BEAT_EDIT_KEY = 'slangfx.beatEdit';
+
+/** The last settings used (per browser — a convenience, not project data). */
+function beatEditSettings() {
+  let s = {};
+  try { s = JSON.parse(localStorage.getItem(BEAT_EDIT_KEY) || '{}') || {}; } catch { s = {}; }
+  const lengths = Array.isArray(s.lengths) ? s.lengths.filter((id) => EDIT_LENGTHS.some((l) => l.id === id)) : [];
+  return {
+    lengths: lengths.length ? lengths : [...DEFAULT_LENGTHS],
+    strategy: EDIT_STRATEGIES.some((x) => x.id === s.strategy) ? s.strategy : DEFAULT_STRATEGY,
+    pull: s.pull ?? true,
+    fill: s.fill ?? false,
+    start: s.start === 'song' ? 'song' : 'clip',
+    // Import gives every clip a track of its own, so by default the whole
+    // edit is ONE sequence: every picture clip, in timeline order, on one
+    // track. Off: each picture track is cut on its own (layered edits).
+    combine: s.combine ?? true,
+  };
+}
+function saveBeatEditSettings(s) {
+  try { localStorage.setItem(BEAT_EDIT_KEY, JSON.stringify(s)); } catch { /* private window: just don't remember */ }
+}
+
+/** What a re-edit works from: the grid's clock and kick/snare hits (comp
+ * time), the picture tracks it would cut, and the ones it leaves alone. */
+function beatEditContext() {
+  const g = comp.grid;
+  const found = g && findClip(comp, g.clipId);
+  if (!found) return { error: 'cut to the beat needs a snap track — right-click the music → Use as snap track' };
+  const snap = found.clip;
+  const clock = beatClock(g, snap);
+  if (!clock) return { error: 'the snap track has no tempo yet — re-analyze it' };
+  const min = Number.isFinite(g.hitMin) ? g.hitMin : DEFAULT_HIT_MIN;
+  const songEnd = clipEnd(snap);
+  const hits = (g.hits ?? [])
+    .filter((h) => h[2] <= 1 && h[1] >= min)          // kicks and snares
+    .map((h) => clock.toComp(h[0]))
+    .filter((t) => t >= snap.start - 1e-6 && t <= songEnd + 1e-6)
+    .sort((a, b) => a - b);
+  const why = { audio: 'sound', fx: 'adjustment layer', track: 'tracker' };
+  const tracks = [], skipped = [];
+  for (const track of comp.tracks) {
+    if (!track.clips.length) continue;
+    if (track.clips.includes(snap)) { skipped.push(`${track.name} (snap track)`); continue; }
+    const other = track.clips.find((c) => c.kind !== 'media');
+    if (other) { skipped.push(`${track.name} (${why[other.kind] ?? other.kind})`); continue; }
+    tracks.push(track);
+  }
+  return { snap, clock, hits, tracks, skipped, songEnd };
+}
+
+/** Comp seconds of footage a clip can show from its current trim:
+ * unlimited for stills, GIFs, loop-cycled and time-remapped clips. */
+function footageAvail(clip) {
+  if (!hasSource(clip) || clipTimeRemap(clip) || clipLoopSpan(clip)) return Infinity;
+  const asset = assets.get(clip.assetId);
+  if (asset?.kind !== 'video' || !(asset.duration > 0)) return Infinity;
+  return Math.max(0, asset.duration - (clip.in ?? 0)) / clipRate(clip);
+}
+
+/** Plan the re-edit without touching the model. One group per sequence:
+ * with `combine`, every picture clip in timeline order (ties: top track
+ * first) going onto the top picture track; otherwise one group per track.
+ * Each group: { track (where the cut lands), sources (tracks it empties),
+ * orig, avail, plan }. */
+function beatEditGroups(ctx, s) {
+  return s.combine && ctx.tracks.length
+    ? [{
+      track: ctx.tracks[0],
+      sources: ctx.tracks,
+      clips: ctx.tracks.flatMap((t, ti) => t.clips.map((c) => ({ c, ti })))
+        .sort((a, b) => a.c.start - b.c.start || a.ti - b.ti).map(({ c }) => c),
+    }]
+    : ctx.tracks.map((track) => ({
+      track, sources: [track], clips: [...track.clips].sort((a, b) => a.start - b.start),
+    }));
+}
+
+/** Plan one group (see beatEditGroups). */
+function planBeatEditGroup(ctx, s, { track, sources, clips }, gi, seed) {
+  const { clock, hits } = ctx;
+  const bpb = clock.bpb;
+  const orig = clips;
+  let startBeat = s.start === 'song'
+    ? Math.ceil(clock.beatAt(ctx.snap.start) / bpb - 1e-6) * bpb
+    : Math.round(clock.beatAt(orig[0].start) / bpb) * bpb;
+  for (let i = 0; i < 64 && clock.timeAt(startBeat) < -1e-6; i++) startBeat += bpb;
+  const avail = orig.map(footageAvail);
+  const plan = planBeatEdit({
+    clock, lengths: lengthsInBeats(s.lengths, bpb), strategy: s.strategy, startBeat, hits,
+    clips: orig.map((c, i) => ({ dur: c.dur, avail: avail[i] })),
+    endTime: s.fill ? ctx.songEnd : null,
+    pull: s.pull && hits.length > 0,
+    seed: seed + gi * 7919,
+    minDur: 1 / comp.fps,
+  });
+  return { track, sources, orig, avail, plan };
+}
+
+function planBeatEditTracks(ctx, s, seed) {
+  return beatEditGroups(ctx, s).map((g, gi) => planBeatEditGroup(ctx, s, g, gi, seed));
+}
+
+/**
+ * A blocking progress panel for work that runs in steps: a title, the steps
+ * finished so far (✓), the current one with a bar (indeterminate while its
+ * fraction is unknown) and a detail line, and the elapsed time. It fades in
+ * after a beat (CSS), so a run that finishes quickly never flashes it.
+ * The work must yield (`paint()`) between steps for the panel to update.
+ * @returns {{step(key:string, label:string, frac?:number|null, detail?:string):void,
+ *            action(label:string, fn:()=>void):void, close():void, closed:boolean}}
+ */
+function progressOverlay(title) {
+  document.querySelector('.modal-wrap.busy-wrap')?.remove();
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap busy-wrap';
+  wrap.innerHTML = `
+    <div class="modal busy-modal" role="progressbar" aria-busy="true">
+      <h3><span class="busy-spin"></span><span class="busy-title"></span></h3>
+      <ol class="busy-steps"></ol>
+      <div class="busy-bar indeterminate"><div class="busy-fill"></div></div>
+      <div class="busy-foot"><span class="busy-detail"></span><span class="busy-time"></span></div>
+      <div class="modal-actions busy-actions" hidden></div>
+    </div>`;
+  wrap.querySelector('.busy-title').textContent = title;
+  document.body.appendChild(wrap);
+  const $w = (sel) => wrap.querySelector(sel);
+  const t0 = performance.now();
+  const timer = setInterval(() => { $w('.busy-time').textContent = `${((performance.now() - t0) / 1000).toFixed(1)} s`; }, 100);
+  let cur = null;
+  const ui = {
+    closed: false,
+    step(key, label, frac = null, detail = '') {
+      if (ui.closed) return;
+      if (cur?.dataset.key !== key) {
+        cur?.classList.replace('now', 'done');
+        cur = document.createElement('li');
+        cur.dataset.key = key;
+        cur.className = 'now';
+        $w('.busy-steps').appendChild(cur);
+      }
+      cur.textContent = label;
+      $w('.busy-bar').classList.toggle('indeterminate', frac == null);
+      if (frac != null) $w('.busy-fill').style.width = `${(clamp(frac, 0, 1) * 100).toFixed(1)}%`;
+      $w('.busy-detail').textContent = detail;
+    },
+    action(label, fn) {
+      const b = document.createElement('button');
+      b.className = 'btn';
+      b.textContent = label;
+      b.addEventListener('click', fn);
+      $w('.busy-actions').hidden = false;
+      $w('.busy-actions').appendChild(b);
+    },
+    close() {
+      if (ui.closed) return;
+      ui.closed = true;
+      clearInterval(timer);
+      wrap.remove();
+    },
+  };
+  return ui;
+}
+
+/** Let the browser paint before the next step: a frame, or — in a
+ * background tab, where frames stop — a timer. */
+function paint() {
+  return new Promise((resolve) => {
+    let done = false;
+    const go = () => { if (!done) { done = true; resolve(); } };
+    requestAnimationFrame(() => setTimeout(go, 0));
+    setTimeout(go, 60);
+  });
+}
+
+let beatEditBusy = false;
+
+/** Re-edit every picture track with settings `s`, behind a progress panel.
+ * Resolves to whether it ran. */
+async function applyBeatEdit(s) {
+  if (beatEditBusy) { setStatus('cut to the beat is already running'); return false; }
+  const ctx = beatEditContext();
+  if (ctx.error) { setStatus(ctx.error); return false; }
+  if (!lengthsInBeats(s.lengths, ctx.clock.bpb).length) { setStatus('cut to the beat: tick at least one length'); return false; }
+  if (!ctx.tracks.length) {
+    setStatus(`cut to the beat: no picture tracks to re-edit${ctx.skipped.length ? ` (left alone: ${ctx.skipped.join(', ')})` : ''}`);
+    return false;
+  }
+  beatEditBusy = true;
+  const ui = progressOverlay('Cutting to the beat');
+  try {
+    return await runBeatEdit(ctx, s, ui);
+  } catch (e) {
+    console.error('slangfx: cut to the beat failed:', e);
+    setStatus(`cut to the beat failed — ${e?.message ?? e}`);
+    return false;
+  } finally {
+    ui.close();
+    beatEditBusy = false;
+  }
+}
+
+async function runBeatEdit(ctx, s, ui) {
+  const grid = comp.grid;
+  ui.step('grid', 'Reading the beat grid', 0.02,
+    `${ctx.snap.name} · ${gridSummary(grid)} · ${ctx.hits.length} kick/snare hits`);
+  await paint();
+
+  const seed = (Math.random() * 2 ** 31) >>> 0;
+  const groups = beatEditGroups(ctx, s);
+  const nClips = groups.reduce((n, g) => n + g.clips.length, 0);
+  const plans = [];
+  for (let gi = 0; gi < groups.length; gi++) {
+    ui.step('plan', groups.length > 1 ? `Planning cuts — track ${gi + 1} of ${groups.length}` : 'Planning cuts',
+      0.05 + 0.25 * (gi / groups.length),
+      `${groups[gi].clips.length} clip${groups[gi].clips.length === 1 ? '' : 's'}${groups.length === 1 && ctx.tracks.length > 1 ? ` from ${ctx.tracks.length} tracks` : ''}`);
+    await paint();
+    plans.push(planBeatEditGroup(ctx, s, groups[gi], gi, seed));
+  }
+
+  const planned = plans.reduce((n, p) => n + p.plan.length, 0);
+  ui.step('apply', `Cutting ${planned} shots`, 0.32, `${nClips} clips in`);
+  await paint();
+  let shots = 0, repeats = 0, dropped = 0, loops = 0, merged = 0;
+  history.record(comp, () => {
+    for (const { track, sources, orig, avail, plan } of plans) {
+      if (!plan.length) continue;
+      // The sequence lands on `track`; the other tracks it drew clips from
+      // are emptied (and then removed with the other empty tracks).
+      for (const t of sources) if (t !== track) { t.clips = []; merged++; }
+      // A track holding the whole combined edit isn't its first clip's track.
+      if (sources.length > 1) track.name = 'beat edit';
+      const ins = orig.map((c) => c.in ?? 0);
+      const used = new Set();
+      track.clips = plan.map((e) => {
+        let c = orig[e.clip];
+        if (used.has(e.clip)) {
+          // A repeat in "fill" is its own clip: new id, independent effects.
+          c = structuredClone(c);
+          c.id = uid('clip');
+          reidEffects(c);
+          repeats++;
+        }
+        used.add(e.clip);
+        c.start = e.start;
+        c.dur = e.dur;
+        if (hasSource(c) && !clipTimeRemap(c) && !clipLoopSpan(c)) c.in = ins[e.clip] + e.offset * clipRate(c);
+        if (e.dur > avail[e.clip] - e.offset + 1e-3) loops++;
+        return c;
+      });
+      dropped += orig.length - used.size;
+      shots += plan.length;
+    }
+    if (merged) removeEmptyTracks(comp);
+    ensureDur(comp);
+  });
+  saveBeatEditSettings(s);
+
+  ui.step('rebuild', 'Rebuilding the timeline', 0.45, `${shots} clips`);
+  await paint();
+  const jobBefore = audioDriveJob;
+  setTime(Math.min(tCur, lastFrame(comp)));
+  onModelChange({ structural: true });
+
+  // Audio-reactive effects listen to the mix, and re-cut video clips carry
+  // their own sound: when the edit changed it, the drivers re-analyze it —
+  // the one step here that takes real time. It runs on its own either way;
+  // the panel can let go of it and leave the readout to the status line.
+  if (audioDriveJob && audioDriveJob !== jobBefore) {
+    ui.action('Continue in background', () => ui.close());
+    const show = () => {
+      const p = audioDrive.progress;
+      ui.step('audio', 'Re-analyzing audio for audio-reactive effects',
+        0.6 + 0.4 * (p?.frac ?? 0), p?.text ?? 'the edit changed the sound the drivers hear');
+    };
+    show();
+    const poll = setInterval(show, 100);
+    try { await audioDriveJob; } finally { clearInterval(poll); }
+  }
+  ui.step('done', 'Done', 1);
+  await paint();
+
+  const strat = EDIT_STRATEGIES.find((x) => x.id === s.strategy)?.label ?? s.strategy;
+  const notes = [
+    merged && `${merged + 1} tracks combined into one`,
+    repeats && `${repeats} repeats to fill the song`,
+    dropped && `${dropped} clips past the song’s end removed`,
+    loops && `${loops} shots longer than their footage (they loop)`,
+    ctx.skipped.length && `left alone: ${ctx.skipped.join(', ')}`,
+  ].filter(Boolean);
+  const nTracks = plans.filter((p) => p.plan.length).length;
+  setStatus(`cut to the beat: ${shots} shots on ${nTracks} track${nTracks === 1 ? '' : 's'} · ${strat}` +
+    `${notes.length ? ` · ${notes.join(' · ')}` : ''} · Ctrl+Z undoes it`);
+  return true;
+}
+
+/** The toolbar's ♩✂: the dialog, or (`again`) straight to the last settings. */
+function beatEditAction({ again = false } = {}) {
+  if (beatEditBusy) { setStatus('cut to the beat is already running'); return; }
+  if (again) { applyBeatEdit(beatEditSettings()); return; }
+  openBeatEditDialog();
+}
+
+function openBeatEditDialog() {
+  const ctx = beatEditContext();
+  if (ctx.error) { setStatus(ctx.error); return; }
+  document.querySelector('.modal-wrap')?.remove();
+  const s = beatEditSettings();
+  const hasHits = ctx.hits.length > 0;
+  if (!hasHits && s.strategy === 'music') s.strategy = DEFAULT_STRATEGY;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = `
+    <div class="modal beat-edit">
+      <h3>Cut to the beat</h3>
+      <p class="retime-hint be-source"></p>
+      <div class="be-label">Allowed lengths</div>
+      <div class="be-lengths">${EDIT_LENGTHS.map((l) =>
+    `<button type="button" class="btn be-len" data-id="${l.id}">${l.label}</button>`).join('')}</div>
+      <div class="be-label">How each clip gets its length</div>
+      <div class="be-strategies">${EDIT_STRATEGIES.map((x) => `
+        <label class="retime-check be-strat${x.id === 'music' && !hasHits ? ' disabled' : ''}">
+          <input type="radio" name="be-strat" value="${x.id}"${x.id === 'music' && !hasHits ? ' disabled' : ''}>
+          <span><b>${x.label}</b><small>${x.id === 'music' && !hasHits ? 'needs drum hits — re-analyze the snap track' : x.hint}</small></span>
+        </label>`).join('')}</div>
+      <label class="retime-check"><input id="be-pull" type="checkbox"${hasHits ? '' : ' disabled'}>
+        <span>Land cuts on kick &amp; snare hits${hasHits ? '' : ' (re-analyze for drum hits)'}</span></label>
+      <label class="retime-check"><input id="be-combine" type="checkbox">
+        <span>Combine into one sequence — every picture clip on one track, in timeline order</span></label>
+      <label class="retime-check"><input id="be-fill" type="checkbox">
+        <span>Fill the song — repeat the clips until the music ends</span></label>
+      <label>Start at <select id="be-start">
+        <option value="clip">each track’s first clip (nearest bar)</option>
+        <option value="song">the song’s first bar</option>
+      </select></label>
+      <p class="retime-hint be-summary"></p>
+      <div class="modal-actions">
+        <span style="flex:1"></span>
+        <button class="btn" id="be-cancel">Cancel</button>
+        <button class="btn" id="be-apply">Cut to beat</button>
+      </div>
+    </div>`;
+  document.body.appendChild(wrap);
+  wrap.querySelector('.be-source').textContent = `${ctx.snap.name} · ${gridSummary(comp.grid)}`;
+
+  const lenBtns = [...wrap.querySelectorAll('.be-len')];
+  const pull = wrap.querySelector('#be-pull');
+  const fill = wrap.querySelector('#be-fill');
+  const combine = wrap.querySelector('#be-combine');
+  const start = wrap.querySelector('#be-start');
+  const summary = wrap.querySelector('.be-summary');
+  const applyBtn = wrap.querySelector('#be-apply');
+  const read = () => ({
+    lengths: lenBtns.filter((b) => b.classList.contains('active')).map((b) => b.dataset.id),
+    strategy: wrap.querySelector('input[name=be-strat]:checked')?.value ?? DEFAULT_STRATEGY,
+    pull: pull.checked,
+    fill: fill.checked,
+    combine: combine.checked,
+    start: start.value,
+  });
+  const refresh = () => {
+    const cur = read();
+    applyBtn.disabled = !cur.lengths.length || !ctx.tracks.length;
+    const nClips = ctx.tracks.reduce((n, t) => n + t.clips.length, 0);
+    const parts = [];
+    if (!ctx.tracks.length) parts.push('no picture tracks to re-edit');
+    else if (!cur.lengths.length) parts.push('tick at least one length');
+    else {
+      // A dry run (a fixed seed: a shuffle's count changes from run to run).
+      const plans = planBeatEditTracks(ctx, cur, 1);
+      const shots = plans.reduce((n, p) => n + p.plan.length, 0);
+      const end = Math.max(...plans.map((p) => (p.plan.length ? p.plan.at(-1).start + p.plan.at(-1).dur : 0)));
+      const nt = ctx.tracks.length;
+      parts.push(`${nClips} clip${nClips === 1 ? '' : 's'} on ${nt} track${nt === 1 ? '' : 's'} → ${cur.strategy === 'random' ? '~' : ''}${shots} shots` +
+        `${cur.combine && nt > 1 ? ' on one track' : ''}, ending ${fmtTimecode(end, comp.fps)}`);
+    }
+    if (ctx.skipped.length) parts.push(`left alone: ${ctx.skipped.join(', ')}`);
+    summary.textContent = parts.join(' · ');
+  };
+
+  for (const b of lenBtns) {
+    b.classList.toggle('active', s.lengths.includes(b.dataset.id));
+    b.addEventListener('click', () => { b.classList.toggle('active'); refresh(); });
+  }
+  const radio = wrap.querySelector(`input[name=be-strat][value="${s.strategy}"]`);
+  if (radio) radio.checked = true;
+  pull.checked = s.pull && hasHits;
+  fill.checked = s.fill;
+  combine.checked = s.combine;
+  start.value = s.start;
+  wrap.addEventListener('change', refresh);
+  start.addEventListener('keydown', (e) => e.stopPropagation());
+  refresh();
+
+  const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey); };
+  const apply = () => {
+    const cur = read();
+    if (!cur.lengths.length || !ctx.tracks.length) return;
+    close();
+    applyBeatEdit(cur);
+  };
+  const onKey = (e) => {
+    if (e.key !== 'Escape' && e.key !== 'Enter') return;
+    e.stopPropagation();
+    if (e.key === 'Escape') close();
+    else apply();
+  };
+  document.addEventListener('keydown', onKey);
+  wrap.addEventListener('pointerdown', (e) => { if (e.target === wrap) close(); });
+  wrap.querySelector('#be-cancel').addEventListener('click', close);
+  applyBtn.addEventListener('click', apply);
+  applyBtn.focus();
 }
 
 /* =====================================================================
@@ -11079,6 +11609,9 @@ let inspScrollClipId = null;
 
 function renderInspector() {
   if (!timeline) return;
+  // The sidebar's other mode: every refresh the inspector gets (selection,
+  // edits, undo) refreshes the colour panel instead while it is showing.
+  if (sidebarMode === 'color') { renderColorPanel(); return; }
   inspLive.length = 0;
   inspWidgets.length = 0;
   inspRows.clear();
@@ -11242,6 +11775,455 @@ function renderInspector() {
   // so a panel that shrank — a section folded, an effect removed — lands as
   // far down as it can rather than jumping).
   inspectorEl.scrollTop = keepScroll;
+}
+
+/* =====================================================================
+ * Colour panel — the sidebar's second mode: a whole track's grade.
+ *
+ * Picks a picture track (the focused clip's, or one chosen in the panel),
+ * and edits its `track.grade` (color-grade.js): four colour wheels (lift,
+ * gamma, gain, offset — dot = colour push on the vectorscope's axes, slider
+ * = level), the primaries, and a LUT. Drags edit the model live (the
+ * preview reads the grade every frame) inside ONE undo step; the panel
+ * re-renders when the gesture ends.
+ * =================================================================== */
+
+function setSidebarMode(mode) {
+  sidebarMode = mode === 'color' ? 'color' : 'inspect';
+  try { localStorage.setItem(SIDEBAR_KEY, sidebarMode); } catch { /* per-browser only */ }
+  applySidebarMode();
+  renderInspector();
+}
+
+function applySidebarMode() {
+  const color = sidebarMode === 'color';
+  $('add-section').hidden = color;
+  inspectorEl.hidden = color;
+  colorPanelEl.hidden = !color;
+  for (const b of document.querySelectorAll('#panel-tabs .panel-tab')) {
+    const on = b.dataset.mode === sidebarMode;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  }
+}
+for (const b of document.querySelectorAll('#panel-tabs .panel-tab'))
+  b.addEventListener('click', () => setSidebarMode(b.dataset.mode));
+applySidebarMode();
+
+/** Tracks a grade can go on: any track holding a picture (media) clip. */
+const pictureTracks = () => comp.tracks.filter((t) => t.clips.some((c) => c.kind === 'media'));
+
+/** The track the panel edits: the one picked in it, else the focused
+ * clip's, else the first picture track. */
+function colorTarget(tracks) {
+  if (colorPick && tracks.includes(colorPick)) return colorPick;
+  const focus = ensureFocusedLayer();
+  const own = focus && findClip(comp, focus.id)?.track;
+  return own && tracks.includes(own) ? own : tracks[0];
+}
+
+/** Edit a track's grade inside one undo step: `begin` at pointerdown, live
+ * `set`s while dragging, `end` commits and refreshes the panel. Keyboard
+ * changes (no pointerdown) open the step on their first `set`. */
+function gradeGesture(track) {
+  let open = false;
+  return {
+    begin() { if (!open) { history.begin(comp); open = true; } },
+    set(fn) {
+      this.begin();
+      fn(track.grade ??= newGrade());
+      noteActivity();
+    },
+    end() {
+      if (!open) return;
+      open = false;
+      history.commit(comp);
+      onModelChange({ structural: false });
+    },
+  };
+}
+
+/** One undoable grade change, applied at once. */
+function editGrade(track, fn, { structural = false } = {}) {
+  history.record(comp, () => fn(track.grade ??= newGrade()));
+  onModelChange({ structural });
+}
+
+function renderColorPanel() {
+  const keepScroll = colorPanelEl.scrollTop;
+  colorPanelEl.replaceChildren();
+  const tracks = pictureTracks();
+  if (!tracks.length) {
+    const p = document.createElement('div');
+    p.className = 'insp-empty';
+    p.innerHTML = '<p>No picture tracks to grade yet.</p><p class="hint">Import a video or image — its track gets a grade here, and every clip on that track takes it.</p>';
+    colorPanelEl.appendChild(p);
+    return;
+  }
+  const track = colorTarget(tracks);
+  const g = track.grade ?? newGrade();
+  const nClips = track.clips.filter((c) => c.kind === 'media').length;
+
+  /* -- header: which track, on/off, compare, reset, copy -- */
+  const head = document.createElement('div');
+  head.className = 'cg-head';
+  const sel = document.createElement('select');
+  sel.className = 'cg-track';
+  sel.title = 'the track to grade — every clip on it takes the grade';
+  tracks.forEach((t, i) => {
+    const o = document.createElement('option');
+    o.value = String(i);
+    o.textContent = `${t.name}${trackGrade(t) ? '  ◐' : ''}`;
+    sel.appendChild(o);
+  });
+  sel.value = String(tracks.indexOf(track));
+  sel.addEventListener('change', () => { colorPick = tracks[+sel.value]; renderColorPanel(); });
+  const on = document.createElement('label');
+  on.className = 'insp-enable';
+  on.title = 'switch this track’s grade off without losing it';
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.checked = g.enabled !== false;
+  cb.addEventListener('change', () => editGrade(track, (gr) => { gr.enabled = cb.checked; }, { structural: true }));
+  on.append(cb, 'on');
+  const compare = document.createElement('button');
+  compare.className = 'btn cg-compare';
+  compare.textContent = '◐ compare';
+  compare.title = 'hold to see every track ungraded';
+  const hold = (v) => () => { gradeCompare = v; compare.classList.toggle('active', v); noteActivity(); };
+  compare.addEventListener('pointerdown', hold(true));
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) compare.addEventListener(ev, hold(false));
+  head.append(sel, on, compare);
+  colorPanelEl.appendChild(head);
+
+  const sub = document.createElement('div');
+  sub.className = 'insp-src';
+  sub.textContent = `${nClips} clip${nClips === 1 ? '' : 's'} on this track · ${trackGrade(track) ? 'graded' : g.enabled === false ? 'grade off' : 'neutral'}`
+    + ' · applied before each clip’s own effects';
+  colorPanelEl.appendChild(sub);
+
+  const actions = document.createElement('div');
+  actions.className = 'cg-actions';
+  const reset = secBtn('↺ Reset', 'every control back to neutral (keeps the LUT library)', () =>
+    editGrade(track, (gr) => resetGradePart(gr, 'all'), { structural: true }));
+  const copy = secBtn('Copy to all tracks', 'give every other picture track this exact grade', () => {
+    const others = tracks.filter((t) => t !== track);
+    if (!others.length) { setStatus('no other picture tracks'); return; }
+    history.record(comp, () => { for (const t of others) t.grade = structuredClone(track.grade ?? newGrade()); });
+    onModelChange({ structural: true });
+    setStatus(`grade copied to ${others.length} track${others.length === 1 ? '' : 's'}`);
+  });
+  actions.append(reset, copy);
+  colorPanelEl.appendChild(actions);
+
+  /* -- the four wheels -- */
+  {
+    const { sec, body } = inspSection('cg-wheels', 'Color wheels', { hint: 'drag the dot · double-click resets' });
+    const grid = document.createElement('div');
+    grid.className = 'cg-wheel-grid';
+    for (const w of GRADE_WHEELS) grid.appendChild(colorWheel(track, g, w));
+    body.appendChild(grid);
+    colorPanelEl.appendChild(sec);
+  }
+
+  /* -- primaries -- */
+  {
+    const { sec, body } = inspSection('cg-primaries', 'Primaries', { hint: 'double-click a name resets it' });
+    for (const p of GRADE_PRIMARIES) body.appendChild(gradeSlider(track, g, p));
+    colorPanelEl.appendChild(sec);
+  }
+
+  /* -- LUT -- */
+  colorPanelEl.appendChild(lutSection(track, g));
+
+  colorPanelEl.scrollTop = keepScroll;
+}
+
+/**
+ * One slider row of the colour panel: name (double-click resets to `def`),
+ * range, number, unit. `write(grade, v)` applies a value; slider drags are
+ * one undo step (live while dragging), typed numbers one each.
+ */
+function cgSlider(track, { label, hint, min, max, step, def, unit, value, write }) {
+  const row = document.createElement('div');
+  row.className = 'cg-row';
+  row.title = hint ?? '';
+  const name = document.createElement('span');
+  name.className = 'cg-name';
+  name.textContent = label;
+  name.addEventListener('dblclick', () => editGrade(track, (gr) => write(gr, def)));
+  const range = document.createElement('input');
+  range.type = 'range';
+  range.min = String(min); range.max = String(max); range.step = String(step);
+  range.value = String(value);
+  const num = document.createElement('input');
+  num.type = 'number';
+  num.className = 'cg-num';
+  num.min = range.min; num.max = range.max; num.step = range.step;
+  const digits = step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : 3;
+  num.value = (+value).toFixed(digits);
+  row.classList.toggle('changed', Math.abs(value - def) > 1e-6);
+  const gest = gradeGesture(track);
+  range.addEventListener('pointerdown', () => gest.begin());
+  range.addEventListener('input', () => {
+    const v = parseFloat(range.value);
+    gest.set((gr) => write(gr, v));
+    num.value = v.toFixed(digits);
+  });
+  range.addEventListener('change', () => gest.end());
+  num.addEventListener('keydown', (e) => e.stopPropagation());
+  num.addEventListener('change', () => {
+    const v = clamp(parseFloat(num.value), min, max);
+    if (Number.isFinite(v)) editGrade(track, (gr) => write(gr, v));
+  });
+  const u = document.createElement('span');
+  u.className = 'cg-unit';
+  u.textContent = unit ?? '';
+  row.append(name, range, num, u);
+  return row;
+}
+
+/** A primary's row. */
+function gradeSlider(track, g, p) {
+  return cgSlider(track, {
+    ...p, value: Number.isFinite(g[p.key]) ? g[p.key] : p.def,
+    write: (gr, v) => { gr[p.key] = v; },
+  });
+}
+
+/** A colour wheel: the dot pushes colour (Cb/Cr), the slider the level;
+ * the readout is the per-channel value the shader gets. */
+function colorWheel(track, g, w) {
+  const v = g[w.key] ?? { x: 0, y: 0, m: 0 };
+  const box = document.createElement('div');
+  box.className = 'cg-wheel';
+  box.title = w.hint;
+  const label = document.createElement('div');
+  label.className = 'cg-wheel-label';
+  label.textContent = w.label;
+  const cv = document.createElement('canvas');
+  const SIZE = 72;
+  const dpr = devicePixelRatio || 1;
+  cv.width = cv.height = Math.round(SIZE * dpr);
+  cv.style.width = cv.style.height = `${SIZE}px`;
+  const readout = document.createElement('div');
+  readout.className = 'cg-wheel-read';
+  const cur = { ...v };
+
+  const draw = () => {
+    const c = cv.getContext('2d');
+    const R = (SIZE / 2 - 3) * dpr, cx = cv.width / 2, cy = cv.height / 2;
+    c.clearRect(0, 0, cv.width, cv.height);
+    // the hue ring: each direction painted the colour it pushes toward
+    for (let a = 0; a < 360; a += 3) {
+      const t0 = (a * Math.PI) / 180, t1 = ((a + 3.5) * Math.PI) / 180;
+      c.beginPath();
+      c.arc(cx, cy, R, -t1, -t0);   // y up on the wheel, down on canvas
+      c.arc(cx, cy, R * 0.86, -t0, -t1, true);
+      c.closePath();
+      c.fillStyle = wheelHueColor(t0 + 0.03, 0.55);
+      c.fill();
+    }
+    const disk = c.createRadialGradient(cx, cy, 0, cx, cy, R * 0.86);
+    disk.addColorStop(0, '#2a2d33');
+    disk.addColorStop(1, '#1a1c20');
+    c.beginPath(); c.arc(cx, cy, R * 0.86, 0, Math.PI * 2); c.fillStyle = disk; c.fill();
+    c.strokeStyle = 'rgba(255,255,255,0.12)';
+    c.lineWidth = dpr;
+    c.beginPath(); c.moveTo(cx - R * 0.86, cy); c.lineTo(cx + R * 0.86, cy); c.moveTo(cx, cy - R * 0.86); c.lineTo(cx, cy + R * 0.86); c.stroke();
+    // the dot
+    const px = cx + cur.x * R * 0.86, py = cy - cur.y * R * 0.86;
+    const off = Math.hypot(cur.x, cur.y) > 1e-3;
+    if (off) { c.strokeStyle = 'rgba(255,255,255,0.35)'; c.beginPath(); c.moveTo(cx, cy); c.lineTo(px, py); c.stroke(); }
+    c.beginPath(); c.arc(px, py, 4.5 * dpr, 0, Math.PI * 2);
+    c.fillStyle = off ? wheelHueColor(Math.atan2(cur.y, cur.x), 0.7) : '#d8dbe0';
+    c.fill();
+    c.lineWidth = 1.5 * dpr; c.strokeStyle = '#fff'; c.stroke();
+    // readout: what the shader gets for this wheel
+    const u = gradeUniforms({ ...g, [w.key]: cur });
+    readout.textContent = ['r', 'g', 'b'].map((ch) => u[`${w.key}_${ch}`].toFixed(2)).join('  ');
+  };
+
+  const gest = gradeGesture(track);
+  let drag = null;
+  const toWheel = (e) => {
+    const r = cv.getBoundingClientRect();
+    const R = (SIZE / 2 - 3) * 0.86;
+    return { x: (e.clientX - r.left - SIZE / 2) / R, y: -(e.clientY - r.top - SIZE / 2) / R };
+  };
+  const clampDisk = (p) => { const d = Math.hypot(p.x, p.y); return d > 1 ? { x: p.x / d, y: p.y / d } : p; };
+  cv.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    cv.setPointerCapture(e.pointerId);
+    gest.begin();
+    // Grab the dot where it is (relative drag): Shift moves it finely.
+    drag = { p0: toWheel(e), x0: cur.x, y0: cur.y };
+  });
+  cv.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const p = toWheel(e);
+    const k = e.shiftKey ? 0.2 : 1;
+    const q = clampDisk({ x: drag.x0 + (p.x - drag.p0.x) * k, y: drag.y0 + (p.y - drag.p0.y) * k });
+    cur.x = q.x; cur.y = q.y;
+    gest.set((gr) => { gr[w.key] = { ...(gr[w.key] ?? {}), x: cur.x, y: cur.y, m: cur.m }; });
+    draw();
+  });
+  const up = () => { if (drag) { drag = null; gest.end(); } };
+  cv.addEventListener('pointerup', up);
+  cv.addEventListener('pointercancel', up);
+  cv.addEventListener('dblclick', () => editGrade(track, (gr) => { gr[w.key] = { ...(gr[w.key] ?? {}), x: 0, y: 0, m: gr[w.key]?.m ?? 0 }; }));
+
+  const master = document.createElement('input');
+  master.type = 'range';
+  master.min = '-1'; master.max = '1'; master.step = '0.005';
+  master.value = String(cur.m ?? 0);
+  master.className = 'cg-master';
+  master.title = `${w.label} level — double-click resets`;
+  const mg = gradeGesture(track);
+  master.addEventListener('pointerdown', () => mg.begin());
+  master.addEventListener('input', () => {
+    cur.m = parseFloat(master.value);
+    mg.set((gr) => { gr[w.key] = { ...(gr[w.key] ?? {}), x: cur.x, y: cur.y, m: cur.m }; });
+    draw();
+  });
+  master.addEventListener('change', () => mg.end());
+  master.addEventListener('dblclick', () => editGrade(track, (gr) => { gr[w.key] = { ...(gr[w.key] ?? {}), m: 0 }; }));
+
+  box.classList.toggle('changed', Math.hypot(cur.x, cur.y) > 1e-3 || Math.abs(cur.m) > 1e-3);
+  box.append(label, cv, master, readout);
+  draw();
+  return box;
+}
+
+/** LUT: load a .cube (or pick one already in the project), how much of it,
+ * and whether it runs before the grade (an input / log conversion) or
+ * after it (a creative look). */
+function lutSection(track, g) {
+  const luts = comp.luts ?? {};
+  const cur = g.lut?.id && luts[g.lut.id] ? g.lut : null;
+  const file = document.createElement('input');
+  file.type = 'file';
+  file.accept = '.cube';
+  file.hidden = true;
+  file.addEventListener('change', () => {
+    if (file.files[0]) loadCubeFile(file.files[0], track);
+    file.value = '';
+  });
+  const { sec, body } = inspSection('cg-lut', 'LUT', {
+    hint: cur ? `${luts[cur.id].name} · ${luts[cur.id].size}³` : '.cube — drop one here',
+    actions: [secBtn('Load .cube…', 'load a 3D (or 1D) .cube LUT onto this track', () => file.click())],
+  });
+  body.appendChild(file);
+
+  const pick = document.createElement('select');
+  pick.title = 'LUTs in this project — any track can use any of them';
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = 'none';
+  pick.appendChild(none);
+  for (const [id, l] of Object.entries(luts)) {
+    const o = document.createElement('option');
+    o.value = id;
+    o.textContent = `${l.name} (${l.size}³)`;
+    pick.appendChild(o);
+  }
+  pick.value = cur?.id ?? '';
+  pick.addEventListener('change', () => editGrade(track, (gr) => {
+    gr.lut = pick.value ? { id: pick.value, mix: gr.lut?.mix ?? 1, order: gr.lut?.order ?? 'post' } : null;
+  }, { structural: true }));
+  const row = document.createElement('div');
+  row.className = 'cg-row';
+  const nm = document.createElement('span');
+  nm.className = 'cg-name';
+  nm.textContent = 'LUT';
+  row.append(nm, pick);
+  if (cur) {
+    const del = document.createElement('button');
+    del.className = 'tl-mini';
+    del.textContent = '✕';
+    del.title = 'remove this LUT from the project (every track using it lets go)';
+    del.addEventListener('click', () => {
+      const id = cur.id;
+      history.record(comp, () => {
+        delete comp.luts[id];
+        for (const t of comp.tracks) if (t.grade?.lut?.id === id) t.grade.lut = null;
+      });
+      lutBitmaps.delete(id);
+      onModelChange({ structural: true });
+    });
+    row.appendChild(del);
+  }
+  body.appendChild(row);
+
+  if (cur) {
+    body.appendChild(cgSlider(track, {
+      label: 'Mix', hint: 'how much of the LUT shows', min: 0, max: 100, step: 1, def: 100, unit: '%',
+      value: Math.round((cur.mix ?? 1) * 100),
+      write: (gr, v) => { if (gr.lut) gr.lut.mix = clamp(v / 100, 0, 1); },
+    }));
+
+    const order = document.createElement('select');
+    for (const [v, t] of [['post', 'after the grade — a creative look'], ['pre', 'before the grade — input / log conversion']]) {
+      const o = document.createElement('option');
+      o.value = v; o.textContent = t;
+      order.appendChild(o);
+    }
+    order.value = cur.order === 'pre' ? 'pre' : 'post';
+    order.title = 'a log-to-Rec.709 LUT belongs before the grade; a film look after it';
+    order.addEventListener('change', () => editGrade(track, (gr) => { if (gr.lut) gr.lut.order = order.value; }));
+    const orow = document.createElement('div');
+    orow.className = 'cg-row';
+    orow.append(Object.assign(document.createElement('span'), { className: 'cg-name', textContent: 'Apply' }), order);
+    body.appendChild(orow);
+    if (lutBitmaps.get(cur.id) === 'error') {
+      const warn = document.createElement('div');
+      warn.className = 'insp-note';
+      warn.textContent = 'this LUT’s image failed to decode — load the .cube again';
+      body.appendChild(warn);
+    }
+  }
+
+  // Drop a .cube anywhere on the section.
+  sec.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); sec.classList.add('drop'); });
+  sec.addEventListener('dragleave', () => sec.classList.remove('drop'));
+  sec.addEventListener('drop', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    sec.classList.remove('drop');
+    const f = [...e.dataTransfer.files].find((x) => /\.cube$/i.test(x.name));
+    if (f) loadCubeFile(f, track);
+    else setStatus('drop a .cube LUT file');
+  });
+  return sec;
+}
+
+/** Read a .cube, turn it into the GPU strip (a PNG in the project, so it
+ * saves and undoes with everything else), and put it on the track. */
+async function loadCubeFile(file, track) {
+  try {
+    setStatus(`loading LUT ${file.name}…`);
+    const lut = parseCube(await file.text());
+    const strip = lutToStrip(lut);
+    const cv = document.createElement('canvas');
+    cv.width = strip.width;
+    cv.height = strip.height;
+    cv.getContext('2d').putImageData(new ImageData(strip.rgba, strip.width, strip.height), 0, 0);
+    const dataURL = cv.toDataURL('image/png');
+    const id = uid('lut');
+    const name = lut.title || file.name.replace(/\.cube$/i, '');
+    history.record(comp, () => {
+      (comp.luts ??= {})[id] = { name, size: strip.size, dataURL };
+      const g = (track.grade ??= newGrade());
+      g.lut = { id, mix: 1, order: g.lut?.order ?? 'post' };
+      g.enabled = true;
+    });
+    onModelChange({ structural: true });
+    setStatus(`LUT ${name} on ${track.name} — ${lut.kind === '1d' ? `1D (${lut.size}) expanded to ${strip.size}³` : `${lut.size}³${strip.size !== lut.size ? ` resampled to ${strip.size}³` : ''}`}`);
+  } catch (e) {
+    console.warn('slangfx: LUT load failed:', e);
+    setStatus(`couldn’t load ${file.name}: ${e?.message ?? e}`);
+  }
 }
 
 /* ---- inspector sections ----------------------------------------------
@@ -11531,6 +12513,7 @@ function snapGridSection(clip) {
   const g = mine ? comp.grid : null;
   const actions = [];
   if (mine) {
+    actions.push(secBtn('Cut to beat…', 're-edit every picture track onto this beat grid', () => openBeatEditDialog()));
     actions.push(secBtn('Re-analyze', 'detect tempo and bar line again', () => setSnapTrack(clip)));
     actions.push(secBtn('Remove', 'stop using this clip as the snap track', clearSnapTrack));
   } else {
@@ -11719,6 +12702,69 @@ function renderEffectStack(clip) {
   // effect deliberately with a mask, which is the tool for it.
 }
 
+/** A drop on + Layer lifts the effects onto a new adjustment immediately
+ * above their source. The track insertion and transfer undo together. */
+function moveClipEffects(source, effects, target) {
+  const from = findClip(comp, source.id);
+  if (from?.clip !== source || !effects.length || history.open ||
+      effects.some(effect => !effectsOf(source).includes(effect))) return;
+  const audio = isAudioEffect(effects[0]);
+  if (target) {
+    if (target === source || findClip(comp, target.id)?.clip !== target ||
+        !(audio ? clipTakesAudioFx(target) : clipTakesVisualFx(target))) return;
+  } else if (audio) return;
+
+  const dest = target ?? newFxClip(null, source.start, source.dur);
+  history.record(comp, () => {
+    if (!target) {
+      const track = newTrack(dest.name);
+      track.clips.push(dest);
+      comp.tracks.splice(comp.tracks.indexOf(from.track), 0, track);
+    }
+    source.effects = effectsOf(source).filter(effect => !effects.includes(effect));
+    (dest.effects ??= []).push(...effects);
+    // A full-length adjustment can start before the footage. Preserve
+    // timeline sync when lifting onto it or bringing the effects back.
+    // Between unrelated clips keep timing relative to the start instead.
+    const covers = (a, b) => a.kind === 'fx' && a.start <= b.start && clipEnd(a) >= clipEnd(b);
+    const offset = dest.start - source.start;
+    if (offset && (covers(dest, source) || covers(source, dest))) {
+      for (const effect of effects) for (const prop of Object.values(effect.params ?? {})) {
+        for (const key of prop.keys ?? []) key.t -= offset;
+        const d = prop.driver;
+        if (d && d.source !== 'audio' && d.source !== 'track')
+          d.phase = (d.phase ?? 0) + offset * (d.freq ?? 0);
+      }
+    }
+  });
+  collapsedSections.delete(audio ? 'audio' : 'visual');
+  timeline.selectClip(dest.id);
+  onModelChange({ structural: true });
+  setStatus(`moved ${effects.length === 1 ? effects[0].name : effects.length + ' effects'} to ${dest.name}`);
+}
+
+function effectGrip(clip, effects, badge = '') {
+  const audio = isAudioEffect(effects[0]);
+  const grip = document.createElement('span');
+  grip.className = 'fx-grip' + (badge ? ' fx-badge' : ' fx-stack-grip');
+  grip.textContent = badge || 'Move all';
+  const what = badge ? effects[0].name : 'all ' + (audio ? 'audio' : 'visual') + ' effects';
+  grip.title = audio ? `Drag ${what} to another clip with sound`
+    : `Drag ${what} to a timeline clip or ＋ Layer for a new adjustment layer`;
+  grip.draggable = true;
+  grip.addEventListener('click', e => e.stopPropagation());
+  grip.addEventListener('dragstart', e => {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('application/x-lowkey-effects', JSON.stringify(effects.map(f => f.id)));
+    const row = grip.closest('.fx-entry-head');
+    if (row) e.dataTransfer.setDragImage(row, e.clientX - row.getBoundingClientRect().left, row.offsetHeight / 2);
+    timeline.beginEffectDrag(grip,
+      target => target !== clip && (audio ? clipTakesAudioFx(target) : !target || clipTakesVisualFx(target)),
+      target => moveClipEffects(clip, effects, target));
+  });
+  return grip;
+}
+
 function fxSection(clip, kind) {
   const audio = kind === 'audio';
   const effects = audio ? audioEffectsOf(clip) : visualEffectsOf(clip);
@@ -11735,7 +12781,7 @@ function fxSection(clip, kind) {
     hint: audio
       ? 'level + effects on this clip'
       : (clip.kind === 'fx' ? 'applied to every layer below' : 'this clip only'),
-    actions: [add],
+    actions: effects.length > 1 ? [effectGrip(clip, effects), add] : [add],
   });
   if (collapsed) return sec;
 
@@ -11795,9 +12841,7 @@ function effectRow(clip, effect) {
     onModelChange({ structural: true });
   };
 
-  const badge = document.createElement('span');
-  badge.className = 'fx-badge';
-  badge.textContent = audio ? '♪' : effect.fxKind === 'custom' ? '✎' : 'ƒx';
+  const badge = effectGrip(clip, [effect], audio ? '♪' : effect.fxKind === 'custom' ? '✎' : 'ƒx');
 
   const name = document.createElement('input');
   name.className = 'fx-name';
