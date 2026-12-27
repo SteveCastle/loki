@@ -2232,7 +2232,7 @@ const timelineHost = {
   toggleAnim,
   toggleKey,
   onModelChange,
-  onSelect: () => { focusIsFallback = false; colorPick = null; renderInspector(); },
+  onSelect: () => { focusIsFallback = false; pickedTitle = null; colorPick = null; renderInspector(); },
   trackGraded: (track) => !!trackGrade(track),
   openColor: (trackIdx) => { colorPick = comp.tracks[trackIdx] ?? null; setSidebarMode('color'); },
   isFallbackSelection: () => focusIsFallback,
@@ -7837,19 +7837,80 @@ function updateTrackNull() {
  * focus is not something the user pointed at, so it gets no gizmo. */
 let focusIsFallback = false;
 
+// A title is a Stamp in a clip's effect stack. Keep its shader parameters
+// as the only source of truth, including for projects saved before handles.
+let pickedTitle = null;
+
+function titleTarget(clip, effect) {
+  if (effect.path !== STAMP_PRESET_PATH || effect.enabled === false ||
+      effect.overlay?.Stamp?.kind !== 'text') return null;
+  const spec = fxSpecs.get(effect.id);
+  const texture = spec?.textureOverrides?.Stamp;
+  const meta = spec?.runtime?.paramMeta ?? paramMetaCache.get(effect.id);
+  if (!texture?.width || !Array.isArray(meta) || !meta.some(m => m.name === 'stretch_st')) return null;
+  // At 100% the stamp spans the frame width. Its height follows the
+  // rendered text canvas (including outline and padding).
+  const asset = { w: comp.width, h: comp.width * texture.height / texture.width };
+  return { clip, effect, asset, meta };
+}
+
+function mediaTarget(clip) {
+  const asset = assets.get(clip.assetId);
+  return asset?.ready ? { clip, asset } : null;
+}
+
+// Both kinds expose a centre in comp pixels, percent scales and degrees.
+// Draw and pick at driven values; edit the underlying keys during a drag.
+function gizmoTransform({ clip, effect, meta }, driven = true) {
+  const tc = tCur - clip.start;
+  const read = prop => driven ? drivenEval(prop, tc, tCur) : evalProp(prop, tc);
+  if (!effect) {
+    const p = clip.props;
+    return { x: read(p.x), y: read(p.y), scaleX: read(p.scaleX), scaleY: read(p.scaleY), rot: read(p.rot) };
+  }
+  const param = name => {
+    const m = meta.find(item => item.name === name);
+    const prop = effect.params?.[name];
+    const v = prop ? read(prop) : m.default;
+    return name === 'rot_st' ? v : clamp(v, m.min, m.max);
+  };
+  const scaleX = param('size_st') * 100;
+  return {
+    x: param('pos_x') * comp.width, y: param('pos_y') * comp.height,
+    scaleX, scaleY: scaleX * param('stretch_st'), rot: param('rot_st'),
+  };
+}
+
+function setGizmoPosition(target, key, px, time) {
+  const { clip, effect } = target;
+  if (!effect) return setPropValueLive(clip, key, px, time);
+  const value = clamp(px / (key === 'x' ? comp.width : comp.height), 0, 1);
+  setPropValueLive(clip, effectPropKey(effect.id, 'pos_' + key), value, time);
+}
+
 function gizmoTarget() {
   const clip = timeline?.selectedClip;
   if (focusIsFallback) return null;
-  if (!clip || clip.kind !== 'media' || maskEdit) return null;
+  if (!clip || maskEdit) return null;
   // While a shape draw is armed the pointer belongs to the draw, not to the
   // selected layer's handles.
   if (shapeDraw) return null;
   if (splatNav) return null;   // the pointer flies the camera
   if (trackOf(comp, clip)?.hidden) return null;
-  const asset = assets.get(clip.assetId);
-  if (!asset?.ready) return null;
   if (tCur < clip.start || tCur >= clipEnd(clip)) return null;
-  return { clip, asset };
+  if (clip.kind === 'fx' && clip.enabled === false) return null;
+  const picked = pickedTitle && findEffect(clip, pickedTitle);
+  const title = picked && titleTarget(clip, picked);
+  if (title) return title;
+  if (clip.kind === 'media') return mediaTarget(clip);
+  if (clip.kind === 'fx') {
+    const effects = effectsOf(clip);
+    for (let i = effects.length - 1; i >= 0; i--) {
+      const target = titleTarget(clip, effects[i]);
+      if (target) return target;
+    }
+  }
+  return null;
 }
 
 /** Where the comp frame actually lands inside the canvas element.
@@ -7870,48 +7931,58 @@ function updateGizmo() {
   // Crop owns the viewport while it's open; a transform gizmo on a clip
   // that's about to be re-placed would only be in the way.
   if (crop) { gizmo.hidden = true; return; }
-  const tgt = !gzDrag ? gizmoTarget() : { clip: gzDrag.clip, asset: assets.get(gzDrag.clip.assetId) };
+  const tgt = gzDrag?.target ?? gizmoTarget();
   if (!tgt) { gizmo.hidden = true; return; }
-  const { clip, asset } = tgt;
-  const tc = tCur - clip.start;
+  const { asset } = tgt;
+  const transform = gizmoTransform(tgt);
   const d = canvasDisplayRect();
   const innerR = $('canvas-inner').getBoundingClientRect();
   // Where the layer IS (drivers included — a layer pinned to a tracker or
   // wobbled by an oscillator), not its base value. Drags still edit the
   // base; the driver's offset rides along.
-  const w = asset.w * Math.abs(shown(clip, 'scaleX', tc)) / 100 * d.s;
-  const h = asset.h * Math.abs(shown(clip, 'scaleY', tc)) / 100 * d.s;
-  const cx = d.left - innerR.left + shown(clip, 'x', tc) * d.s;
-  const cy = d.top - innerR.top + shown(clip, 'y', tc) * d.s;
+  const w = asset.w * Math.abs(transform.scaleX) / 100 * d.s;
+  const h = asset.h * Math.abs(transform.scaleY) / 100 * d.s;
+  const cx = d.left - innerR.left + transform.x * d.s;
+  const cy = d.top - innerR.top + transform.y * d.s;
   gizmo.style.left = `${cx - w / 2}px`;
   gizmo.style.top = `${cy - h / 2}px`;
   gizmo.style.width = `${w}px`;
   gizmo.style.height = `${h}px`;
-  gizmo.style.transform = `rotate(${shown(clip, 'rot', tc)}deg)`;
+  gizmo.style.transform = `rotate(${transform.rot}deg)`;
   gizmo.hidden = false;
-}
-
-/** A clip transform property as rendered at clip time tc: base keys plus
- * its driver (drawForClip's evaluation). */
-function shown(clip, key, tc) {
-  return drivenEval(clip.props[key], tc, clip.start + tc);
 }
 
 let gzDrag = null;
 
+// Capturing a transform press prevents the usual focus change. Commit
+// pending text/size edits before measuring or switching the selection.
+viewer.addEventListener('pointerdown', () => {
+  if (document.activeElement?.closest('.overlay-controls')) document.activeElement.blur();
+}, true);
+
 gizmo.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
+  // A selected background can cover the entire preview. Let an overlay
+  // above it take the press, but always honour an explicit resize handle.
+  if (!e.target.dataset.h) {
+    const hit = targetAtViewportPoint(e.clientX, e.clientY);
+    if (hit && (hit.effect || isShapeClip(hit.clip))) selectViewportTarget(hit);
+  }
+  startGizmoDrag(e);
+});
+
+function startGizmoDrag(e) {
   const tgt = gizmoTarget();
-  if (!tgt) return;
+  if (!tgt || gzDrag) return;
   e.preventDefault();
   e.stopPropagation();
   try { gizmo.setPointerCapture(e.pointerId); } catch {}
   const { clip } = tgt;
   const tc = tCur - clip.start;
   const d = canvasDisplayRect();
-  const rot = evalProp(clip.props.rot, tc) * Math.PI / 180;
-  const startX = evalProp(clip.props.x, tc);
-  const startY = evalProp(clip.props.y, tc);
+  const start = gizmoTransform(tgt, false);
+  const rot = start.rot * Math.PI / 180;
+  const { x: startX, y: startY, scaleX: startSX, scaleY: startSY } = start;
   // Pointer offset from the clip center, in unrotated comp pixels.
   const toLocal = (clientX, clientY) => {
     const px = (clientX - d.left) / d.s - startX;
@@ -7921,9 +7992,8 @@ gizmo.addEventListener('pointerdown', (e) => {
       px * Math.sin(-rot) + py * Math.cos(-rot),
     ];
   };
-  const startSX = evalProp(clip.props.scaleX, tc);
-  const startSY = evalProp(clip.props.scaleY, tc);
   gzDrag = {
+    target: tgt,
     clip,
     d,
     rot,
@@ -7944,7 +8014,7 @@ gizmo.addEventListener('pointerdown', (e) => {
     toLocal,
   };
   history.begin(comp);
-});
+}
 
 /* Alignment guides shown while a viewport drag snaps to the frame. */
 const guideV = document.createElement('div');
@@ -7969,10 +8039,8 @@ function snapAxisTargets(v, targets, thresh) {
 }
 
 function applyViewportSnap(g, nx, ny) {
-  const asset = assets.get(g.clip.assetId);
-  if (!asset?.w) return [nx, ny];
-  const w = asset.w * Math.abs(g.startSX) / 100;
-  const h = asset.h * Math.abs(g.startSY) / 100;
+  const w = g.aw * Math.abs(g.startSX) / 100;
+  const h = g.ah * Math.abs(g.startSY) / 100;
   const c = Math.abs(Math.cos(g.rot));
   const s = Math.abs(Math.sin(g.rot));
   const hw = (w * c + h * s) / 2;
@@ -8034,7 +8102,7 @@ function applyViewportSnap(g, nx, ny) {
 gizmo.addEventListener('pointermove', (e) => {
   if (!gzDrag) return;
   const g = gzDrag;
-  const live = (k, v) => setPropValueLive(g.clip, k, v, g.tFrozen);
+  const live = (k, v) => setGizmoPosition(g.target, k, v, g.tFrozen);
   if (!g.handle) {
     let nx = g.startX + (e.clientX - g.startClient[0]) / g.d.s;
     let ny = g.startY + (e.clientY - g.startClient[1]) / g.d.s;
@@ -8067,10 +8135,26 @@ gizmo.addEventListener('pointermove', (e) => {
     const f = Math.abs(fX - 1) >= Math.abs(fY - 1) ? fX : fY;
     fX = fY = f;
   }
-  const sx = Math.round(g.startSX * fX * 100) / 100;
-  const sy = Math.round(g.startSY * fY * 100) / 100;
-  if (doX) live('scaleX', sx);
-  if (doY) live('scaleY', sy);
+  let sx = Math.round(g.startSX * fX * 100) / 100;
+  let sy = Math.round(g.startSY * fY * 100) / 100;
+  if (g.target.effect) {
+    // Size controls both axes. Counteract the change in height on a
+    // horizontal resize, leaving a uniform resize on the Size track alone.
+    const set = (name, v) => {
+      const m = g.target.meta.find(item => item.name === name);
+      const value = clamp(v, m.min, m.max);
+      setPropValueLive(g.clip, effectPropKey(g.target.effect.id, name), value, g.tFrozen);
+      return value;
+    };
+    sx = doX ? 100 * set('size_st', sx / 100) : g.startSX;
+    if (fX !== fY || g.changedStretch) {
+      sy = sx * set('stretch_st', fX === fY ? g.startSY / g.startSX : sy / sx);
+      g.changedStretch = true;
+    } else sy = sx * g.startSY / g.startSX;
+  } else {
+    if (doX) setPropValueLive(g.clip, 'scaleX', sx, g.tFrozen);
+    if (doY) setPropValueLive(g.clip, 'scaleY', sy, g.tFrozen);
+  }
   if (ax || ay) {
     // Keep the anchor point fixed in comp space: as the box resizes, the
     // center slides away from the anchor along the rotated local axes.
@@ -8096,6 +8180,7 @@ function gzFinish() {
 }
 gizmo.addEventListener('pointerup', gzFinish);
 gizmo.addEventListener('pointercancel', gzFinish);
+gizmo.addEventListener('lostpointercapture', gzFinish);
 gizmo.addEventListener('dblclick', (e) => e.stopPropagation());
 
 /* Arrow keys nudge the selected layer one comp pixel (Shift = 10) while it
@@ -8120,11 +8205,11 @@ document.addEventListener('keydown', (e) => {
   if (!tgt) return;
   e.preventDefault();
   e.stopPropagation();
-  const { clip } = tgt;
+  const pos = gizmoTransform(tgt, false);
   const step = e.shiftKey ? 10 : 1;
   if (!nudging) { history.begin(comp); nudging = true; }
-  if (dx) setPropValueLive(clip, 'x', Math.round((valueAt(clip, 'x') + dx * step) * 100) / 100);
-  if (dy) setPropValueLive(clip, 'y', Math.round((valueAt(clip, 'y') + dy * step) * 100) / 100);
+  if (dx) setGizmoPosition(tgt, 'x', Math.round((pos.x + dx * step) * 100) / 100);
+  if (dy) setGizmoPosition(tgt, 'y', Math.round((pos.y + dy * step) * 100) / 100);
   updateGizmo();
 }, true);
 
@@ -8140,33 +8225,47 @@ window.addEventListener('blur', commitNudge);
  * selection. The gizmo swallows its own pointerdowns, so anything that
  * reaches the canvas is a click outside the current selection. */
 
-function clipAtViewportPoint(clientX, clientY) {
+function targetAtViewportPoint(clientX, clientY) {
   const d = canvasDisplayRect();
   const px = (clientX - d.left) / d.s;
   const py = (clientY - d.top) / d.s;
-  const hits = activeClips(comp, tCur, 'media').filter(({ track }) => !track.hidden);
-  for (let i = hits.length - 1; i >= 0; i--) {          // top-most first
-    const clip = hits[i].clip;
-    const asset = assets.get(clip.assetId);
-    if (!asset?.ready) continue;
-    const tc = tCur - clip.start;
-    // Hit-test where the layer is drawn (drivers included), so a driven
-    // layer can be clicked where you see it.
-    const sx = Math.abs(shown(clip, 'scaleX', tc)) / 100;
-    const sy = Math.abs(shown(clip, 'scaleY', tc)) / 100;
-    if (sx < 1e-4 || sy < 1e-4) continue;
-    const dx = px - shown(clip, 'x', tc);
-    const dy = py - shown(clip, 'y', tc);
-    const r = shown(clip, 'rot', tc) * Math.PI / 180;
+  const contains = target => {
+    if (!target) return false;
+    const { asset } = target;
+    const tr = gizmoTransform(target);
+    const sx = Math.abs(tr.scaleX) / 100;
+    const sy = Math.abs(tr.scaleY) / 100;
+    if (sx < 1e-4 || sy < 1e-4) return false;
+    const dx = px - tr.x;
+    const dy = py - tr.y;
+    const r = tr.rot * Math.PI / 180;
     const lx = (dx * Math.cos(r) + dy * Math.sin(r)) / sx;
     const ly = (-dx * Math.sin(r) + dy * Math.cos(r)) / sy;
-    if (Math.abs(lx) <= asset.w / 2 && Math.abs(ly) <= asset.h / 2) return clip;
+    return Math.abs(lx) <= asset.w / 2 && Math.abs(ly) <= asset.h / 2;
+  };
+  for (const { clip, track } of activeClips(comp, tCur).reverse()) {
+    if (track.hidden || clip.enabled === false) continue;
+    for (const effect of [...effectsOf(clip)].reverse()) {
+      const title = titleTarget(clip, effect);
+      if (contains(title)) return title;
+    }
+    if (clip.kind !== 'media') continue;
+    const media = mediaTarget(clip);
+    if (contains(media)) return media;
   }
   return null;
 }
 
+function selectViewportTarget(hit) {
+  if (focusIsFallback || timeline.selectedClip !== hit?.clip)
+    timeline.selectClip(hit?.clip.id ?? null);
+  pickedTitle = hit?.effect?.id ?? null;
+  focusIsFallback = !hit;
+  updateGizmo();
+}
+
 canvas.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || maskEdit || crop) return;
+  if (e.button !== 0 || maskEdit || crop || splatNav) return;
   // The canvas element is bigger than the comp frame — object-fit letterboxes
   // the frame inside it — so a click here can still be "out in the workspace".
   // Anywhere outside the frame drops the selection; inside it, one click
@@ -8175,10 +8274,9 @@ canvas.addEventListener('pointerdown', (e) => {
   const inFrame = e.clientX >= d.left && e.clientX <= d.left + comp.width * d.s
     && e.clientY >= d.top && e.clientY <= d.top + comp.height * d.s;
   if (!inFrame) { timeline.selectClip(null); updateGizmo(); return; }
-  const hit = clipAtViewportPoint(e.clientX, e.clientY);
-  timeline.selectClip(hit ? hit.id : null);
-  focusIsFallback = !hit;
-  updateGizmo();
+  const hit = targetAtViewportPoint(e.clientX, e.clientY);
+  selectViewportTarget(hit);
+  if (hit && (hit.effect || isShapeClip(hit.clip))) startGizmoDrag(e);
 });
 
 // The workspace around the frame deselects. Anything in the viewer that
@@ -8663,6 +8761,14 @@ gizmo.addEventListener('contextmenu', (e) => {
   e.stopPropagation();
   const tgt = gizmoTarget();
   if (!tgt) return;
+  if (tgt.effect) {
+    const key = name => effectPropKey(tgt.effect.id, name);
+    showMenu(e.clientX, e.clientY, [
+      { label: 'Center title', action: () => applyTransformValues(tgt.clip, { [key('pos_x')]: 0.5, [key('pos_y')]: 0.5 }) },
+      { label: 'Restore proportions', action: () => applyTransformValues(tgt.clip, { [key('stretch_st')]: 1 }) },
+    ]);
+    return;
+  }
   const { clip, asset } = tgt;
   const W = comp.width, H = comp.height;
   const r2 = (v) => Math.round(v * 100) / 100;
@@ -11450,6 +11556,7 @@ async function addEffectToClip(clip, choice) {
   effect.params = defaultParams(effect);   // the user's saved starting point, if any
   if (resolved.title) effect.overlay = { Stamp: { kind: 'text', state: { ...DEFAULT_TITLE } } };
   history.record(comp, () => { (clip.effects ??= []).push(effect); });
+  if (resolved.title) pickedTitle = effect.id;
   openEffects.add(effect.id);
   onModelChange({ structural: true });
   if (isAudioEffect(effect)) {
@@ -12904,8 +13011,10 @@ function effectRow(clip, effect) {
   const body = document.createElement('div');
   body.className = 'fx-entry-body';
   if (effect.fxKind === 'custom') renderCustomEditor(clip, effect, body);
-  if (spec?.runtime?.preset?.textures?.length)
-    renderOverlayControls(clip, effect, spec, body);
+  // A newly created title can be edited before its first GPU frame.
+  const textures = spec?.runtime?.preset?.textures ??
+    (effect.path === STAMP_PRESET_PATH ? [{ name: 'Stamp' }] : []);
+  if (textures.length) renderOverlayControls(clip, effect, textures, body);
   if (audio) {
     const adef = audioEffectDef(effect.audioId);
     if (adef?.widget) body.appendChild(audioCurveWidget(clip, effect, adef));
@@ -13667,8 +13776,8 @@ function openShaderModal(clip, effect) {
   sed.textarea.focus();
 }
 
-function renderOverlayControls(clip, effect, spec, parent) {
-  for (const tex of spec.runtime.preset.textures) {
+function renderOverlayControls(clip, effect, textures, parent) {
+  for (const tex of textures) {
     const texName = tex.name;
     const oc = document.createElement('div');
     oc.className = 'overlay-controls';

@@ -4,8 +4,8 @@
 //
 // Places the `Stamp` texture (see stamp.slangp; the web tuner lets you
 // swap it for any image or rendered text) at a position with size,
-// rotation, opacity and a blend mode. The stamp keeps its own aspect
-// ratio; size is its width as a fraction of the frame.
+// rotation, opacity and a blend mode. Size is the fraction of frame width.
+// A height multiplier of 1 keeps the texture's original proportions.
 //
 // amount = 0 is a clean passthrough.
 
@@ -19,18 +19,20 @@ layout(push_constant) uniform Push
     float pos_x;
     float pos_y;
     float size_st;
+    float stretch_st;
     float rot_st;
     float opacity_st;
     float blend_st;
 } params;
 
-#pragma parameter amount     "Stamp: mix"        1.0  0.0    1.0   0.01
-#pragma parameter pos_x      "Stamp: x"          0.5  0.0    1.0   0.005
-#pragma parameter pos_y      "Stamp: y"          0.5  0.0    1.0   0.005
-#pragma parameter size_st    "Stamp: size"       0.25 0.02   1.5   0.005
-#pragma parameter rot_st     "Stamp: rotate (deg)" 0.0 -180.0 180.0 1.0
-#pragma parameter opacity_st "Stamp: opacity"    1.0  0.0    1.0   0.01
-#pragma parameter blend_st   "Stamp: blend (0 norm 1 screen 2 mult)" 0.0 0.0 2.0 1.0
+#pragma parameter amount     "Mix"              1.0  0.0    1.0   0.01
+#pragma parameter pos_x      "Position X"       0.5  0.0    1.0   0.005
+#pragma parameter pos_y      "Position Y"       0.5  0.0    1.0   0.005
+#pragma parameter size_st    "Size"             0.25 0.02   1.5   0.005
+#pragma parameter stretch_st "Height multiplier" 1.0 0.01   20.0  0.01
+#pragma parameter rot_st     "Rotate (deg)"     0.0 -180.0 180.0 1.0
+#pragma parameter opacity_st "Opacity"          1.0  0.0    1.0   0.01
+#pragma parameter blend_st   "Blend (0 norm 1 screen 2 mult)" 0.0 0.0 2.0 1.0
 
 layout(std140, set = 0, binding = 0) uniform UBO { mat4 MVP; } global;
 
@@ -60,7 +62,7 @@ void main()
     // Stamp extent in frame px: width from size_st, height from its aspect.
     vec2 tdim = vec2(textureSize(Stamp, 0));
     float w = params.size_st * params.OutputSize.x;
-    vec2 half_ext = vec2(w, w * tdim.y / max(tdim.x, 1.0)) * 0.5;
+    vec2 half_ext = vec2(w, w * params.stretch_st * tdim.y / max(tdim.x, 1.0)) * 0.5;
 
     vec2 suv = d / (half_ext * 2.0) + 0.5;
     float inside = step(0.0, suv.x) * step(suv.x, 1.0) * step(0.0, suv.y) * step(suv.y, 1.0);

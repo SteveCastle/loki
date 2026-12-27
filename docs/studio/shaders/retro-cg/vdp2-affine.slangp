@@ -1,0 +1,17 @@
+shaders = 2
+
+shader0 = affine.slang
+scale_type0 = absolute
+scale_x0 = 512
+scale_y0 = 288
+filter_linear0 = false
+wrap_mode0 = clamp_to_edge
+
+shader1 = resolve.slang
+scale_type1 = viewport
+scale1 = 1.0
+filter_linear1 = false
+wrap_mode1 = clamp_to_edge
+
+parameters = "levels"
+levels = 16

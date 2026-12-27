@@ -25,6 +25,10 @@
       "label": "CRT & retro displays"
     },
     {
+      "id": "retro-cg",
+      "label": "Retro CG"
+    },
+    {
       "id": "motion",
       "label": "Motion-reactive"
     },
@@ -338,6 +342,26 @@
       "name": "vhs-bootleg",
       "path": "shaders/crt/vhs-bootleg/vhs-bootleg.slangp",
       "category": "crt"
+    },
+    {
+      "name": "vdp2-affine",
+      "path": "shaders/retro-cg/vdp2-affine.slangp",
+      "category": "retro-cg"
+    },
+    {
+      "name": "vdp2-chrome",
+      "path": "shaders/retro-cg/vdp2-chrome.slangp",
+      "category": "retro-cg"
+    },
+    {
+      "name": "vdp2-gouraud",
+      "path": "shaders/retro-cg/vdp2-gouraud.slangp",
+      "category": "retro-cg"
+    },
+    {
+      "name": "vdp2-water",
+      "path": "shaders/retro-cg/vdp2-water.slangp",
+      "category": "retro-cg"
     },
     {
       "name": "ascii-dither",

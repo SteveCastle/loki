@@ -47,6 +47,12 @@ stay on the source. For an existing adjustment that spans the source,
 keyframes keep their timeline positions. Between separate media clips
 they stay relative to the clip start. Undo reverses the whole drop.
 
+**Move and resize titles and shapes** directly in the preview. Drag the
+layer to move it, an edge to resize one axis, or a corner to resize both.
+Hold **Shift** while dragging a corner to keep the proportions, or **Alt**
+to scale from the centre. Arrow keys nudge by one pixel, or ten with Shift.
+For a stretched title, right-click its box and choose **Restore proportions**.
+
 **Shape layers** hold a *list* of shapes (`clip.shapes`), each with a preset,
 a fill and a rect in the layer's unit texture space; array order is z-order.
 `+ Shape` in the inspector draws another one into the same layer. The
@@ -89,6 +95,25 @@ the whole picture, or apply an effect directly to a clip to isolate it.
 For tape tracking and sync loss, see `vhs-bootleg` and `scrambled-crt`
 under **CRT & retro displays**. For hits on the beat, see `beat-glitch`
 under **Tempo-synced**.
+
+## Retro CG
+
+Search **VDP2** in **+ Effect** or open **Retro CG**. These
+post-processing effects use the current frame as their texture. Apply one
+to a clip, or put it on an adjustment layer to process the whole scene.
+The mesh effects estimate relief from brightness, so bright areas appear
+raised even if they are distant in the original shot.
+
+| Preset | What it does | Try this |
+| --- | --- | --- |
+| `vdp2-affine` | Warps texture coordinates across small triangles and interpolates colour between their corners. | Lower **facets per height** for larger polygons. Set **texture warp** and **vertex colour** to zero for a simple pixel and palette treatment. |
+| `vdp2-chrome` | Reflects the input across angular facets with a banded blue tint. | Mask it to a subject. Set **spin** to zero and keyframe **angle** to steer the reflections. |
+| `vdp2-gouraud` | Moves a lamp across the image, interpolating highlights between vertices and casting short shadows. | Raise **remove texture** to isolate the lighting. Use **orbit** to change direction or stop the lamp. |
+| `vdp2-water` | Refracts the picture under moving blue ripples and a network of bright caustics. | Increase **perspective** for a receding surface. Set **blue tint** to zero to retain more of the source colour. |
+
+The default raster is 352 × 224. Try **columns** at 176 for wider pixels.
+**Levels per channel** controls colour banding, and **ordered dither**
+softens the steps. **Mix** at zero restores the full-resolution input.
 
 ## CRT tubes
 
