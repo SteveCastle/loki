@@ -425,20 +425,21 @@ func discoverThumbLibraries(ctx context.Context, mainPath string, mainDB *sql.DB
 			candidates = append(candidates, p)
 		}
 	}
-	found := len(candidates)
+	explicit := make(map[string]bool, len(extras))
 	for _, p := range extras {
 		if p = strings.TrimSpace(p); p != "" && !seen[thumbPathKey(p)] {
+			explicit[thumbPathKey(p)] = true
 			candidates = append(candidates, p)
 		}
 	}
 
-	for i, p := range candidates {
+	for _, p := range candidates {
 		if seen[thumbPathKey(p)] {
 			continue
 		}
 		seen[thumbPathKey(p)] = true
 		// One the user named is a library, whatever it is called.
-		isBrowserFile := i < found && browserFiles[strings.ToLower(filepath.Base(p))]
+		isBrowserFile := !explicit[thumbPathKey(p)] && browserFiles[strings.ToLower(filepath.Base(p))]
 		// mode=rw (not the default rwc): a mistyped path must fail, not be
 		// created as an empty database and skipped as "not a library".
 		db, err := sql.Open("sqlite", "file:"+p+"?mode=rw&_pragma=busy_timeout=5000")
@@ -449,7 +450,7 @@ func discoverThumbLibraries(ctx context.Context, mainPath string, mainDB *sql.DB
 		if err = db.PingContext(ctx); err == nil {
 			cols, err = thumbTableColumns(ctx, db, "media")
 		}
-		if err != nil && isBrowserFile && ctx.Err() == nil {
+		if isBrowserFile && isLockedError(err) && ctx.Err() == nil {
 			db.Close()
 			log(fmt.Sprintf("Skipping %s: it belongs to the viewer's browser engine, which is using it", filepath.Base(p)))
 			continue

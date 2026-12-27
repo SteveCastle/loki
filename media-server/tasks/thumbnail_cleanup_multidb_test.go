@@ -179,7 +179,7 @@ func TestThumbnailCleanupDiscoveryFailsClosed(t *testing.T) {
 // The viewer's browser engine keeps databases of its own in the same folder, and
 // locks them while the viewer is open. A locked library still stops the run.
 func TestThumbnailCleanupPassesOverLockedBrowserFiles(t *testing.T) {
-	for name, want := range map[string]bool{"DIPS": true, "SharedStorage": true, "other.sqlite": false} {
+	for name, want := range map[string]bool{"DIPS": true, "SharedStorage": true, "other.sqlite": false, "Cookies": false} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
@@ -192,7 +192,12 @@ func TestThumbnailCleanupPassesOverLockedBrowserFiles(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			libs, err := discoverThumbLibraries(context.Background(), mainPath, mainDB, nil, true, func(string) {})
+			var extras []string
+			if name == "Cookies" {
+				// An explicitly configured library can also be auto-discovered.
+				extras = []string{filepath.Join(dir, name)}
+			}
+			libs, err := discoverThumbLibraries(context.Background(), mainPath, mainDB, extras, true, func(string) {})
 			defer closeThumbLibraries(libs)
 			if want && (err != nil || len(libs) != 1) {
 				t.Errorf("%d libraries, %v", len(libs), err)
