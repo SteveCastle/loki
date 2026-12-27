@@ -1,6 +1,7 @@
 import { useState, useContext, useEffect } from 'react';
 import { useSelector } from '@xstate/react';
 import { GlobalStateContext } from '../../state';
+import { defaultHotkeys } from '../../hotkey-defaults';
 import { keyCombo } from '../../key-combo';
 
 import './hotkey-options.css';
@@ -50,6 +51,17 @@ export default function HotKeyOptions() {
 
   return (
     <div className="HotKeyOptions">
+      <button
+        type="button"
+        className="HotKeyReset"
+        disabled={!Object.keys(hotKeys).some((key) => hotKeys[key] !== defaultHotkeys[key])}
+        onClick={() => {
+          setChanging(null);
+          libraryService.send('CHANGE_HOTKEY', { data: { ...defaultHotkeys } });
+        }}
+      >
+        Reset shortcuts to defaults
+      </button>
       {Object.entries(hotKeys).map(([key, value]) => (
         <div className="HotKeyOption" key={key}>
           <div className="HotKeyOptionKey">{label(key)}</div>

@@ -45,3 +45,18 @@
 .HotKeyOptions .HotKeyOptionRefusal {
   flex-basis: 100%;
 }
+
+.HotKeyOptions .HotKeyReset {
+  align-self: center;
+  margin-bottom: 0.75rem;
+  color: #cea4d8;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 4px 8px;
+  background: transparent;
+  cursor: pointer;
+}
+.HotKeyOptions .HotKeyReset:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

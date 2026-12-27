@@ -55,6 +55,16 @@ describe('changing a key', () => {
     expect(appShortcut).toHaveBeenCalledTimes(1);
   });
 
+  test('resets all bindings, including the persisted copy shortcut', () => {
+    mockHotKeys.incrementCursor = 'j';
+    render(<HotKeyOptions />);
+    fireEvent.click(screen.getByRole('button', { name: /Reset shortcuts/ }));
+    expect(mockSend).toHaveBeenCalledWith('CHANGE_HOTKEY', {
+      data: expect.objectContaining({ incrementCursor: 'arrowright', copyFile: 'c+control' }),
+    });
+    mockHotKeys.incrementCursor = 'arrowright';
+  });
+
   test('Escape keeps the old key', () => {
     render(<HotKeyOptions />);
     fireEvent.click(keyOf('Increment cursor'));
