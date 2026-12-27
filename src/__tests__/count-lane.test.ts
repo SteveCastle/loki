@@ -4,7 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { Database } from '../main/database';
-import { closeCountLane, setCountDbPath } from '../main/count-lane';
+import { closeCountLane, runCount, setCountDbPath } from '../main/count-lane';
 import { getCategoryCount, getTagCount } from '../main/taxonomy';
 
 jest.mock('electron', () => ({ app: {} }));
@@ -57,4 +57,11 @@ test.each([
 test('counts still work when the second connection is not available', async () => {
   setCountDbPath('');
   await expect(getTagCount(shared)({} as any, ['big'])).resolves.toBe(1000000);
+});
+
+test('switching libraries discards counts waiting in the queue', async () => {
+  const pending = runCount(shared, 'SELECT 1 AS count', []);
+  setCountDbPath(path.join(dir, 'other.sqlite'));
+  await expect(pending).resolves.toBeUndefined();
+  expect(fs.existsSync(path.join(dir, 'other.sqlite'))).toBe(false);
 });
