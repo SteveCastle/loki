@@ -470,7 +470,8 @@ func generateVideoThumbnail(ffmpegPath, mediaPath, thumbPath, cache string, time
 	if sz, ok := cacheSizes[cache]; ok {
 		targetSize = sz
 	}
-	scaleExpr := fmt.Sprintf("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2", targetSize, targetSize)
+	// Keep GIF and high-chroma sources playable on browser H.264 decoders.
+	scaleExpr := fmt.Sprintf("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p", targetSize, targetSize)
 
 	run := func(seek float64) error {
 		timeStr := fmt.Sprintf("%.3f", seek)

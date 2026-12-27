@@ -835,6 +835,14 @@
       }
 
       .grid-thumb {
+        display: grid;
+        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+        place-items: center;
+        width: 100%;
+        height: 100%;
+      }
+
+      .grid-thumb :is(img, video) {
         width: 100%;
         height: 100%;
         object-fit: cover;
@@ -2263,6 +2271,7 @@
       <div id="lightbox-content" class="lightbox-content"></div>
     </div>
 
+    <script src="/viz/preview.js"></script>
     <script>
       let currentOffset = Number('{{.Offset}}') || 0;
       let isLoading = false;
@@ -2302,7 +2311,6 @@
       // View mode state
       let currentViewMode = localStorage.getItem('mediaViewMode') || 'table';
       let gridInitialized = false;
-      let gridObserver = null;
 
       // Selection management
       let selectedItems = new Set();
@@ -2911,51 +2919,12 @@
       const videoLoadTimeout = 180000; // 180 seconds for videos (large files from localhost)
 
       function isImageFile(path) {
-        if (!path || typeof path !== 'string') return false;
-        const imageExtensions = [
-          '.jpg',
-          '.jpeg',
-          '.png',
-          '.gif',
-          '.bmp',
-          '.webp',
-          '.svg',
-          '.tiff',
-          '.ico',
-        ];
-        try {
-          const lastDotIndex = path.lastIndexOf('.');
-          if (lastDotIndex === -1 || lastDotIndex === path.length - 1)
-            return false;
-          const ext = path.toLowerCase().substring(lastDotIndex);
-          return imageExtensions.includes(ext);
-        } catch (e) {
-          return false;
-        }
+        // Preserve legacy icon and SVG links outside the indexed formats.
+        return vizPreviewFormat(path)?.mime.startsWith('image/') || /\.(svg|ico)$/i.test(path);
       }
 
       function isVideoFile(path) {
-        if (!path || typeof path !== 'string') return false;
-        const videoExtensions = [
-          '.mp4',
-          '.webm',
-          '.ogg',
-          '.avi',
-          '.mov',
-          '.wmv',
-          '.flv',
-          '.mkv',
-          '.m4v',
-        ];
-        try {
-          const lastDotIndex = path.lastIndexOf('.');
-          if (lastDotIndex === -1 || lastDotIndex === path.length - 1)
-            return false;
-          const ext = path.toLowerCase().substring(lastDotIndex);
-          return videoExtensions.includes(ext);
-        } catch (e) {
-          return false;
-        }
+        return vizPreviewFormat(path)?.mime.startsWith('video/') || /\.flv$/i.test(path);
       }
 
       function isRemoteUrl(path) {
@@ -3085,7 +3054,10 @@
 
           let mediaUrl;
           try {
-            mediaUrl = getThumbnailUrl(mediaPath, 'thumbnail_path_1200');
+            // The GIF thumbnail is MP4, but the original plays in an image.
+            mediaUrl = vizPreviewFormat(mediaPath)?.mime === 'image/gif'
+              ? getMediaUrl(mediaPath)
+              : getThumbnailUrl(mediaPath, 'thumbnail_path_1200');
           } catch (e) {
             content.innerHTML = `<div class="media-preview-error">Invalid path<br>${escapeHtml(
               e.message
@@ -3142,6 +3114,7 @@
             const video = document.createElement('video');
             currentMediaElement = video;
             video.muted = true;
+            video.playsInline = true;
             video.autoplay = true;
             video.loop = true;
             video.controls = false;
@@ -3396,7 +3369,7 @@
         // Touch devices: no hover preview exists, and /open would launch
         // the file on the server's desktop, not the phone — show the
         // fullscreen lightbox instead.
-        if (touchPreviewMode && (isImageFile(path) || isVideoFile(path))) {
+        if (touchPreviewMode && (vizPreviewFormat(path) || isImageFile(path) || isVideoFile(path))) {
           openLightbox(path);
           return;
         }
@@ -3829,24 +3802,6 @@
           appendGridItem(path);
         });
 
-        // Setup IntersectionObserver
-        gridObserver = new IntersectionObserver(
-          (entries) => {
-            entries.forEach((entry) => {
-              if (entry.isIntersecting) {
-                loadGridMedia(entry.target);
-                gridObserver.unobserve(entry.target);
-              }
-            });
-          },
-          { root: null, rootMargin: '100px', threshold: 0.01 }
-        );
-
-        // Observe all current items
-        document.querySelectorAll('#media-grid .grid-item').forEach((el) => {
-          gridObserver.observe(el);
-        });
-
         // Sync selection UI for newly created grid items
         updateSelection();
       }
@@ -3857,7 +3812,6 @@
         const item = document.createElement('div');
         item.className = 'grid-item';
         item.setAttribute('data-path', path);
-        item.setAttribute('data-loaded', '0');
         const selectWrap = document.createElement('div');
         selectWrap.className = 'grid-select';
         const cb = document.createElement('input');
@@ -3873,7 +3827,8 @@
         item.appendChild(selectWrap);
         const badge = document.createElement('div');
         badge.className = 'grid-badge';
-        badge.textContent = isVideoFile(path) ? 'Video' : 'Image';
+        badge.textContent = isVideoFile(path) ? 'Video' :
+          vizPreviewFormat(path)?.mime.startsWith('audio/') ? 'Audio' : 'Image';
         item.appendChild(badge);
         item.addEventListener('click', () => openLightbox(path));
         // If already selected, reflect state
@@ -3881,41 +3836,16 @@
           cb.checked = true;
           item.classList.add('selected');
         }
+        const preview = document.createElement('viz-preview');
+        preview.className = 'grid-thumb';
+        preview.setAttribute('tile', '');
+        preview.setAttribute('path', path);
+        if (isRemoteUrl(path) || (!vizPreviewFormat(path) && (isImageFile(path) || isVideoFile(path)))) {
+          preview.setAttribute('direct', isVideoFile(path) ? 'video' : 'img');
+        }
+        if (isVideoFile(path)) preview.setAttribute('still', '');
+        item.appendChild(preview);
         grid.appendChild(item);
-        if (gridObserver) {
-          gridObserver.observe(item);
-        }
-      }
-
-      function loadGridMedia(itemEl) {
-        if (!itemEl || itemEl.getAttribute('data-loaded') === '1') return;
-        const path = itemEl.getAttribute('data-path');
-        let thumbUrl;
-        try {
-          thumbUrl = getThumbnailUrl(path, 'thumbnail_path_600');
-        } catch (e) {
-          return;
-        }
-        if (isImageFile(path)) {
-          const img = new Image();
-          img.className = 'grid-thumb';
-          img.loading = 'lazy';
-          img.src = thumbUrl;
-          img.alt = '';
-          itemEl.appendChild(img);
-        } else if (isVideoFile(path)) {
-          // Video thumbnails are short MP4 clips — use a video element
-          const video = document.createElement('video');
-          video.className = 'grid-thumb';
-          video.muted = true;
-          video.playsInline = true;
-          video.autoplay = false;
-          video.controls = false;
-          video.preload = 'metadata';
-          video.src = thumbUrl;
-          itemEl.appendChild(video);
-        }
-        itemEl.setAttribute('data-loaded', '1');
       }
 
       // Lightbox
@@ -3934,11 +3864,23 @@
         }
         if (isImageFile(path)) {
           const img = new Image();
+          if (!isRemoteUrl(path) && vizPreviewFormat(path)?.thumbnail === 'image') {
+            img.onerror = () => {
+              img.onerror = null;
+              img.src = getThumbnailUrl(path, 'thumbnail_path_1200');
+            };
+          }
           img.src = url;
           img.alt = '';
           lightboxContent.appendChild(img);
-        } else if (isVideoFile(path)) {
+        } else if (isVideoFile(path) || vizPreviewFormat(path)?.mime === 'audio/ogg') {
           const video = document.createElement('video');
+          if (isVideoFile(path) && !isRemoteUrl(path)) {
+            video.onerror = () => {
+              video.onerror = null;
+              if (video.isConnected) video.src = getThumbnailUrl(path, 'thumbnail_path_1200');
+            };
+          }
           video.src = url;
           video.controls = true; // show controls in fullscreen
           video.muted = true; // keep muted by default
@@ -3946,13 +3888,18 @@
           video.playsInline = true;
           video.preload = 'auto';
           lightboxContent.appendChild(video);
+        } else if (vizPreviewFormat(path)?.mime.startsWith('audio/')) {
+          const audio = document.createElement('audio');
+          audio.controls = true;
+          audio.src = url;
+          lightboxContent.appendChild(audio);
         }
         lightbox.classList.add('show');
         lightbox.setAttribute('aria-hidden', 'false');
       }
 
       function closeLightbox() {
-        const vids = lightboxContent.querySelectorAll('video');
+        const vids = lightboxContent.querySelectorAll('video, audio');
         vids.forEach((v) => {
           v.pause();
           v.src = '';

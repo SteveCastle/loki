@@ -20,70 +20,11 @@ import (
 //
 // All inputs must share one dimension; the caller filters mismatched rows.
 func ProjectPCA3(vecs [][]float32) (coords [][3]float32, variance [3]float64) {
-	n := len(vecs)
-	coords = make([][3]float32, n)
-	if n == 0 {
+	coords = make([][3]float32, len(vecs))
+	comps, mean, variance := principalComponents3(vecs)
+	if len(comps) == 0 {
 		return coords, variance
 	}
-	d := len(vecs[0])
-	if d == 0 {
-		return coords, variance
-	}
-
-	// Mean vector (float64 accumulation for stability).
-	mean := make([]float64, d)
-	for _, v := range vecs {
-		for j, x := range v {
-			mean[j] += float64(x)
-		}
-	}
-	for j := range mean {
-		mean[j] /= float64(n)
-	}
-
-	// Total variance = (1/n) Σ |x_i - mean|², the denominator for the
-	// explained-variance fractions.
-	var totalVar float64
-	for _, v := range vecs {
-		for j, x := range v {
-			dx := float64(x) - mean[j]
-			totalVar += dx * dx
-		}
-	}
-	totalVar /= float64(n)
-	if totalVar == 0 {
-		return coords, variance // all points identical
-	}
-
-	comps := make([][]float64, 0, 3)
-	eigen := make([]float64, 0, 3)
-	for c := 0; c < 3; c++ {
-		v := deterministicUnit(d, c)
-		orthogonalize(v, comps)
-		if normalize(v) == 0 {
-			break
-		}
-		var lambda float64
-		for iter := 0; iter < 100; iter++ {
-			u := covTimes(vecs, mean, v)
-			orthogonalize(u, comps)
-			lambda = normalize(u)
-			if lambda == 0 {
-				break // no variance left in the orthogonal complement
-			}
-			done := math.Abs(dot(u, v)) > 1-1e-10
-			copy(v, u)
-			if done {
-				break
-			}
-		}
-		if lambda == 0 {
-			break
-		}
-		comps = append(comps, v)
-		eigen = append(eigen, lambda/float64(n))
-	}
-
 	// Project every (centered) point onto the components.
 	meanDot := make([]float64, len(comps))
 	for c, comp := range comps {
@@ -113,10 +54,81 @@ func ProjectPCA3(vecs [][]float32) (coords [][3]float32, variance [3]float64) {
 			coords[i][2] *= s
 		}
 	}
+	return coords, variance
+}
+
+// PrincipalDirections3 returns the unit vectors in the original embedding
+// space, so text directions can be compared with the image components.
+func PrincipalDirections3(vecs [][]float32) ([][]float64, [3]float64) {
+	comps, _, variance := principalComponents3(vecs)
+	return comps, variance
+}
+
+func principalComponents3(vecs [][]float32) (comps [][]float64, mean []float64, variance [3]float64) {
+	n := len(vecs)
+	if n == 0 || len(vecs[0]) == 0 {
+		return nil, nil, variance
+	}
+	d := len(vecs[0])
+
+	// Mean vector (float64 accumulation for stability).
+	mean = make([]float64, d)
+	for _, v := range vecs {
+		for j, x := range v {
+			mean[j] += float64(x)
+		}
+	}
+	for j := range mean {
+		mean[j] /= float64(n)
+	}
+
+	// Total variance = (1/n) Σ |x_i - mean|², the denominator for the
+	// explained-variance fractions.
+	var totalVar float64
+	for _, v := range vecs {
+		for j, x := range v {
+			dx := float64(x) - mean[j]
+			totalVar += dx * dx
+		}
+	}
+	totalVar /= float64(n)
+	if totalVar == 0 {
+		return nil, nil, variance // all points identical
+	}
+
+	comps = make([][]float64, 0, 3)
+	eigen := make([]float64, 0, 3)
+	for c := 0; c < 3; c++ {
+		v := deterministicUnit(d, c)
+		orthogonalize(v, comps)
+		if normalize(v) == 0 {
+			break
+		}
+		var lambda float64
+		for iter := 0; iter < 100; iter++ {
+			u := covTimes(vecs, mean, v)
+			orthogonalize(u, comps)
+			lambda = normalize(u)
+			if lambda == 0 {
+				break // no variance left in the orthogonal complement
+			}
+			done := math.Abs(dot(u, v)) > 1-1e-10
+			copy(v, u)
+			if done {
+				break
+			}
+		}
+		if lambda == 0 {
+			break
+		}
+		comps = append(comps, v)
+		eigen = append(eigen, lambda/float64(n))
+	}
+
 	for c := range eigen {
 		variance[c] = eigen[c] / totalVar
 	}
-	return coords, variance
+	return comps, mean, variance
 }
 
 // covTimes returns X_c^T (X_c v) where X_c is the row-wise mean-centered data,

@@ -522,6 +522,61 @@ Access the web UI at: <http://localhost:10111>
 - **Dependencies** — view bundled-binary status, install hints for optional tools, and download/delete AI models
 - **Stats** — database statistics
 
+### Semantic Explorer
+
+Open **Viz → Semantic Explorer** (`/viz/semantic`) with an admin session.
+Run an Embeddings job using SigLIP 2 first if the library only has
+image-only vectors. You can also open a pinned SigLIP 2 point from
+**Embedding Space**.
+
+Choose a source by filename, shuffle, or click a result to follow its
+neighbors. **Back** returns to the previous image. On first use the server
+encodes the starter vocabulary locally in batches. Each completed batch
+is saved in the library database. **Add a concept** saves a word or phrase
+for the whole library and highlights it even if the match is weak.
+
+- **Cloud** sizes labels by score, colors them by category and places
+  related terms near one another where space allows. It favors variety.
+- **Ranked** lists the complete vocabulary in score order. **Best match**
+  is image–text cosine similarity. The other two modes subtract the
+  average score across a stable sample of up to 256 library items or the
+  16 nearest other images. Positive differences mean a stronger association.
+- **Axes** compare pairs of concepts. The midpoint means equal similarity.
+  Choose two existing concepts or enter new phrases and click **Add axis**.
+  The server embeds any new terms and saves the pair for every image in
+  this library using the same model. Removing an axis keeps its concepts.
+
+Click a term to search the library by that concept. **Shift-click** adds a
+positive direction to the source image and **Alt-click** subtracts one.
+The **Toward** and **Away** buttons do the same on touchscreens. Adjust
+**Influence** to change the weight of the chosen terms. These scores are
+heuristics. They do not assign tags or change your media.
+
+### Axis Analysis
+
+Open **Axis analysis** in Semantic Explorer to carry the selected item
+over, or start from **Viz → Axis Analysis**. Choose the entire library,
+a collection defined by a media query such as `filetype:video`, or the
+nearest neighbors of the selected item. Only usable embeddings from the
+same multimodal model participate. The neighbors exclude the source.
+
+- **Strength** ranks the built-in and saved pairs by their share of total
+  variance. Select a row to see its extremes, the selected item's percentile
+  and the cosine distance between the two text embeddings. Select an example
+  to make it the new reference.
+- **Correlations** shows Pearson correlations of the projections. Choose
+  a cell to compare that pair in **Scatterplot**, where you can pin a
+  point and open it in Semantic Explorer.
+- **Discover** suggests new pairs aligned with the first three principal
+  components. Saving a pair makes it available in Semantic Explorer.
+
+The server normalizes each image and projects it onto the unit vector
+from the left text embedding to the right. The variance share divides
+the variance of those projections by the sum of variances in all embedding
+dimensions. Axes may overlap. Percentiles count ties halfway. Rankings,
+histograms, extremes and correlations cover the whole selected group.
+PCA and scatterplots use a repeatable sample of up to 2,048 items.
+
 ### System Tray
 
 Right-click the tray icon (Windows/macOS) for:

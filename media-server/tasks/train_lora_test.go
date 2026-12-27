@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevecastle/shrike/appconfig"
 	"github.com/stevecastle/shrike/jobqueue"
 	_ "modernc.org/sqlite"
 )
@@ -47,6 +48,29 @@ func TestUIContractTrainLora(t *testing.T) {
 	}
 	if j := strings.Join(uiTrainLoraArgs(map[string]string{"captions": "none", "kind": "style", "flip": "true"}), "|"); !strings.Contains(j, "--captions|none") || !strings.Contains(j, "--kind|style") || !strings.Contains(j, "--flip") {
 		t.Errorf("none/style/flip: %s", j)
+	}
+}
+
+func TestTrainLoraCaptionModel(t *testing.T) {
+	old := appconfig.Get()
+	t.Cleanup(func() { appconfig.Set(old) })
+	cfg := old
+	cfg.TextModel = "  C:/My Models/vision.gguf  "
+	appconfig.Set(cfg)
+	tool := trainLoraTool("loki-tune")
+	if !hasArg(tool.Env, "LOKI_SCRIBE_MODEL=C:/My Models/vision.gguf") {
+		t.Errorf("caption model missing from loki-tune environment: %v", tool.Env)
+	}
+	if got, _ := argValue(uiTrainLoraArgs(map[string]string{"model": "base.safetensors"}), "--model"); got != "base.safetensors" {
+		t.Errorf("training base model = %q", got)
+	}
+
+	cfg.TextModel = "  "
+	appconfig.Set(cfg)
+	for _, entry := range trainLoraTool("loki-tune").Env {
+		if strings.HasPrefix(entry, "LOKI_SCRIBE_MODEL=") {
+			t.Errorf("blank setting should preserve the scribe default, got %q", entry)
+		}
 	}
 }
 

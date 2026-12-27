@@ -50,6 +50,14 @@
     radial-gradient(140% 120% at 50% 120%, #131a29, #0d1119); }
   .preview.treemap { display: flex; gap: 2px; padding: 4px; background: #0d1119; }
   .preview.treemap i { border-radius: 2px; }
+  .preview.words { display:grid; place-content:center; text-align:center; line-height:1.25;
+    background:radial-gradient(ellipse,#18253b,#0d1119); color:#78dcca; }
+  .words strong { font-size:22px; color:#88b9ff; }
+  .words b { color:#e9ac81; font-size:15px; }
+  .words small { color:#c3a7ff; }
+  .preview.axes { display:grid; gap:9px; padding:22px 14%; background:#0d1119; align-content:center; }
+  .axes i { height:5px; border-radius:3px; background:linear-gradient(90deg,#977cd9,#334360,#57c6b4); }
+  .axes i:after { content:""; display:block; height:13px; width:4px; background:white; border-radius:2px; margin:-4px 0 0 var(--mark); }
 </style>
 </head>
 <body>
@@ -58,9 +66,25 @@
     <h1>Visualizations</h1>
     <a href="/">‹ back to server</a>
   </header>
-  <p class="lead">Interactive views of the library and its indexes. Both run entirely from this server — no external services.</p>
+  <p class="lead">Explore your library and its indexes with interactive views that run on this server.</p>
 
   <div class="cards">
+    <a class="card" href="/viz/semantic">
+      <div class="preview words" aria-hidden="true">
+        <div>rain &nbsp; <small>cinematic</small> &nbsp; reflections</div>
+        <div><b>street</b> &nbsp; <strong>neon</strong> &nbsp; skyline</div>
+        <div><small>moody</small> &nbsp; <b>night</b> &nbsp; city</div>
+      </div>
+      <h2>Semantic Explorer</h2>
+      <p>See the words that match an image, compare it with nearby images and steer your search toward or away from any concept. Add your own words and phrases.</p>
+    </a>
+    <a class="card" href="/viz/axis-analysis">
+      <div class="preview axes" aria-hidden="true">
+        <i style="--mark:22%"></i><i style="--mark:63%"></i><i style="--mark:41%"></i><i style="--mark:86%"></i>
+      </div>
+      <h2>Axis Analysis</h2>
+      <p>Rank semantic axes by explained variance, compare distributions and discover new concept pairs in your library.</p>
+    </a>
     <a class="card" href="/viz/embeddings">
       <div class="preview scatter"></div>
       <h2>Embedding Space</h2>

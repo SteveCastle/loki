@@ -2,11 +2,13 @@ package main
 
 import (
 	_ "embed"
+	"encoding/json"
 	"net/http"
 	"strconv"
 
 	"github.com/stevecastle/shrike/embedvec"
 	"github.com/stevecastle/shrike/media"
+	"github.com/stevecastle/shrike/mediaext"
 	"github.com/stevecastle/shrike/renderer"
 	"github.com/stevecastle/shrike/tasks"
 )
@@ -29,14 +31,42 @@ var embeddingsVizHTML []byte
 //go:embed vizstatic/index.html
 var vizIndexHTML []byte
 
+//go:embed vizstatic/preview.js
+var vizPreviewJS []byte
+
+// The original and its thumbnail can require different players (e.g. GIF
+// originals have MP4 thumbnails). Keep both in sync with the server.
+func vizPreviewHandler() http.HandlerFunc {
+	type format struct {
+		MIME      string `json:"mime"`
+		Thumbnail string `json:"thumbnail"`
+	}
+	formats := make(map[string]format)
+	for _, ext := range mediaext.MediaExts() {
+		formats[ext] = format{mediaext.MimeType(ext), getFileType(ext)}
+	}
+	data, _ := json.Marshal(formats)
+	script := append([]byte("const vizPreviewFormats = "+string(data)+";\n"), vizPreviewJS...)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			httpError(w, "use GET", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Write(script)
+	}
+}
+
 // RegisterVizRoutes wires the visualization pages + their data APIs onto mux.
 // Called from each platform's main file alongside the other API routes.
 func RegisterVizRoutes(mux *http.ServeMux, deps *Dependencies) {
 	// "/viz/" (subtree) also makes ServeMux 301 bare "/viz" here; the specific
 	// page patterns below are longer, so they win over the index.
 	mux.HandleFunc("/viz/", renderer.ApplyMiddlewares(vizIndexPageHandler(), renderer.RoleAdmin))
+	mux.HandleFunc("/viz/preview.js", renderer.ApplyMiddlewares(vizPreviewHandler(), renderer.RoleAdmin))
 	mux.HandleFunc("/viz/embeddings", renderer.ApplyMiddlewares(embeddingsVizPageHandler(), renderer.RoleAdmin))
 	mux.HandleFunc("/api/embeddings/projection", renderer.ApplyMiddlewares(embeddingsProjectionHandler(deps), renderer.RoleAdmin))
+	registerSemanticExplorer(mux, deps)
 
 	// Path-coverage treemap (treemap_viz.go).
 	tm := newTreemapAPI(deps)

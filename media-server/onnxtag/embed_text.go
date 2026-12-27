@@ -15,6 +15,16 @@ import (
 // caller L2-normalizes. seqLen is the fixed sequence length (64 for SigLIP 2).
 // opts.InputName/OutputName must be set (input_ids/pooler_output for SigLIP 2).
 func EmbedText(textModelPath, tokenizerPath, text string, opts Options, outputDim, seqLen int) ([]float32, error) {
+	vecs, err := EmbedTexts(textModelPath, tokenizerPath, []string{text}, opts, outputDim, seqLen)
+	if err != nil {
+		return nil, err
+	}
+	return vecs[0], nil
+}
+
+// EmbedTexts reuses the tokenizer, ONNX session and fixed-size tensors
+// across prompts. The model still sees one sequence per inference.
+func EmbedTexts(textModelPath, tokenizerPath string, texts []string, opts Options, outputDim, seqLen int) ([][]float32, error) {
 	if outputDim <= 0 || seqLen <= 0 {
 		return nil, errors.New("onnxtag: outputDim and seqLen must be > 0")
 	}
@@ -26,7 +36,6 @@ func EmbedText(textModelPath, tokenizerPath, text string, opts Options, outputDi
 	if err != nil {
 		return nil, err
 	}
-	ids := BuildTextInputIDs(proc, text, seqLen)
 
 	if opts.ORTSharedLibraryPath != "" {
 		ort.SetSharedLibraryPath(opts.ORTSharedLibraryPath)
@@ -39,7 +48,7 @@ func EmbedText(textModelPath, tokenizerPath, text string, opts Options, outputDi
 	}
 	defer ort.DestroyEnvironment()
 
-	inTensor, err := ort.NewTensor(ort.NewShape(1, int64(seqLen)), ids)
+	inTensor, err := ort.NewEmptyTensor[int64](ort.NewShape(1, int64(seqLen)))
 	if err != nil {
 		return nil, err
 	}
@@ -59,12 +68,13 @@ func EmbedText(textModelPath, tokenizerPath, text string, opts Options, outputDi
 	}
 	defer session.Destroy()
 
-	if err := session.Run(); err != nil {
-		return nil, err
+	vecs := make([][]float32, len(texts))
+	for i, text := range texts {
+		copy(inTensor.GetData(), BuildTextInputIDs(proc, text, seqLen))
+		if err := session.Run(); err != nil {
+			return nil, err
+		}
+		vecs[i] = append([]float32(nil), out.GetData()...)
 	}
-
-	src := out.GetData()
-	vec := make([]float32, len(src))
-	copy(vec, src) // copy out of the tensor's backing memory before Destroy
-	return vec, nil
+	return vecs, nil
 }

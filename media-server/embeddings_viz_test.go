@@ -10,7 +10,40 @@ import (
 	"testing"
 
 	"github.com/stevecastle/shrike/embedvec"
+	"github.com/stevecastle/shrike/mediaext"
 )
+
+func TestVizPreviewFormats(t *testing.T) {
+	mux := http.NewServeMux()
+	RegisterVizRoutes(mux, newIndexTestDeps(t))
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/viz/preview.js", nil))
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Header().Get("Content-Type"), "javascript") {
+		t.Fatalf("preview script: %d %s", rr.Code, rr.Header().Get("Content-Type"))
+	}
+	var formats map[string]struct{ MIME, Thumbnail string }
+	line, _, _ := strings.Cut(rr.Body.String(), "\n")
+	data := strings.TrimSuffix(strings.TrimPrefix(line, "const vizPreviewFormats = "), ";")
+	if err := json.Unmarshal([]byte(data), &formats); err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range mediaext.MediaExts() {
+		format := formats[ext]
+		path := "sample" + strings.ToUpper(ext)
+		if format.MIME != mediaext.MimeType(path) {
+			t.Errorf("%s: missing or incorrect original MIME type %q", ext, format.MIME)
+		}
+		want := "other"
+		if mediaext.IsVideo(path) || ext == ".gif" || ext == ".ogg" {
+			want = "video"
+		} else if mediaext.IsImage(path) {
+			want = "image"
+		}
+		if format.Thumbnail != want || strings.HasSuffix(getThumbnailPath(path, "", "thumbnail_path_600", 0), ".mp4") != (want == "video") {
+			t.Errorf("%s: preview uses %q, expected %q with matching thumbnail path", ext, format.Thumbnail, want)
+		}
+	}
+}
 
 func seedVizEmbedding(t *testing.T, deps *Dependencies, path, model string, vec []float32) {
 	t.Helper()
@@ -140,7 +173,7 @@ func TestVizIndexPageServed(t *testing.T) {
 	}
 	body := rr.Body.String()
 	// The index must link every visualization page.
-	for _, want := range []string{`href="/viz/embeddings"`, `href="/viz/treemap"`} {
+	for _, want := range []string{`href="/viz/embeddings"`, `href="/viz/treemap"`, `href="/viz/semantic"`, `href="/viz/axis-analysis"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("index page missing %q", want)
 		}

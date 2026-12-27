@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/base64"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -70,6 +71,7 @@ func main() {
 	flag.IntVar(&threads, "threads", 0, "CPU intra-op threads (0 = ONNX Runtime default)")
 	// text mode
 	flag.StringVar(&textStr, "text", "", "Text to encode (enables text mode)")
+	textBatch := flag.Bool("text-batch", false, "Encode a JSON array of prompts from stdin, one vector per output line")
 	flag.StringVar(&textModel, "text-model", "", "Path to ONNX text encoder model (required in text mode)")
 	flag.StringVar(&tokenizerPath, "tokenizer", "", "Path to SentencePiece tokenizer.model (required in text mode)")
 	flag.StringVar(&textInput, "text-input", "input_ids", "Text encoder input tensor name")
@@ -167,8 +169,7 @@ func main() {
 		return
 	}
 
-	// Text mode: --text is non-empty
-	if textStr != "" {
+	if textStr != "" || *textBatch {
 		if textModel == "" || tokenizerPath == "" {
 			fmt.Fprintln(os.Stderr, "Error: --text-model and --tokenizer are required in text mode")
 			flag.Usage()
@@ -179,12 +180,19 @@ func main() {
 		opts.OutputName = textOutput
 		opts.ORTSharedLibraryPath = ortLibPath
 
-		vec, err := onnxtag.EmbedText(textModel, tokenizerPath, textStr, opts, dim, seqLen)
+		texts := []string{textStr}
+		if *textBatch {
+			if err := json.NewDecoder(os.Stdin).Decode(&texts); err != nil {
+				log.Fatalf("decode prompts: %v", err)
+			}
+		}
+		vecs, err := onnxtag.EmbedTexts(textModel, tokenizerPath, texts, opts, dim, seqLen)
 		if err != nil {
 			log.Fatalf("embed text failed: %v", err)
 		}
-		norm := embedvec.Normalize(vec)
-		fmt.Println(base64.StdEncoding.EncodeToString(embedvec.Encode(norm)))
+		for _, vec := range vecs {
+			fmt.Println(base64.StdEncoding.EncodeToString(embedvec.Encode(embedvec.Normalize(vec))))
+		}
 		return
 	}
 

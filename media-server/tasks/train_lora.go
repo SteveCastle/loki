@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stevecastle/shrike/appconfig"
 	"github.com/stevecastle/shrike/jobqueue"
 )
 
@@ -254,6 +255,16 @@ var lokiTuneBin = func() (string, error) {
 	return p, nil
 }
 
+func trainLoraTool(bin string) aiToolRun {
+	tool := aiToolRun{Bin: bin}
+	// loki-tune's --model selects the image checkpoint. Its loki-scribe
+	// subprocesses inherit the text model for shared traits and captions.
+	if model := strings.TrimSpace(appconfig.Get().TextModel); model != "" {
+		tool.Env = []string{"LOKI_SCRIBE_MODEL=" + model}
+	}
+	return tool
+}
+
 func trainLoraTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 	ctx := j.Ctx
 	const tag = "train-lora"
@@ -390,7 +401,7 @@ func trainLoraTask(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mutex) error {
 	}()
 
 	_ = q.SetJobProgress(j.ID, 0, 1)
-	tool := aiToolRun{Bin: bin}
+	tool := trainLoraTool(bin)
 	out, waitErr := runAICLI(procCtx, q, j.ID, tag, tool, args, func(i, n int) {
 		_ = q.SetJobProgress(j.ID, i, n)
 	})

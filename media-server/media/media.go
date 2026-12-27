@@ -2334,6 +2334,28 @@ func InitializeSchema(db *sql.DB) error {
 		log.Printf("warning: failed to create idx_media_embedding_model: %v", err)
 	}
 
+	// The explorer stores text vectors separately from searchable media.
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS semantic_concept (
+			model TEXT NOT NULL,
+			label TEXT NOT NULL,
+			category TEXT NOT NULL,
+			vector BLOB NOT NULL,
+			PRIMARY KEY (model, label)
+		)`); err != nil {
+		return fmt.Errorf("create semantic concepts: %w", err)
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS semantic_axis (
+			model TEXT NOT NULL,
+			left_label TEXT NOT NULL,
+			right_label TEXT NOT NULL,
+			PRIMARY KEY (model, left_label, right_label),
+			CHECK (left_label <> right_label)
+		)`); err != nil {
+		return fmt.Errorf("create semantic axes: %w", err)
+	}
+
 	// Face identity tables (face detection/recognition feature). Decided up
 	// front because they're hard to reverse:
 	//   - bbox coordinates are RELATIVE ([0,1] of the image dimensions) so

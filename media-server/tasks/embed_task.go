@@ -1,9 +1,11 @@
 package tasks
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -530,12 +532,8 @@ func runEmbedSubprocess(ctx context.Context, embedBin, imageModelPath, ortLib, i
 	return embedvec.Decode(raw)
 }
 
-// runEmbedTextSubprocess invokes embed.exe for one text query and returns the
-// decoded, already-L2-normalized vector. It mirrors runEmbedSubprocess but
-// passes --text/--text-model/--tokenizer instead of --model/--image.
-func runEmbedTextSubprocess(ctx context.Context, embedBin, textModel, tokenizer, ortLib, text string, m EmbedModel) ([]float32, error) {
+func runEmbedTextSubprocess(ctx context.Context, embedBin, textModel, tokenizer, ortLib string, texts []string, m EmbedModel) ([][]float32, error) {
 	args := []string{
-		"--text=" + text,
 		"--text-model=" + textModel,
 		"--tokenizer=" + tokenizer,
 		fmt.Sprintf("--dim=%d", m.Dim),
@@ -552,22 +550,37 @@ func runEmbedTextSubprocess(ctx context.Context, embedBin, textModel, tokenizer,
 	if ortLib != "" {
 		args = append(args, "--ort="+ortLib)
 	}
+	var input []byte
+	if len(texts) == 1 {
+		args = append(args, "--text="+texts[0])
+	} else {
+		args = append(args, "--text-batch")
+		input, _ = json.Marshal(texts)
+	}
 	// Same independent deadline as runEmbedSubprocess: a hung text encode must
 	// not pin a request handler forever.
 	ctx, cancel := context.WithTimeout(ctx, OnnxFileTimeout())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, embedBin, args...)
+	cmd.Stdin = bytes.NewReader(input)
 	platform.HideSubprocessWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, embedSubprocessError(err)
 	}
-	line := strings.TrimSpace(string(out))
-	raw, err := base64.StdEncoding.DecodeString(line)
-	if err != nil {
-		return nil, fmt.Errorf("decode base64 vector: %w", err)
+	lines := strings.Fields(string(out))
+	if len(lines) != len(texts) {
+		return nil, fmt.Errorf("encoder returned %d vectors for %d prompts", len(lines), len(texts))
 	}
-	return embedvec.Decode(raw)
+	vecs := make([][]float32, len(lines))
+	for i, line := range lines {
+		raw, err := base64.StdEncoding.DecodeString(line)
+		if err != nil || len(raw) != 4*m.Dim {
+			return nil, fmt.Errorf("invalid %s vector at index %d", m.ID, i)
+		}
+		vecs[i], _ = embedvec.Decode(raw)
+	}
+	return vecs, nil
 }
 
 // TextQueryVector encodes text with the multimodal text-search model's text
@@ -576,10 +589,22 @@ func runEmbedTextSubprocess(ctx context.Context, embedBin, textModel, tokenizer,
 // Returns an error (not a panic) when the model, tokenizer, or embed binary
 // is absent.
 func TextQueryVector(ctx context.Context, text string) ([]float32, EmbedModel, error) {
+	vecs, model, err := TextQueryVectors(ctx, []string{text})
+	if err != nil {
+		return nil, model, err
+	}
+	return vecs[0], model, nil
+}
+
+// TextQueryVectors encodes a group of prompts in one worker process.
+func TextQueryVectors(ctx context.Context, texts []string) ([][]float32, EmbedModel, error) {
 	// Text->image search needs a text encoder; resolve the multimodal model
 	// (the active model if it's multimodal, otherwise SigLIP 2). Vectors are
 	// matched against this model's image embeddings.
 	m := TextSearchModel()
+	if len(texts) == 0 {
+		return nil, m, fmt.Errorf("no prompts to encode")
+	}
 	if !m.Multimodal || m.TextModelFile == "" {
 		return nil, m, fmt.Errorf("model %q does not support text search", m.ID)
 	}
@@ -607,7 +632,7 @@ func TextQueryVector(ctx context.Context, text string) ([]float32, EmbedModel, e
 	if embedBin == "" {
 		return nil, m, bundledMissing("embed")
 	}
-	vec, err := runEmbedTextSubprocess(ctx, embedBin, textModel, tokenizer, ortLib, text, m)
+	vec, err := runEmbedTextSubprocess(ctx, embedBin, textModel, tokenizer, ortLib, texts, m)
 	if err != nil {
 		return nil, m, err
 	}

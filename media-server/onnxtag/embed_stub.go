@@ -20,6 +20,10 @@ func EmbedText(textModelPath, tokenizerPath, text string, opts Options, outputDi
 	return nil, ErrCGORequired
 }
 
+func EmbedTexts(textModelPath, tokenizerPath string, texts []string, opts Options, outputDim, seqLen int) ([][]float32, error) {
+	return nil, ErrCGORequired
+}
+
 // EmbedProvider mirrors the cgo type so non-cgo callers compile.
 type EmbedProvider string
 

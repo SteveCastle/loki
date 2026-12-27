@@ -1,0 +1,758 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Semantic Explorer · Lowkey</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0e14;--panel:#111722;--line:#293243;--dim:#9daac0;--text:#e6edf8;--blue:#87bbff;--mint:#61ddbe;--peach:#ffaf89}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);font:14px/1.5 system-ui,"Segoe UI",sans-serif;color:var(--text)}
+main{max-width:1480px;margin:auto;padding:22px 3vw 44px}
+h1,h2,p{margin:0}h1{font-size:23px;letter-spacing:-.6px}h2{font-size:16px;letter-spacing:-.25px}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+small,.hint,#detail{font-size:12px;color:var(--dim)}
+button,input,select{min-width:0;font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px;padding:7px 11px;background:#192230}
+button,select{cursor:pointer}button{font-weight:550;font-size:13px}
+button:hover:not(:disabled),select:hover{border-color:var(--blue);color:white;background:#243349}
+button:disabled{opacity:.46;cursor:default}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+input{flex:1;background:#0c111a}input::placeholder{color:#8695ad}
+.row,header,form,.tabs{display:flex;align-items:center;gap:9px}
+.wrap{flex-wrap:wrap}.spacer{flex:1}
+header{margin-bottom:18px;flex-wrap:wrap;gap:14px}
+header a{border-right:1px solid var(--line);padding-right:15px}
+#model{color:var(--dim);font:12px ui-monospace,monospace}
+#message{color:var(--peach);margin:0 0 14px;overflow-wrap:anywhere}
+#message:empty,#custom:empty,[hidden]{display:none!important}
+#basis{display:block;padding:8px 16px 0}
+#results[aria-busy]{opacity:.5}
+.layout{display:grid;grid-template-columns:minmax(285px,29%) minmax(0,1fr);gap:16px}
+.panel,dialog{border:1px solid var(--line);border-radius:14px;background:var(--panel);min-width:0}
+aside{display:flex;flex-direction:column;overflow:hidden}
+.pad{padding:16px}
+.eyebrow{color:var(--dim);font-size:11px;font-weight:650;letter-spacing:1.3px;text-transform:uppercase}
+#photo{display:grid;place-items:center;background:#070a10;min-height:180px;height:clamp(216px,21vw,316px);position:relative;overflow:hidden}
+viz-preview :is(img,video){position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+viz-preview audio{width:100%}
+#name,.ellipsis{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#name{font-weight:600;margin-bottom:10px}
+#create{margin-top:auto;border-top:1px solid var(--line)}
+#create form{margin:10px 0 6px}
+.primary{color:#081525;background:#91c0ff;border-color:transparent;font-weight:700}
+#custom{max-height:83px;overflow:auto;margin-top:10px}
+.pill{display:inline-flex;align-items:center;gap:0;border:1px solid var(--line);border-radius:8px;max-width:100%}
+.pill button{border:0;background:transparent;padding:4px 8px}
+#analysis{display:flex;flex-direction:column;overflow:hidden}
+.toolbar{padding:13px 16px;border-bottom:1px solid var(--line)}
+.tabs{gap:2px;background:#090f18;border:1px solid var(--line);border-radius:9px;padding:3px}
+.tabs button{border:0;background:none;color:var(--dim);padding:6px 12px;border-radius:6px}
+.tabs [aria-pressed=true]{background:#243752;color:#c5e1ff}
+select{font-size:13px}
+#stage{flex:1;min-height:340px;position:relative;isolation:isolate;background:radial-gradient(ellipse at center,#162236,#101620 76%)}
+#cloud,#ranking,#axes,#waiting{position:absolute;inset:0;overflow:auto}
+#waiting{display:grid;place-items:center;text-align:center;padding:20px;color:var(--dim)}
+#cloud{overflow:hidden;background-image:radial-gradient(#95b9f016 1px,transparent 1px);background-size:19px 19px}
+.word{position:absolute;white-space:nowrap;line-height:1.15;letter-spacing:-.03em;border:0;padding:2px 5px;border-radius:6px;background:none;max-width:calc(100% - 16px);overflow:hidden;text-overflow:ellipsis}
+.word:hover,.word:focus-visible,.word.chosen{background:#293852;color:white!important;z-index:1}
+.word.chosen{outline:1px solid var(--blue)}
+#legend{padding:8px 15px;border-top:1px solid var(--line);gap:4px 13px;justify-content:center}
+.key{font-size:11px;color:var(--dim)}.key::before{content:"";background:var(--swatch);width:7px;height:7px;display:inline-block;border-radius:50%;margin-right:5px}
+#actions{border-top:1px solid var(--line);padding:12px 16px}
+#selected{max-width:100%;font-size:15px;font-weight:650;display:block}
+#detail{font-variant-numeric:tabular-nums}
+#description{min-width:120px;flex:1}
+#toward,.positive{color:var(--mint)}#away,.negative{color:var(--peach)}
+#how{padding:0 16px 12px;font-size:12px;color:var(--dim)}
+kbd{padding:1px 4px;border:1px solid #36445a;border-radius:4px;font:inherit}
+#ranking,#axes{padding:0 16px 10px;background:var(--panel)}
+#filters{position:sticky;top:0;z-index:2;padding:10px 0;background:var(--panel)}
+.entry{display:grid;grid-template-columns:minmax(0,1fr) minmax(65px,30%) 62px;align-items:center;gap:10px;width:100%;text-align:left;padding:7px 6px;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;font-weight:500}
+.entry.chosen{background:#1d2b3f}
+.entry b{text-align:right;font:13px ui-monospace,monospace;color:var(--text)}
+.track{position:relative;background:#253046;border-radius:4px;height:5px;display:block}
+.track i{height:100%;display:block;border-radius:4px;background:var(--color)}
+.axis{display:grid;gap:8px;grid-template-columns:26% 1fr 26% 26px;align-items:center;margin:7px 0}
+.axis button{border:none;background:none;color:#c6d7ee;padding:5px;text-align:left;overflow-wrap:anywhere}
+.axis button:nth-child(3){text-align:right}
+.axis button.chosen{background:#243752;color:white}
+.axis .remove{font-size:18px;color:var(--dim);text-align:center;padding:0}
+.axis .remove:hover{color:var(--peach)}
+.axis .track{background:linear-gradient(90deg,#8773b2,#38445d,#447fa9)}
+.axis i{position:absolute;top:-4px;transform:translateX(-50%);background:white;height:13px;width:5px}
+.axis .track:after{content:"";height:11px;position:absolute;left:50%;top:-3px;border-left:1px solid #adb5cb}
+#axisForm{margin:14px 0 6px;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto}
+#axisForm span{color:var(--dim)}
+#addAxis{color:var(--mint)}
+#axisNote{display:block;overflow-wrap:anywhere}
+#axisNote.error{color:var(--peach)}
+#axisList .eyebrow{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+@media(max-width:520px){#axisForm{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}#addAxis{grid-column:1/-1}.axis{gap:4px}}
+section.results{margin-top:22px}
+#query{margin:10px 0}
+#query:empty{display:none}
+#strength{width:100px;vertical-align:middle;accent-color:var(--blue)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(142px,1fr));gap:12px}
+.tile{background:var(--panel);padding:0;border-radius:10px;overflow:hidden;text-align:left;position:relative}
+.tile viz-preview{display:grid;place-items:center;position:relative;width:100%;aspect-ratio:1.42;background:#080c13;color:var(--dim)}
+.tile viz-preview :is(img,video){object-fit:cover}
+.tile span{display:block;font-size:12px;padding:8px 9px}
+.tile small{position:absolute;top:6px;right:6px;background:#070a10d9;color:#eff4ff;border-radius:5px;padding:2px 6px;font-variant-numeric:tabular-nums}
+#results{margin-top:12px}#results:empty:before{content:"No other matching images.";color:var(--dim);grid-column:1/-1}
+dialog{width:min(940px,94vw);max-height:88vh;padding:18px;color:var(--text)}
+dialog::backdrop{background:#030609c9;backdrop-filter:blur(5px)}
+dialog form{margin:16px 0}#pages{margin-top:14px}
+#progress{font-size:12px;color:var(--mint)}
+@media(max-width:920px){main{padding:16px}.layout{grid-template-columns:255px minmax(0,1fr);gap:10px}.toolbar{gap:7px}.tabs button{padding:6px 8px}#stage{min-height:360px}#description{flex-basis:100%}.pad{padding:12px}.toolbar .spacer{display:none}}
+@media(max-width:720px){.layout{display:flex;flex-direction:column}header{gap:8px}h1{font-size:20px}#model{display:none}#photo{height:200px}#stage{min-height:350px}.toolbar,.pad,#actions{padding:12px}.toolbar{justify-content:space-between}#filters{flex-wrap:wrap}.tiles{grid-template-columns:repeat(auto-fill,minmax(119px,1fr))}.row{gap:6px}#actions button{padding:7px 9px}#detail{font-size:11px}}
+</style>
+</head>
+<body>
+<main>
+<header><a href="/viz/">‹ Viz</a><h1>Semantic Explorer</h1><span class="spacer"></span><span id="progress" role="status"></span><button id="retry" hidden>Retry</button><span id="model"></span></header>
+<div id="message" role="alert"></div>
+<div class="layout">
+<aside class="panel">
+  <div class="row pad"><span class="eyebrow">Source image</span><span class="spacer"></span><button id="back" disabled>← Back</button></div>
+  <viz-preview id="photo" placeholder="Choose an indexed image"></viz-preview>
+  <div class="pad">
+    <div id="name">No image selected</div>
+    <div class="row"><button id="browse" class="primary">Browse library</button><button id="shuffle">Shuffle</button></div>
+  </div>
+  <div class="pad" id="create">
+    <h2>Add a concept</h2>
+    <form id="add"><input id="phrase" aria-label="New concept" maxlength="80" required placeholder="Word or short phrase"><button type="submit" id="save">Embed</button></form>
+    <p class="hint" id="saveNote" role="status">Saved to this library and scored on every image.</p>
+    <div id="custom" class="row wrap"></div>
+  </div>
+</aside>
+<section class="panel" id="analysis">
+  <div class="row toolbar wrap">
+    <div class="tabs" aria-label="Analysis view"><button aria-pressed="true" data-view="cloud">Cloud</button><button aria-pressed="false" data-view="ranking">Ranked</button><button aria-pressed="false" data-view="axes">Axes</button></div>
+    <span class="spacer"></span>
+    <a id="axisAnalysis" href="/viz/axis-analysis">Axis analysis ↗</a>
+    <select id="mode" aria-label="Score by"><option value="score">Best match</option><option value="library">Distinct in library</option><option value="nearby">Distinct among neighbors</option></select>
+  </div>
+  <div id="stage">
+    <div id="cloud"></div>
+    <div id="ranking" hidden>
+      <div id="filters" class="row"><input id="filter" placeholder="Filter concepts" aria-label="Filter concepts"><select id="category" aria-label="Category"><option value="">All categories</option></select></div>
+      <div id="list"></div>
+    </div>
+    <div id="axes" hidden>
+      <form id="axisForm">
+        <input id="axisLeft" list="axisOptions" maxlength="80" required aria-label="Left concept" placeholder="Left concept">
+        <span aria-hidden="true">↔</span>
+        <input id="axisRight" list="axisOptions" maxlength="80" required aria-label="Right concept" placeholder="Right concept">
+        <button id="addAxis" type="submit">+ Add axis</button>
+      </form>
+      <datalist id="axisOptions"></datalist>
+      <small id="axisNote" role="status">Choose existing concepts or type new phrases. New terms also join the cloud.</small>
+      <div id="axisList"></div>
+      <small>The center means equal similarity. Select either end to explore that concept.</small>
+    </div>
+    <div id="waiting">Loading indexed images…</div>
+  </div>
+  <div id="legend" class="row wrap"></div>
+  <small id="basis" hidden></small>
+  <div id="actions" class="row wrap">
+    <div id="description"><span id="selected" class="ellipsis">Select a concept</span><div id="detail"></div></div>
+    <button id="find" disabled>Search</button><button id="toward" disabled>+ Toward</button><button id="away" disabled>− Away</button>
+  </div>
+  <p id="how"><span id="gestures">Click a word to search. <kbd>Shift</kbd> click to steer toward it, <kbd>Alt</kbd> click to steer away.</span> Scores are associations, not probabilities.</p>
+</section>
+</div>
+<section class="results">
+  <div class="row wrap"><h2 id="heading">Nearest images</h2><span class="spacer"></span><label class="hint" id="weight" hidden>Influence <input type="range" min="0.1" max="3" value="1" step="0.1" id="strength"> <output id="value">1.0</output></label><button id="reset" hidden>Reset search</button></div>
+  <div id="query" class="row wrap"></div>
+  <div id="results" class="tiles"></div>
+</section>
+</main>
+<dialog id="picker">
+  <div class="row"><h2>Browse indexed images</h2><span class="spacer"></span><button id="close">Close</button></div>
+  <form id="lookup"><input id="path" type="search" placeholder="Filter by filename or folder" aria-label="Filename or folder"><button>Find</button></form>
+  <div id="choices" class="tiles"></div>
+  <div class="row" id="pages"><small id="count"></small><span class="spacer"></span><button id="prev">Previous</button><button id="next">Next</button></div>
+</dialog>
+<script src="/viz/preview.js"></script>
+<script>
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+if (matchMedia('(pointer: coarse)').matches) {
+  $('gestures').textContent = 'Tap a word, then choose Search, Toward or Away. Repeat to combine concepts.';
+}
+const colors = {
+  Subject: '#90c6ff',
+  Nature: '#66dfb7',
+  Place: '#ffb584',
+  Object: '#f6d47c',
+  Action: '#73d6f1',
+  Style: '#c2abff',
+  Mood: '#ff96bb',
+  Composition: '#a3d594',
+  Palette: '#d3b2a2',
+  Light: '#ffde90',
+  Custom: '#fff',
+};
+let path = '',
+  report = null,
+  selected = '',
+  pinned = '',
+  view = 'cloud',
+  offset = 0,
+  textOnly = false;
+let analysisID = 0,
+  searchID = 0,
+  browseID = 0,
+  preparing = false;
+const terms = new Map(),
+  trail = [];
+const filename = (p) => p.split(/[\\/]/).pop();
+const mode = () => $('mode').value;
+const signed = (x) => (x > 0 ? '+' : '') + x.toFixed(3);
+const word = (label) => report?.words.find((c) => c.label === label);
+const showError = (e) => {
+  $('message').textContent = e.message;
+};
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+}
+function button(text, fn, cls) {
+  const b = el('button', cls, text);
+  b.type = 'button';
+  b.onclick = fn;
+  return b;
+}
+async function api(route, body) {
+  const res = await fetch(
+    '/api/semantic/' + route,
+    body
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      : { cache: 'no-store' }
+  );
+  if (res.status === 401 || res.status === 403 || res.redirected)
+    throw Error('Sign in as a server admin to explore this library.');
+  const data = await res.json();
+  if (!res.ok) throw Error(data.error || 'Server error ' + res.status);
+  return data;
+}
+function tile(p, score) {
+  const b = button(
+    '',
+    () => {
+      $('picker').close();
+      openImage(p);
+    },
+    'tile'
+  );
+  b.title = p;
+  const preview = el('viz-preview');
+  preview.setAttribute('tile', '');
+  preview.setAttribute('path', p);
+  b.append(preview, el('span', 'ellipsis', filename(p)));
+  if (score != null) b.append(el('small', '', score.toFixed(3)));
+  return b;
+}
+async function browse(start = 0) {
+  const id = ++browseID;
+  $('count').textContent = 'Looking up images…';
+  try {
+    const data = await api('browse?offset=' + start + '&q=' + encodeURIComponent($('path').value.trim()));
+    if (id !== browseID) return;
+    offset = start;
+    $('choices').replaceChildren(...data.paths.map((p) => tile(p)));
+    $('count').textContent = data.paths.length
+      ? offset + 1 + '–' + (offset + data.paths.length)
+      : 'No indexed images match.';
+    $('prev').disabled = !offset;
+    $('next').disabled = !data.more;
+  } catch (e) {
+    $('count').textContent = e.message;
+  }
+}
+$('browse').onclick = () => {
+  $('picker').showModal();
+  browse();
+};
+$('lookup').onsubmit = (e) => {
+  e.preventDefault();
+  browse();
+};
+$('prev').onclick = () => browse(offset - 24);
+$('next').onclick = () => browse(offset + 24);
+$('close').onclick = () => $('picker').close();
+$('shuffle').onclick = async () => {
+  try {
+    const data = await api('browse?shuffle=1');
+    const p = data.paths.find((p) => p !== path);
+    if (p) openImage(p);
+    else throw Error('No other indexed images yet.');
+  } catch (e) {
+    showError(e);
+  }
+};
+$('back').onclick = () => {
+  if (trail.length) openImage(trail.pop(), false);
+};
+function openImage(p, remember = true) {
+  if (remember && path && path !== p) trail.push(path);
+  $('back').disabled = !trail.length;
+  path = p;
+  const url = new URL(location.href);
+  url.searchParams.set('path', p);
+  history.replaceState(null, '', url);
+  $('name').textContent = filename(p);
+  $('name').title = p;
+  $('axisAnalysis').href = '/viz/axis-analysis?path=' + encodeURIComponent(p);
+  $('photo').setAttribute('path', p);
+  report = null;
+  selected = '';
+  pinned = '';
+  resetSearch();
+  $('message').textContent = '';
+  $('custom').replaceChildren();
+  $('waiting').textContent = 'Comparing embeddings…';
+  render();
+  refresh();
+  window.scrollTo({ top: 0, behavior: 'instant' });
+}
+async function refresh() {
+  const id = ++analysisID;
+  try {
+    const data = await api('analyze?path=' + encodeURIComponent(path));
+    if (id !== analysisID) return;
+    report = data;
+    $('waiting').textContent = 'Preparing the first concepts…';
+    $('mode').querySelector('[value=nearby]').disabled = !report.neighbors;
+    if (!report.neighbors && mode() === 'nearby') $('mode').value = 'score';
+    if (!terms.size) renderResults(report.hits);
+    renderCustom();
+    render();
+  } catch (e) {
+    if (id !== analysisID) return;
+    $('waiting').textContent = 'Select an image with a SigLIP 2 embedding.';
+    showError(e);
+  }
+}
+async function prepare() {
+  if (preparing) return;
+  preparing = true;
+  $('retry').hidden = true;
+  try {
+    for (;;) {
+      const data = await api('concepts', { action: 'prepare' });
+      const done = data.ready === data.total;
+      $('progress').textContent = done
+        ? data.total + ' starter concepts'
+        : 'Embedding ' + data.ready + ' / ' + data.total + '…';
+      if (!report || report.words.filter((c) => c.category !== 'Custom').length < data.ready) await refresh();
+      if (done) break;
+    }
+  } catch (e) {
+    $('progress').textContent = 'Vocabulary paused';
+    $('waiting').textContent = 'Could not prepare the vocabulary.';
+    $('retry').hidden = false;
+    showError(e);
+  } finally {
+    preparing = false;
+  }
+}
+$('retry').onclick = () => {
+  $('message').textContent = '';
+  prepare();
+};
+$('add').onsubmit = async (e) => {
+  e.preventDefault();
+  const label = $('phrase').value.trim();
+  if (!label || !path) return;
+  $('save').disabled = true;
+  $('saveNote').textContent = 'Encoding locally…';
+  try {
+    const data = await api('concepts', { action: 'add', label });
+    $('saveNote').textContent = data.existing
+      ? 'Already in the vocabulary. Highlighted in the cloud.'
+      : 'Saved. Highlighted even if the match is weak.';
+    $('phrase').value = '';
+    selected = pinned = data.label;
+    view = 'cloud';
+    await refresh();
+  } catch (e) {
+    $('saveNote').textContent = e.message;
+  } finally {
+    $('save').disabled = false;
+  }
+};
+function renderCustom() {
+  $('custom').replaceChildren();
+  for (const c of report.words.filter((c) => c.category === 'Custom')) {
+    const pill = el('span', 'pill');
+    const pin = button(
+      c.label,
+      () => {
+        selected = pinned = c.label;
+        view = 'cloud';
+        render();
+      },
+      'ellipsis'
+    );
+    pin.title = 'Highlight ' + c.label;
+    const remove = button('×', async () => {
+      if (!confirm('Remove “' + c.label + '” from this library’s vocabulary?')) return;
+      try {
+        await api('concepts', { action: 'remove', label: c.label });
+        if (pinned === c.label) pinned = '';
+        if (terms.has(c.label)) resetSearch();
+        await refresh();
+      } catch (e) {
+        showError(e);
+      }
+    });
+    remove.title = 'Remove ' + c.label;
+    remove.setAttribute('aria-label', remove.title);
+    pill.append(pin, remove);
+    $('custom').append(pill);
+  }
+}
+function select(label) {
+  selected = label;
+  const c = word(label);
+  $('selected').textContent = c ? c.label : 'Select a concept';
+  $('selected').style.color = c ? colors[c.category] : '';
+  $('detail').textContent = c
+    ? 'Match ' +
+      c.score.toFixed(3) +
+      ' · Library Δ ' +
+      signed(c.library) +
+      (report.neighbors ? ' · Nearby Δ ' + signed(c.nearby) : '')
+    : '';
+  for (const id of ['find', 'toward', 'away']) $(id).disabled = !c;
+  document
+    .querySelectorAll('[data-word]')
+    .forEach((b) => b.classList.toggle('chosen', b.dataset.word === selected));
+}
+function conceptButton(c, cls) {
+  const b = button(
+    c.label,
+    (e) => {
+      select(c.label);
+      if (e.pointerType === 'touch') return;
+      steer(e.altKey ? -1 : e.shiftKey ? 1 : 0);
+    },
+    cls
+  );
+  b.dataset.word = c.label;
+  b.title =
+    c.label +
+    ' · ' +
+    c.category +
+    ' · Match ' +
+    c.score.toFixed(3) +
+    ' · Library Δ ' +
+    signed(c.library) +
+    (report.neighbors ? ' · Nearby Δ ' + signed(c.nearby) : '');
+  b.onfocus = () => select(c.label);
+  return b;
+}
+function cloud() {
+  const box = $('cloud');
+  box.replaceChildren();
+  if (!report?.words.length || box.hidden) return;
+  const items = report.clouds[mode()].slice();
+  const pin = report.words.findIndex((c) => c.label === pinned);
+  if (pin >= 0) {
+    const i = items.findIndex((x) => x.index === pin);
+    if (i >= 0) items.splice(i, 1);
+    items.unshift({ index: pin, near: -1 });
+  }
+  const W = box.clientWidth,
+    H = box.clientHeight,
+    placed = new Map();
+  const values = items.map((x) => report.words[x.index][mode()]);
+  const high = Math.max(...values),
+    low = Math.min(...values);
+  // Related words start near their closest higher-ranked label. A
+  // deterministic elliptical spiral finds the first free rectangle.
+  for (const item of items) {
+    const c = report.words[item.index],
+      b = conceptButton(c, 'word');
+    const size = Math.sqrt((c[mode()] - low) / Math.max(0.00001, high - low));
+    b.style.color = colors[c.category];
+    b.style.fontSize = 13 + size * Math.min(34, W / 23) + 'px';
+    b.style.fontWeight = size > 0.66 ? 720 : 530;
+    box.append(b);
+    const w = b.offsetWidth,
+      h = b.offsetHeight;
+    const other = placed.get(item.near);
+    const cx = other ? other.x + other.w / 2 : W / 2,
+      cy = other ? other.y + other.h / 2 : H / 2;
+    let fit = false;
+    for (let k = 0; k < 1300; k++) {
+      const angle = k * 2.4 + item.index;
+      const radius = (Math.sqrt(k) * H) / 29;
+      const x = Math.round(cx + (Math.cos(angle) * radius * W) / H - w / 2);
+      const y = Math.round(cy + Math.sin(angle) * radius - h / 2);
+      if (x < 5 || y < 5 || x + w > W - 5 || y + h > H - 5) continue;
+      let free = true;
+      for (const p of placed.values()) {
+        if (x < p.x + p.w + 2 && x + w + 2 > p.x && y < p.y + p.h + 2 && y + h + 2 > p.y) {
+          free = false;
+          break;
+        }
+      }
+      if (!free) continue;
+      placed.set(item.index, { x, y, w, h });
+      b.style.left = x + 'px';
+      b.style.top = y + 'px';
+      b.classList.toggle('chosen', c.label === selected);
+      fit = true;
+      break;
+    }
+    if (!fit) b.remove();
+  }
+}
+new ResizeObserver(cloud).observe($('cloud'));
+function ranked() {
+  const q = $('filter').value.trim().toLowerCase(),
+    cat = $('category').value;
+  const rows = report.words
+    .filter((c) => (!cat || cat === c.category) && c.label.includes(q))
+    .sort((a, b) => b[mode()] - a[mode()]);
+  const list = $('list');
+  list.replaceChildren();
+  const scale = Math.max(0.0001, ...rows.map((c) => Math.abs(c[mode()])));
+  for (const c of rows) {
+    const b = conceptButton(c, 'entry'),
+      bar = el('span', 'track'),
+      fill = el('i');
+    b.style.color = colors[c.category];
+    fill.style.width = (100 * Math.abs(c[mode()])) / scale + '%';
+    fill.style.background = c[mode()] < 0 ? '#bc7869' : colors[c.category];
+    bar.append(fill);
+    b.replaceChildren(el('span', 'ellipsis', c.label), bar, el('b', '', signed(c[mode()])));
+    list.append(b);
+  }
+  if (!rows.length) list.append(el('p', 'hint', 'No matching concepts.'));
+}
+async function changeAxis(action, left, right) {
+  const note = $('axisNote');
+  const form = $('axisForm');
+  if (form.hasAttribute('aria-busy')) return;
+  form.setAttribute('aria-busy', 'true');
+  for (const field of form.elements) field.disabled = true;
+  note.classList.remove('error');
+  note.textContent = action === 'add' ? 'Checking concepts and embedding new phrases…' : 'Removing axis…';
+  try {
+    const pair = await api('axes', { action, left, right });
+    if (action === 'add') form.reset();
+    note.textContent = action === 'add'
+      ? 'Saved “' + pair.join(' ↔ ') + '” to this library.'
+      : 'Axis removed. Both concepts are still available.';
+    await refresh();
+    if (action === 'add') $('axes').scrollTop = 0;
+  } catch (e) {
+    note.classList.add('error');
+    note.textContent = e.message;
+    $('axes').scrollTop = 0;
+  } finally {
+    form.removeAttribute('aria-busy');
+    for (const field of form.elements) field.disabled = false;
+  }
+}
+$('axisForm').onsubmit = (e) => {
+  e.preventDefault();
+  changeAxis('add', $('axisLeft').value, $('axisRight').value);
+};
+function axes() {
+  $('axisOptions').replaceChildren(...report.words.map(c => new Option(c.label, c.label)));
+  const box = $('axisList');
+  box.replaceChildren();
+  if (report.customAxes.length) {
+    box.append(el('h2', 'eyebrow', 'Your axes'));
+    for (const pair of report.customAxes) addRow(pair, true);
+  }
+  box.append(el('h2', 'eyebrow', 'Built-in axes'));
+  for (const pair of report.axes) addRow(pair, false);
+
+  function addRow([left, right], custom) {
+    const a = word(left),
+      b = word(right);
+    if (!a || !b) return;
+    const entry = el('div', 'axis'),
+      bar = el('span', 'track'),
+      dot = el('i');
+    const delta = b.score - a.score;
+    bar.title = 'Right minus left ' + signed(delta);
+    dot.style.left = 50 + 48 * Math.tanh(delta * 32) + '%';
+    bar.append(dot);
+    entry.append(conceptButton(a), bar, conceptButton(b));
+    if (custom) {
+      const remove = button('×', () => {
+        if (confirm('Remove “' + left + ' ↔ ' + right + '” from this library? Both concepts will stay.'))
+          changeAxis('remove', left, right);
+      }, 'remove');
+      remove.title = 'Remove axis “' + left + ' ↔ ' + right + '”';
+      remove.setAttribute('aria-label', remove.title);
+      entry.append(remove);
+    }
+    box.append(entry);
+  }
+}
+function render() {
+  const ready = !!report?.words.length;
+  document
+    .querySelectorAll('[data-view]')
+    .forEach((b) => b.setAttribute('aria-pressed', b.dataset.view === view));
+  for (const id of ['cloud', 'ranking', 'axes']) $(id).hidden = !ready || id !== view;
+  $('waiting').hidden = ready;
+  $('legend').hidden = !ready || view === 'axes';
+  $('basis').hidden = !ready || view === 'axes' || mode() === 'score';
+  $('mode').hidden = view === 'axes';
+  if (!ready) {
+    select('');
+    return;
+  }
+  const cats = [...new Set(report.words.map((c) => c.category))].sort();
+  const cat = $('category').value;
+  $('category').replaceChildren(new Option('All categories', ''), ...cats.map((c) => new Option(c, c)));
+  if (cats.includes(cat)) $('category').value = cat;
+  $('legend').replaceChildren(
+    ...cats.map((c) => {
+      const key = el('span', 'key', c);
+      key.style.setProperty('--swatch', colors[c]);
+      return key;
+    })
+  );
+  if (view === 'cloud') cloud();
+  if (view === 'ranking') ranked();
+  if (view === 'axes') axes();
+  const top = report.clouds[mode()][0];
+  select(word(selected) ? selected : report.words[top.index].label);
+  const hint =
+    mode() === 'library'
+      ? 'Δ compares each match to the average across ' + report.sample + ' sampled images.'
+      : mode() === 'nearby'
+      ? 'Δ compares each match to the average across the ' + report.neighbors + ' nearest images.'
+      : 'Cosine similarity to this image.';
+  $('basis').textContent = hint;
+  $('detail').title = hint;
+  $('mode').title = hint;
+}
+document.querySelectorAll('[data-view]').forEach(
+  (b) =>
+    (b.onclick = () => {
+      view = b.dataset.view;
+      render();
+    })
+);
+$('mode').onchange = () => {
+  selected = '';
+  pinned = '';
+  render();
+};
+$('filter').oninput = $('category').onchange = () => {
+  ranked();
+  $('ranking').scrollTop = 0;
+  select(selected);
+};
+
+function renderResults(hits) {
+  $('results').replaceChildren(...hits.map((h) => tile(h.path, h.score)));
+}
+function resetSearch() {
+  ++searchID;
+  $('results').removeAttribute('aria-busy');
+  terms.clear();
+  textOnly = false;
+  $('query').replaceChildren();
+  $('reset').hidden = $('weight').hidden = true;
+  $('heading').textContent = 'Nearest images';
+  renderResults(report?.hits || []);
+}
+function steer(direction) {
+  if (!selected) return;
+  $('message').textContent = '';
+  if (!direction) {
+    terms.clear();
+    textOnly = true;
+    terms.set(selected, 1);
+  } else {
+    if (textOnly) terms.clear();
+    if (!terms.has(selected) && terms.size >= 16) {
+      showError(Error('Remove a concept to add another.'));
+      return;
+    }
+    textOnly = false;
+    terms.set(selected, direction);
+  }
+  search();
+}
+async function search() {
+  if (!terms.size) {
+    resetSearch();
+    return;
+  }
+  const id = ++searchID;
+  $('query').replaceChildren();
+  $('reset').hidden = false;
+  $('weight').hidden = textOnly;
+  $('heading').textContent = textOnly ? 'Concept matches' : 'Steered results';
+  if (!textOnly) $('query').append(el('small', '', filename(path)));
+  const weights = Object.create(null);
+  for (const [label, sign] of terms) {
+    const chip = button(
+      (textOnly ? '' : sign > 0 ? '+ ' : '− ') + label + '  ×',
+      () => {
+        terms.delete(label);
+        search();
+      },
+      sign > 0 ? 'positive' : 'negative'
+    );
+    chip.title = 'Remove ' + label;
+    $('query').append(chip);
+    weights[label] = textOnly ? 1 : sign * Number($('strength').value);
+  }
+  $('results').setAttribute('aria-busy', 'true');
+  try {
+    const data = await api('search', { path: textOnly ? '' : path, terms: weights });
+    if (id === searchID) renderResults(data);
+  } catch (e) {
+    if (id === searchID) {
+      renderResults([]);
+      showError(e);
+    }
+  } finally {
+    if (id === searchID) $('results').removeAttribute('aria-busy');
+  }
+}
+$('find').onclick = () => steer(0);
+$('toward').onclick = () => steer(1);
+$('away').onclick = () => steer(-1);
+$('reset').onclick = resetSearch;
+$('strength').oninput = () => ($('value').value = Number($('strength').value).toFixed(1));
+$('strength').onchange = search;
+async function start() {
+  try {
+    const data = await api('browse');
+    $('model').textContent = data.model;
+    if (!data.paths.length) {
+      $('waiting').textContent = 'No indexed images yet. Run Embed with SigLIP 2 on a folder to get started.';
+      $('save').disabled = true;
+      return;
+    }
+    const requested = new URLSearchParams(location.search).get('path');
+    openImage(requested || data.paths[0]);
+    $('progress').textContent = 'Checking concepts…';
+    prepare();
+  } catch (e) {
+    $('waiting').textContent = 'Could not load the library.';
+    showError(e);
+  }
+}
+start();
+</script>
+</body>
+</html>

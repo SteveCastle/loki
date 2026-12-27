@@ -1064,9 +1064,10 @@ func mediaThumbnailHandler(deps *Dependencies) http.HandlerFunc {
 			return
 		}
 
-		ext := strings.ToLower(filepath.Ext(thumbPath))
-		contentType := getContentType(ext)
-		w.Header().Set("Content-Type", contentType)
+		// Let ServeFile sniff extensionless image thumbnails from their bytes.
+		if ext := filepath.Ext(thumbPath); ext != "" {
+			w.Header().Set("Content-Type", getContentType(strings.ToLower(ext)))
+		}
 
 		// Thumbnails are content-addressed (SHA256 hash) — cache aggressively
 		w.Header().Set("Cache-Control", "public, max-age=86400, immutable")

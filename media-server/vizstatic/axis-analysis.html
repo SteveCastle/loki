@@ -1,0 +1,633 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Axis Analysis · Lowkey</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0e14;--panel:#111722;--line:#283244;--muted:#a1afc4;--fg:#e6edf8;--blue:#8bbfff;--mint:#61ddbe;--peach:#ffba8f;--violet:#bc9bf9}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{margin:auto;max-width:1480px;padding:22px 3vw 60px}
+header,form,.row,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1,h2,h3,p{margin:0}h1{font-size:23px;letter-spacing:-.6px}h2{font-size:17px;overflow-wrap:anywhere}h3{font-size:14px}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+.spacer{flex:1}
+button,input,select{min-width:0;max-width:100%;border:1px solid var(--line);border-radius:8px;color:inherit;background:#192230;font:inherit;padding:8px 12px}
+input{background:#0c111a;flex:1;min-width:140px}
+button,select{cursor:pointer}button{font-size:13px;font-weight:600}
+button:hover:not(:disabled){background:#23334a;border-color:var(--blue)}
+button:disabled{opacity:.6;cursor:default}
+button[aria-pressed=true]{color:var(--blue);background:#1c2b42;border-color:#416696}
+:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+small,.muted,details{color:var(--muted);font-size:12px}
+summary{cursor:pointer;color:var(--blue)}
+details{margin-top:18px}details p{max-width:92ch;margin:8px 0}
+[hidden],:empty#status{display:none!important}
+.panel{border-radius:13px;background:var(--panel);border:1px solid var(--line);padding:18px;min-width:0}
+#controls{margin:16px 0;gap:18px}
+#controls form{flex:2;justify-content:flex-end}
+#controls label{color:var(--muted);font-size:13px}
+#source{width:80px;height:65px;flex:none}
+viz-preview{display:grid;place-items:center;position:relative;overflow:hidden;background:#070910;color:var(--muted);font-size:11px;border-radius:7px}
+viz-preview :is(img,video){position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#sourceName{max-width:min(30vw,280px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+#sourceMeta{min-width:0}
+#apply,.save{color:var(--mint)}
+#status{padding:14px 0;color:var(--peach);overflow-wrap:anywhere}
+#summary{margin:0 0 14px;gap:8px 20px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+#summary b{color:var(--fg)}
+nav{gap:5px;margin-bottom:14px}
+nav button{background:transparent;color:var(--muted);border-color:transparent}
+.split{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(330px,1fr);gap:16px;align-items:start}
+#ranks{padding:8px 0;overflow:hidden}
+#ranking{max-height:67vh;overflow:auto;scrollbar-gutter:stable}
+.rank{display:grid;grid-template-columns:minmax(90px,1.55fr) minmax(76px,1fr) 78px 58px;align-items:center;gap:12px;width:100%;padding:10px 14px;border:0;border-radius:0;border-bottom:1px solid #202939;text-align:left;background:none;font-weight:500}
+.rank>:nth-child(n+3){text-align:right}
+.rank strong{color:var(--mint)}
+.head{font-size:12px;color:var(--muted);padding-right:26px}
+.pair{overflow-wrap:anywhere}
+.hist{position:relative;height:34px;display:flex;align-items:flex-end;gap:1px;background:#0d121b;border-bottom:1px solid #36445d}
+.hist i{flex:1;border-radius:2px 2px 0 0}
+.hist:before,.hist:after{content:"";position:absolute;left:50%;top:0;bottom:0;border-left:1px dashed #c9d0e05c}
+.hist:after{left:var(--pos);border-left:2px solid var(--peach)}
+#detail .hist{height:95px;margin-top:16px}
+.ends{display:grid;grid-template-columns:1fr 1fr;gap:12px;overflow-wrap:anywhere;margin:6px 0 12px;color:var(--violet);font-size:13px}
+.ends span:last-child{text-align:right;color:var(--mint)}
+#metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0}
+#metrics b{display:block;font-size:19px}
+#metrics div{padding:8px 10px;background:#0d121b;border-radius:7px}
+#metrics small{display:block}
+.pin{color:var(--peach)}
+#exampleList h3{margin:15px 0 7px;overflow-wrap:anywhere}
+.examples{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.example{padding:0;background:#0e141d;overflow:hidden;font-size:11px}
+.example viz-preview{width:100%;aspect-ratio:1.35;margin-bottom:4px;border-radius:0}
+.example:hover{border-color:var(--blue)}
+.label{margin-top:9px}
+#plot{display:grid;grid-template-columns:minmax(0,1fr) 245px;gap:20px;margin-top:14px}
+#coords label{display:flex;gap:8px;align-items:center;min-width:0;flex:1}
+#coords select{flex:1}
+canvas{width:100%;height:clamp(340px,53vh,660px);display:block;border-radius:8px;background:#0c111a}
+#inspect{min-width:0;overflow-wrap:anywhere}
+#hoverPreview{aspect-ratio:1.3;margin-bottom:10px}
+#inspect p,#inspect a{display:block;margin:10px 0}
+#matrix{overflow:auto;max-height:66vh;margin:18px 0}
+table{border-spacing:3px;font-size:12px;text-align:center}
+th{font-weight:500;color:var(--muted);position:sticky;top:0;background:var(--panel);z-index:1}
+tbody th{min-width:164px;max-width:270px;text-align:left;left:0;top:auto;overflow-wrap:anywhere}
+td{padding:0}td button{font-size:11px;width:44px;padding:8px 1px;border-radius:5px;border-color:transparent;color:white}
+#correlationReadout{margin-top:12px;overflow-wrap:anywhere;color:var(--blue)}
+.suggestion{display:grid;grid-template-columns:84px minmax(120px,1fr) 160px auto;align-items:center;gap:16px;padding:18px 0;border-bottom:1px solid var(--line)}
+.suggestion:last-child{border:none}
+.suggestion h3{overflow-wrap:anywhere;font-size:16px}
+.suggestion b{color:var(--blue)}
+meter{width:100%;display:block}
+@media(max-width:1020px){.split{grid-template-columns:1fr}#ranking{max-height:47vh}#controls form{flex-basis:100%;justify-content:flex-start}#sourceName{max-width:55vw}}
+@media(max-width:720px){main{padding:14px 10px 36px}.panel{padding:12px}nav button{flex:1;padding:7px 5px;font-size:12px}form{gap:7px}#controls{gap:10px}#controls label{display:none}#plot{grid-template-columns:1fr}#hoverPreview{max-width:220px}#coords label{flex-basis:100%}.rank{grid-template-columns:minmax(75px,1.5fr) minmax(55px,1fr) 66px 38px;gap:6px;padding:9px 8px;font-size:12px}.head{font-size:10px}#metrics b{font-size:16px}#metrics div{padding:6px}#metrics small{font-size:11px}.suggestion{grid-template-columns:1fr 1fr;gap:12px}.suggestion h3{grid-column:1/-1;grid-row:1}.suggestion button{grid-column:1/-1}.hist{gap:0}#detail .hist{gap:1px}}
+</style>
+</head>
+<body>
+<main>
+<header><a href="/viz/">‹ Viz</a><h1>Axis Analysis</h1><span class="spacer"></span><a id="explore" href="/viz/semantic">Semantic Explorer ↗</a></header>
+<div class="panel row" id="controls">
+  <viz-preview id="source" tile></viz-preview>
+  <div id="sourceMeta"><small>Selected item</small><div id="sourceName"></div><a id="choose" href="/viz/semantic">Change in Explorer</a></div>
+  <form id="scopeForm">
+    <label for="scope">Compare with</label>
+    <select id="scope" aria-label="Comparison group"><option value="library">Entire library</option><option value="filter">Filtered collection</option><option value="neighbors">Nearest neighbors</option></select>
+    <input id="query" type="search" aria-label="Library query" placeholder="e.g. filetype:video" hidden>
+    <select id="neighbors" aria-label="Number of neighbors" hidden><option>16</option><option>32</option><option selected>64</option><option>128</option><option>256</option><option>512</option></select>
+    <button id="apply" disabled>Analyze</button>
+  </form>
+</div>
+<p id="status" role="status"></p>
+<div id="results" hidden>
+  <div class="row" id="summary"></div>
+  <nav aria-label="Analysis views">
+    <button data-tab="strength" aria-pressed="true">Strength</button>
+    <button data-tab="scatter" aria-pressed="false">Scatterplot</button>
+    <button data-tab="correlation" aria-pressed="false">Correlations</button>
+    <button data-tab="discover" aria-pressed="false">Discover</button>
+  </nav>
+  <section id="strength" class="split">
+    <div class="panel" id="ranks">
+      <div class="rank head"><span>Axis</span><span>Distribution</span><span>Variance ↓</span><span>Rank</span></div>
+      <div id="ranking"></div>
+    </div>
+    <div id="detail" class="panel">
+      <h2 id="focus"></h2>
+      <div id="metrics"></div>
+      <div id="histDetail"></div>
+      <div id="endLabels" class="ends"></div>
+      <p class="muted"><span class="pin" id="marker"></span> · Center line means equal similarity. All rows use the same horizontal scale.</p>
+      <p class="muted label" id="benchmark"></p>
+      <div id="exampleList"></div>
+    </div>
+  </section>
+  <section id="scatter" class="panel" hidden>
+    <div id="coords" class="row"><label>X <select id="x" aria-label="Horizontal axis"></select></label><label>Y <select id="y" aria-label="Vertical axis"></select></label><button id="swap">Swap</button></div>
+    <div id="plot"><canvas id="chart" aria-label="Media projected on two semantic axes"></canvas>
+      <div id="inspect"><viz-preview id="hoverPreview" tile></viz-preview><h3 id="hoverName"></h3><p class="muted" id="hoverStats"></p><button id="usePoint">Use as selected item</button><a id="openPoint">Open in Explorer ↗</a><p class="muted">Hover to preview. Click or tap a point to pin it. The orange ring marks your selected item.</p></div>
+    </div>
+    <p class="muted label" id="plotNote"></p>
+  </section>
+  <section id="correlation" class="panel" hidden>
+    <h2>How axes move together</h2>
+    <p class="muted">Pearson correlation across all matching items. <span style="color:var(--mint)">Green</span> means the scores rise together. <span style="color:var(--violet)">Purple</span> means they move in opposite directions. Select a cell to plot that pair.</p>
+    <p id="correlationReadout" role="status"></p>
+    <div id="matrix"></div>
+  </section>
+  <section id="discover" class="panel" hidden>
+    <h2>Suggested axes</h2>
+    <p class="muted" id="pcaNote"></p>
+    <div id="suggestions"></div>
+  </section>
+  <details><summary>How to read these numbers</summary>
+    <p>Variance is the share of total embedding variance along the unit direction from the left text vector to the right one. Axes can overlap, so their shares can add up to more than 100%. A broad distribution can still have just one peak.</p>
+    <p>Text distance is 1 minus the cosine similarity of the two concepts. This value stays the same when you change the comparison group. Rank is the selected item’s percentile from left to right, with ties counted halfway. Neighbors exclude the selected item.</p>
+    <p>PC1 estimates the strongest direction of variation in the images, without using any words. Suggestions compare the first three principal components with pairs drawn from the vocabulary. Samples can differ from the full group, especially for rare subjects.</p>
+  </details>
+</div>
+</main>
+<script src="/viz/preview.js"></script>
+<script>
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+let source = params.get('path') || '';
+let report,
+  order,
+  bound,
+  current = 'strength',
+  active,
+  request,
+  preparationWarning;
+let coords = [],
+  pinned,
+  inspected;
+const label = (a) => a.pair.join(' ↔ ');
+const file = (p) => p.split(/[\\/]/).pop();
+const pct = (n) => (100 * n).toFixed(2) + '%';
+const rank = (a) => 'P' + Math.round(100 * a.percentile);
+const num = (n) => n.toLocaleString();
+const explorer = (p) => '/viz/semantic?path=' + encodeURIComponent(p);
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text != null) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+async function api(route, body, signal) {
+  const res = await fetch(
+    '/api/semantic/' + route,
+    body
+      ? {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal,
+        }
+      : { cache: 'no-store', signal }
+  );
+  if (res.redirected || res.status === 401 || res.status === 403)
+    throw Error('Sign in as a server admin to analyze axes.');
+  const data = await res.json();
+  if (!res.ok) throw Error(data.error || 'Request failed.');
+  return data;
+}
+function choose(p) {
+  source = p;
+  $('source').setAttribute('path', p);
+  $('sourceName').textContent = file(p);
+  $('sourceName').title = p;
+  $('explore').href = $('choose').href = explorer(p);
+}
+function scopeChanged() {
+  $('query').hidden = $('scope').value !== 'filter';
+  $('query').required = !$('query').hidden;
+  $('neighbors').hidden = $('scope').value !== 'neighbors';
+}
+$('scope').onchange = scopeChanged;
+$('scopeForm').onsubmit = (e) => {
+  e.preventDefault();
+  analyze();
+};
+async function analyze() {
+  request?.abort();
+  const token = (request = new AbortController());
+  const body = {
+    path: source,
+    scope: $('scope').value,
+    query: $('query').value.trim(),
+    neighbors: Number($('neighbors').value),
+  };
+  const group =
+    body.scope === 'library'
+      ? 'Entire library'
+      : body.scope === 'filter'
+      ? body.query
+      : 'Nearest neighbors';
+  $('results').hidden = true;
+  $('status').textContent = 'Measuring ' + group + '…';
+  $('apply').textContent = 'Restart';
+  try {
+    const data = await api('axis-analysis', body, token.signal);
+    if (token !== request) return;
+    const oldX = $('x').selectedOptions[0]?.text,
+      oldY = $('y').selectedOptions[0]?.text;
+    report = data;
+    order = data.axes.map((a, i) => i).sort((i, j) => data.axes[j].fraction - data.axes[i].fraction);
+    bound = 0.001;
+    for (const a of data.axes)
+      bound = Math.max(bound, Math.abs(a.source), Math.abs(a.low[0].score), Math.abs(a.high[0].score));
+    bound *= 1.04;
+    const stats = $('summary');
+    stats.replaceChildren();
+    for (const [title, value] of [
+      [group, num(data.count) + ' items'],
+      ['Axes', data.axes.length],
+      ['PC1', data.totalVariance ? pct(data.pca[0]) : '—'],
+      ['PCA & plot', num(data.paths.length) + (data.paths.length < data.count ? ' sampled' : ' items')],
+    ]) {
+      const item = el('span', title + '  ');
+      item.append(el('b', value));
+      stats.append(item);
+    }
+    const notes = [];
+    if (preparationWarning) notes.push(preparationWarning);
+    if (!data.totalVariance)
+      notes.push(
+        'All embeddings in this group are identical. Variance shares and correlations are undefined.'
+      );
+    if (data.skipped.length)
+      notes.push(
+        'Unavailable or identical endpoints: ' + data.skipped.map((p) => p.join(' ↔ ')).join(', ')
+      );
+    $('status').textContent = notes.join(' ');
+    for (const [id, previous, fallback] of [
+      ['x', oldX, order[0]],
+      ['y', oldY, order[1] ?? order[0]],
+    ]) {
+      $(id).replaceChildren(...order.map((i) => new Option(label(data.axes[i]), i)));
+      $(id).value = order.find((i) => label(data.axes[i]) === previous) ?? fallback;
+    }
+    const url = new URL(location.href);
+    url.search = new URLSearchParams({ path: source, scope: body.scope });
+    if (body.scope === 'filter') url.searchParams.set('query', body.query);
+    if (body.scope === 'neighbors') url.searchParams.set('neighbors', body.neighbors);
+    history.replaceState(null, '', url);
+    $('results').hidden = false;
+    renderRanks();
+    discovery();
+    $('matrix').replaceChildren();
+    show(current);
+  } catch (e) {
+    if (token === request) $('status').textContent = e.message;
+  } finally {
+    if (token === request) $('apply').textContent = 'Analyze';
+  }
+}
+function show(id) {
+  current = id;
+  for (const b of document.querySelectorAll('[data-tab]')) {
+    const on = b.dataset.tab === id;
+    b.setAttribute('aria-pressed', on);
+    $(b.dataset.tab).hidden = !on;
+  }
+  if (id === 'scatter') resetPlot();
+  if (id === 'correlation' && !$('matrix').firstChild) heatmap();
+}
+document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => show(b.dataset.tab)));
+function histogram(a, n) {
+  const box = el('div', null, 'hist');
+  const bins = new Array(n).fill(0);
+  const pos = (x) => 0.5 + x / (2 * bound);
+  a.histogram.forEach((count, i) => {
+    if (!count) return;
+    const score = (2 * (i + 0.5)) / a.histogram.length - 1;
+    bins[Math.min(n - 1, Math.max(0, Math.floor(n * pos(score))))] += count;
+  });
+  const peak = Math.max(...bins);
+  box.style.setProperty('--pos', 100 * pos(a.source) + '%');
+  bins.forEach((count, i) => {
+    const bar = el('i');
+    bar.style.height = (100 * count) / peak + '%';
+    bar.style.background = i < n / 2 ? '#a28adc' : '#52bfad';
+    bar.title =
+      num(count) +
+      ' items · ' +
+      (((2 * i) / n - 1) * bound).toFixed(3) +
+      ' to ' +
+      (((2 * (i + 1)) / n - 1) * bound).toFixed(3);
+    box.append(bar);
+  });
+  return box;
+}
+function variance(a) {
+  return report.totalVariance ? pct(a.fraction) : '—';
+}
+function renderRanks() {
+  const list = $('ranking');
+  list.replaceChildren();
+  for (const i of order) {
+    const a = report.axes[i],
+      row = el('button', null, 'rank');
+    row.dataset.index = i;
+    const p = el('span', label(a), 'pair');
+    row.append(p, histogram(a, 32), el('strong', variance(a)), el('span', rank(a)));
+    row.title = label(a) + ' · ' + variance(a) + ' explained variance · ' + rank(a) + ' from the left';
+    row.onclick = () => {
+      focusAxis(i);
+      if (matchMedia('(max-width:1020px)').matches) $('detail').scrollIntoView({ block: 'nearest' });
+    };
+    list.append(row);
+  }
+  focusAxis(order.find((i) => label(report.axes[i]) === active) ?? order[0]);
+}
+function focusAxis(i) {
+  const a = report.axes[i];
+  active = label(a);
+  $('focus').textContent = active;
+  for (const row of $('ranking').children)
+    row.setAttribute('aria-pressed', Number(row.dataset.index) === i);
+  $('metrics').replaceChildren();
+  for (const [name, value] of [
+    ['Variance', variance(a)],
+    ['Text distance', a.distance.toFixed(3)],
+    ['Percentile', rank(a)],
+  ]) {
+    const stat = el('div');
+    stat.append(el('small', name), el('b', value));
+    $('metrics').append(stat);
+  }
+  $('histDetail').replaceChildren(histogram(a, 48));
+  $('histDetail').title = 'Selected projection ' + a.source.toFixed(4);
+  $('marker').textContent = '┃ Selected item ' + a.source.toFixed(4);
+  $('benchmark').textContent = !report.totalVariance
+    ? ''
+    : report.paths.length < report.count
+    ? 'For comparison, PC1 explains ' + pct(report.pca[0]) + ' of the variance in the sample.'
+    : 'For comparison, the strongest PCA direction explains ' +
+      pct(report.pca[0]) +
+      ' of this group’s variance.';
+  $('endLabels').replaceChildren(...a.pair.map((x) => el('span', x)));
+  const examples = $('exampleList');
+  examples.replaceChildren();
+  if (a.low[0].score === a.high[0].score) {
+    examples.append(el('p', 'Every item projects to the same point on this axis.', 'muted label'));
+    return;
+  }
+  for (const [side, items] of [
+    [0, a.low],
+    [1, a.high],
+  ]) {
+    const grid = el('div', null, 'examples');
+    for (const item of items.slice(0, Math.floor(report.count / 2))) {
+      const button = el('button', null, 'example'),
+        preview = el('viz-preview');
+      preview.setAttribute('tile', '');
+      preview.setAttribute('path', item.path);
+      button.title = 'Select ' + item.path;
+      button.setAttribute('aria-label', button.title);
+      button.append(preview, el('span', item.score.toFixed(3)));
+      button.onclick = () => {
+        choose(item.path);
+        analyze();
+      };
+      grid.append(button);
+    }
+    examples.append(el('h3', 'Toward ' + a.pair[side]), grid);
+  }
+}
+function discovery() {
+  const box = $('suggestions');
+  box.replaceChildren();
+  $('pcaNote').textContent =
+    'Each principal component (PC) captures a direction of variation among ' +
+    num(report.paths.length) +
+    ' images. Alignment measures how closely a suggested text direction follows it, from 0 to 1. Save a pair to measure its actual variance.';
+  for (const s of report.suggestions) {
+    const row = el('div', null, 'suggestion'),
+      pc = el('div'),
+      align = el('div');
+    pc.append(el('b', 'PC ' + s.component), el('small', ' · ' + pct(report.pca[s.component - 1])));
+    const meter = el('meter');
+    meter.value = s.alignment;
+    align.append(el('span', s.alignment.toFixed(3) + ' alignment'), meter);
+    const add = el('button', '+ Save axis', 'save');
+    add.onclick = async () => {
+      add.disabled = true;
+      try {
+        await api('axes', { action: 'add', left: s.pair[0], right: s.pair[1] });
+        active = label(s);
+        current = 'strength';
+        await analyze();
+        $('ranking').querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' });
+      } catch (e) {
+        $('status').textContent = e.message;
+        add.disabled = false;
+      }
+    };
+    row.append(pc, el('h3', label(s)), align, add);
+    box.append(row);
+  }
+  if (!box.children.length)
+    box.append(el('p', 'No distinct pairs to suggest in this group.', 'muted label'));
+}
+function heatmap() {
+  const table = el('table'),
+    head = table.createTHead().insertRow(),
+    body = table.createTBody();
+  head.append(el('th', 'Axis'));
+  order.forEach((i, n) => {
+    const h = el('th', n + 1);
+    h.title = label(report.axes[i]);
+    head.append(h);
+  });
+  $('correlationReadout').textContent = 'Hover or focus a cell to compare its axes.';
+  order.forEach((i, n) => {
+    const a = report.axes[i],
+      row = body.insertRow();
+    row.append(el('th', n + 1 + ' · ' + label(a)));
+    for (const j of order) {
+      const r = a.correlations[j],
+        cell = row.insertCell();
+      const b = el('button', r == null ? '—' : r.toFixed(2));
+      b.title =
+        label(a) +
+        ' vs ' +
+        label(report.axes[j]) +
+        ' · ' +
+        (r == null ? 'No spread' : 'r = ' + r.toFixed(3));
+      b.setAttribute('aria-label', b.title);
+      b.onmouseenter = b.onfocus = () => {
+        $('correlationReadout').textContent = b.title;
+      };
+      if (r != null)
+        b.style.background =
+          'rgba(' + (r < 0 ? '135,89,210' : '34,147,131') + ',' + (0.08 + 0.72 * Math.abs(r)) + ')';
+      b.onclick = () => {
+        $('x').value = i;
+        $('y').value = j;
+        show('scatter');
+      };
+      cell.append(b);
+    }
+  });
+  $('matrix').append(table);
+}
+
+const canvas = $('chart');
+function xy() {
+  return [report.axes[$('x').value], report.axes[$('y').value]];
+}
+function inspect(i) {
+  if (i === inspected) return;
+  inspected = i;
+  const p = i < 0 ? source : report.paths[i];
+  $('hoverPreview').setAttribute('path', p);
+  $('hoverName').textContent = file(p);
+  $('hoverName').title = p;
+  $('hoverStats').textContent = xy()
+    .map((a, j) => (j ? 'Y  ' : 'X  ') + (i < 0 ? a.source : a.points[i]).toFixed(4))
+    .join('   ·   ');
+  $('openPoint').href = explorer(p);
+  $('usePoint').disabled = p === source;
+}
+$('usePoint').onclick = () => {
+  choose(report.paths[inspected]);
+  analyze();
+};
+function draw() {
+  if (!report || current !== 'scatter' || !canvas.clientWidth) return;
+  const [a, b] = xy(),
+    w = canvas.clientWidth,
+    h = canvas.clientHeight,
+    dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  const g = canvas.getContext('2d');
+  g.scale(dpr, dpr);
+  const maxX = Math.max(0.00001, Math.abs(a.source), ...a.points.map(Math.abs)) * 1.08;
+  const maxY = Math.max(0.00001, Math.abs(b.source), ...b.points.map(Math.abs)) * 1.08;
+  const x = (v) => 52 + (w - 78) * (0.5 + v / (2 * maxX)),
+    y = (v) => 21 + (h - 59) * (0.5 - v / (2 * maxY));
+  g.font = '11px system-ui';
+  g.fillStyle = '#9daac0';
+  for (let tick = -2; tick <= 2; tick++) {
+    const tx = (tick * maxX) / 2,
+      ty = (tick * maxY) / 2;
+    g.strokeStyle = tick ? '#202b3d' : '#486080';
+    g.beginPath();
+    g.moveTo(x(tx), 21);
+    g.lineTo(x(tx), h - 38);
+    g.moveTo(52, y(ty));
+    g.lineTo(w - 26, y(ty));
+    g.stroke();
+    g.textAlign = 'center';
+    g.fillText(tx.toFixed(3), x(tx), h - 14);
+    g.textAlign = 'right';
+    g.fillText(ty.toFixed(3), 45, y(ty) + 4);
+  }
+  coords = a.points.map((v, i) => [x(v), y(b.points[i])]);
+  function circle(point, r, color, ring) {
+    g.beginPath();
+    g.arc(...point, r, 0, Math.PI * 2);
+    if (ring) {
+      g.strokeStyle = color;
+      g.lineWidth = 2;
+      g.stroke();
+    } else {
+      g.fillStyle = color;
+      g.fill();
+    }
+  }
+  for (const p of coords) circle(p, coords.length > 500 ? 2.5 : 4, '#6cd7d6a8');
+  circle([x(a.source), y(b.source)], 7, '#ffba8f', true);
+  if (pinned != null) circle(coords[pinned], 8, 'white', true);
+}
+function resetPlot() {
+  pinned = inspected = null;
+  const [x, y] = xy(),
+    r = x.correlations[$('y').value];
+  $('plotNote').textContent =
+    num(report.paths.length) +
+    ' plotted · ' +
+    (r == null ? 'Correlation undefined' : 'Group correlation ' + r.toFixed(3)) +
+    ' · X increases toward “' +
+    x.pair[1] +
+    '” and Y increases toward “' +
+    y.pair[1] +
+    '”. Each scale fits its own range.';
+  inspect(-1);
+  draw();
+}
+function nearest(e) {
+  const rect = canvas.getBoundingClientRect();
+  let best = 18,
+    index = null;
+  coords.forEach(([x, y], i) => {
+    const d = Math.hypot(e.clientX - rect.left - x, e.clientY - rect.top - y);
+    if (d < best) {
+      index = i;
+      best = d;
+    }
+  });
+  return index;
+}
+canvas.onpointermove = (e) => {
+  const i = nearest(e);
+  canvas.style.cursor = i == null ? 'default' : 'pointer';
+  if (pinned == null) inspect(i ?? -1);
+};
+canvas.onpointerleave = () => {
+  if (pinned == null) inspect(-1);
+};
+canvas.onclick = (e) => {
+  const i = nearest(e);
+  pinned = i === pinned ? null : i;
+  inspect(pinned ?? -1);
+  draw();
+};
+$('x').onchange = $('y').onchange = resetPlot;
+$('swap').onclick = () => {
+  [$('x').value, $('y').value] = [$('y').value, $('x').value];
+  resetPlot();
+};
+new ResizeObserver(draw).observe(canvas);
+async function start() {
+  try {
+    if (['filter', 'neighbors'].includes(params.get('scope'))) $('scope').value = params.get('scope');
+    if (params.has('query')) $('query').value = params.get('query');
+    if ([...$('neighbors').options].some((o) => o.value === params.get('neighbors')))
+      $('neighbors').value = params.get('neighbors');
+    scopeChanged();
+    if (!source) {
+      const data = await api('browse');
+      if (!data.paths.length) throw Error('Run Embed with SigLIP 2 on a folder to analyze axes.');
+      source = data.paths[0];
+    }
+    choose(source);
+    $('status').textContent = 'Checking saved concepts…';
+    try {
+      for (;;) {
+        const data = await api('concepts', { action: 'prepare' });
+        if (data.ready === data.total) break;
+        $('status').textContent = 'Embedding starter concepts · ' + data.ready + ' / ' + data.total;
+      }
+    } catch (e) {
+      // Saved pairs still work if the local encoder is temporarily unavailable.
+      preparationWarning = 'Using cached concepts. ' + e.message;
+    }
+    $('apply').disabled = false;
+    await analyze();
+  } catch (e) {
+    $('status').textContent = e.message;
+  }
+}
+start();
+</script>
+</body>
+</html>

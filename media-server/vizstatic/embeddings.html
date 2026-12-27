@@ -48,14 +48,15 @@
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
     padding: 8px; pointer-events: none; box-shadow: 0 8px 28px rgba(0,0,0,0.55);
   }
-  #preview.pinned { border-color: var(--accent); }
-  #preview img, #preview video { width: 248px; height: 186px; object-fit: contain;
-    display: block; background: #05070b; border-radius: 6px; }
+  #preview.pinned { border-color: var(--accent); pointer-events: auto; }
+  #semantic { display: inline-block; color: var(--accent); margin-top: 6px; }
+  #semantic[hidden], #preview:not(.pinned) #semantic { display: none; }
+  #preview viz-preview { display: grid; place-items: center; width: 248px; height: 186px;
+    color: var(--dim); background: #05070b; border-radius: 6px; }
+  #preview img, #preview video { width: 248px; height: 186px; object-fit: contain; }
+  #preview audio { width: 248px; }
   #preview .name { margin-top: 6px; font-weight: 600; word-break: break-all; }
   #preview .path { color: var(--dim); font-size: 11px; word-break: break-all; }
-  #preview .noimg { width: 248px; height: 186px; display: none; align-items: center;
-    justify-content: center; color: var(--dim); background: #05070b; border-radius: 6px; }
-
   #overlay { position: absolute; inset: 0; z-index: 30; display: none;
     align-items: center; justify-content: center; background: rgba(11,14,20,0.55); }
   #overlay .msg { background: var(--panel); border: 1px solid var(--border);
@@ -89,15 +90,15 @@
 <div id="help">drag&nbsp;rotate&nbsp;&middot;&nbsp;wheel&nbsp;zoom&nbsp;&middot;&nbsp;shift/right-drag&nbsp;pan&nbsp;&middot;&nbsp;hover&nbsp;preview&nbsp;&middot;&nbsp;click&nbsp;pin</div>
 
 <div id="preview">
-  <img id="pimg" alt="">
-  <video id="pvid" muted autoplay loop playsinline preload="metadata" style="display:none"></video>
-  <div class="noimg" id="pnoimg">no preview</div>
+  <viz-preview id="pmedia"></viz-preview>
   <div class="name" id="pname"></div>
   <div class="path" id="ppath"></div>
+  <a id="semantic" href="/viz/semantic">Open in Semantic Explorer →</a>
 </div>
 
 <div id="overlay"><div class="msg" id="overlaymsg"></div></div>
 
+<script src="/viz/preview.js"></script>
 <script>
 'use strict';
 // ============================================================================
@@ -114,9 +115,7 @@ const statsEl = document.getElementById('stats');
 const modelSel = document.getElementById('model');
 const sampleSel = document.getElementById('sample');
 const preview = document.getElementById('preview');
-const pimg = document.getElementById('pimg');
-const pvid = document.getElementById('pvid');
-const pnoimg = document.getElementById('pnoimg');
+const pmedia = document.getElementById('pmedia');
 const pname = document.getElementById('pname');
 const ppath = document.getElementById('ppath');
 
@@ -330,61 +329,23 @@ function setHovered(i) {
   canvas.style.cursor = i >= 0 ? 'pointer' : '';
 }
 
-const VIDEO_EXTS = ['.mp4', '.webm', '.ogg', '.avi', '.mov', '.wmv', '.flv', '.mkv', '.m4v'];
-function isVideoFile(p) {
-  const dot = p.lastIndexOf('.');
-  return dot >= 0 && VIDEO_EXTS.includes(p.toLowerCase().slice(dot));
-}
-
-function stopVideo() {
-  pvid.pause();
-  pvid.removeAttribute('src');
-  pvid.load(); // abort any in-flight stream
-  pvid.style.display = 'none';
-}
-
 function showPreview(i) {
-  stopVideo();
-  if (i < 0) { preview.style.display = 'none'; return; }
+  if (i < 0) {
+    pmedia.removeAttribute('path');
+    preview.style.display = 'none';
+    return;
+  }
   const p = paths[i];
   const base = p.replace(/\\/g, '/').split('/').pop();
   pname.textContent = base;
   ppath.textContent = p;
-  pimg.style.display = 'none';
-  pnoimg.style.display = 'none';
-  const thumbURL = '/media/thumbnail?path=' + encodeURIComponent(p) + '&cache=thumbnail_path_600';
-  if (isVideoFile(p)) {
-    // Play the video itself, with the server-generated thumbnail as the
-    // poster so something shows while the stream starts. If the browser
-    // can't play the codec (e.g. some .avi/.wmv), fall back to the thumbnail.
-    pvid.style.display = 'block';
-    pvid.poster = thumbURL;
-    pvid.src = '/media/file?path=' + encodeURIComponent(p);
-  } else {
-    pimg.style.display = 'block';
-    pimg.src = thumbURL;
-  }
+  const semantic = document.getElementById('semantic');
+  semantic.hidden = modelSel.selectedOptions[0]?.dataset.multimodal !== 'true';
+  semantic.href = '/viz/semantic?path=' + encodeURIComponent(p);
+  pmedia.setAttribute('path', p);
   preview.style.display = 'block';
   positionPreview();
 }
-pimg.onerror = () => { pimg.style.display = 'none'; pnoimg.style.display = 'flex'; };
-// Start playback once data is ready — an immediate play() after setting src
-// gets aborted by the in-flight load when hover moves quickly between points.
-pvid.addEventListener('canplay', () => {
-  if (pvid.style.display !== 'none') pvid.play().catch(() => {});
-});
-pvid.onerror = () => {
-  // MEDIA_ERR_ABORTED (1) is just a canceled load from hover churn — not a
-  // playback problem. Real codec/stream failures fall back to the static
-  // thumbnail (the server can extract a frame from formats the browser
-  // can't play).
-  if (!pvid.error || pvid.error.code === 1) return;
-  const poster = pvid.poster;
-  stopVideo();
-  if (poster) { pimg.style.display = 'block'; pimg.src = poster; }
-  else { pnoimg.style.display = 'flex'; }
-};
-
 function positionPreview() {
   const pad = 18, w = 268, h = 262;
   let x = mouse.x + pad, y = mouse.y + pad;
@@ -481,6 +442,7 @@ async function loadModels() {
     seen.add(m.id);
     const opt = document.createElement('option');
     opt.value = m.id;
+    opt.dataset.multimodal = String(m.multimodal);
     const n = counts[m.id] || 0;
     opt.textContent = `${m.display_name} — ${n.toLocaleString()} vectors`;
     opt.disabled = n === 0;
@@ -522,7 +484,7 @@ async function loadProjection() {
       positions[i * 3 + 2] = data.points[i][2];
     }
     hovered = -1; pinned = -1;
-    preview.style.display = 'none';
+    showPreview(-1);
     preview.classList.remove('pinned');
     gl.bindBuffer(gl.ARRAY_BUFFER, pointBuf);
     gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);

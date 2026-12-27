@@ -2,13 +2,48 @@ package main
 
 import (
 	"encoding/binary"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
 	depspkg "github.com/stevecastle/shrike/deps"
+	"github.com/stevecastle/shrike/storage"
 )
+
+func TestServeCachedThumbnailType(t *testing.T) {
+	root := t.TempDir()
+	old := currentConfig.DBPath
+	t.Cleanup(func() { currentConfig.DBPath = old })
+	currentConfig.DBPath = filepath.Join(root, "test.db")
+	deps := &Dependencies{DB: setupTestDB(t), Storage: storage.NewRegistry([]storage.Backend{storage.NewLocalBackend(root, "test")})}
+	defer deps.DB.Close()
+	const cache = "thumbnail_path_600"
+	if err := os.Mkdir(filepath.Join(root, cache), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, mime string
+		data       []byte
+	}{
+		{"frame.tiff", "image/png", []byte("\x89PNG\r\n\x1a\n")},
+		{"motion + #1.GIF", "video/mp4", append(box("ftyp", []byte("isom")), box("mdat", []byte("frame"))...)},
+	} {
+		path := filepath.Join(root, tc.name)
+		if err := os.WriteFile(getThumbnailPath(path, root, cache, 0), tc.data, 0644); err != nil {
+			t.Fatal(err)
+		}
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/media/thumbnail?path="+url.PathEscape(path), nil)
+		mediaThumbnailHandler(deps)(rr, req)
+		if rr.Code != 200 || rr.Header().Get("Content-Type") != tc.mime {
+			t.Errorf("%s: got %d %q, want 200 %q", tc.name, rr.Code, rr.Header().Get("Content-Type"), tc.mime)
+		}
+	}
+}
 
 // box builds a serialized MP4 box with a 32-bit size header.
 func box(boxType string, payload []byte) []byte {
