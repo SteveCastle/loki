@@ -8,6 +8,21 @@ import (
 	"github.com/stevecastle/shrike/appconfig"
 )
 
+func TestAutotagAppliesToVisualMediaOnly(t *testing.T) {
+	applies := itemOps["autotag"].Applies
+	if applies == nil {
+		t.Fatal("missing extension filter")
+	}
+	for path, want := range map[string]bool{
+		"a.JPG": true, "b.avif": true, "c.M4V": true, "d.mp4": true,
+		"a.mp3": false, "b.wav": false, "c.txt": false, "d": false,
+	} {
+		if got := applies(path); got != want {
+			t.Errorf("Applies(%q) = %v, want %v", path, got, want)
+		}
+	}
+}
+
 func TestTagsToTagInfos(t *testing.T) {
 	in := []string{"1girl:0.99", "solo:0.87", "  ", "long_hair:0.40", "weird:tag:0.10"}
 	got := tagsToTagInfos(in)
