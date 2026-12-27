@@ -475,7 +475,7 @@ function cancelledResult(controller: AbortController, senderId: number) {
 export const loadFiles =
   (db: Database) => async (event: IpcMainInvokeEvent, args: LoadFilesInput) => {
     const filePath = args[0] as string;
-    const sortOrder = args[1] as string;
+    const sortOrder = args[1] === 'modified' ? 'date' : (args[1] as string);
     const recursive = args[2] as boolean;
     const options: LoadFilesOptions = (args as any)[3] || {};
     const senderId = event.sender.id;

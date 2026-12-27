@@ -5,6 +5,7 @@ export type OrderingOption = 'asc' | 'desc';
 export type SortByOption =
   | 'name'
   | 'date'
+  | 'modified'
   | 'weight'
   | 'shuffle'
   // Battle-mode pairing order: not user-selectable in the sort picker; set
@@ -163,6 +164,10 @@ export const SORT_BY = {
     date: {
       label: 'Date',
       value: 'date',
+    },
+    modified: {
+      label: 'Modified',
+      value: 'modified',
     },
     weight: {
       label: 'Custom',

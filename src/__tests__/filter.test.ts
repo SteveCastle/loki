@@ -99,6 +99,18 @@ describe('filter', () => {
     });
   });
 
+  it('keeps Date independent of Modified and uses disk times for folder items', () => {
+    const items = [
+      createItem('a.jpg', 300, { modifiedMs: 0 }),
+      createItem('b.jpg', 100, { modifiedMs: 400 }),
+      createItem('c.jpg', 200),
+    ];
+    const paths = (sort: 'date' | 'modified') =>
+      filter('separate-dates', '', items, 'all', sort).map((i) => i.path);
+    expect(paths('date')).toEqual(['a.jpg', 'c.jpg', 'b.jpg']);
+    expect(paths('modified')).toEqual(['b.jpg', 'c.jpg', 'a.jpg']);
+  });
+
   describe('sorting by date', () => {
     it('should sort by modification time descending (newest first)', () => {
       const result = filter('test-7', '', sampleLibrary, 'all', 'date');

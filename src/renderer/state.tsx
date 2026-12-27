@@ -66,6 +66,9 @@ export type Item = {
   path: string;
   tagLabel?: string;
   mtimeMs: number;
+  // Library rows keep the original Date key above. Folder scans already
+  // put the filesystem time in mtimeMs. Zero means pending backfill.
+  modifiedMs?: number;
   weight?: number;
   timeStamp?: number;
   elo?: number | null;
@@ -782,6 +785,7 @@ const getInitialContext = (): LibraryState => {
       sortBy: batched['sortBy'] as
         | 'name'
         | 'date'
+        | 'modified'
         | 'weight'
         | 'elo'
         | 'shuffle',

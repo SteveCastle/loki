@@ -295,7 +295,8 @@ export async function initDB(db: Database) {
   size INTEGER,
   hash TEXT,
   width INTEGER,
-  height INTEGER
+  height INTEGER,
+  mtime INTEGER
 )`);
 
   // Create media_tag_by_category table
@@ -368,6 +369,8 @@ export async function initDB(db: Database) {
       { name: 'thumbnail_path_600', type: 'TEXT' },
       { name: 'thumbnail_path_1200', type: 'TEXT' },
       { name: 'transcript', type: 'TEXT' },
+      // ms since the epoch; written by the media server, used for Modified sorting.
+      { name: 'mtime', type: 'INTEGER' },
     ];
     for (const column of columnsToMigrate) {
       const columnExists = tableInfo.some(

@@ -321,7 +321,7 @@ const loadMediaByDescriptionSearch =
     // DISTINCT was unnecessary too: this query has no joins (tag conditions
     // are EXISTS subqueries), so each media row appears at most once.
     const sql = `
-    SELECT media.path, media.description, media.elo, media.battles, media.height, media.width
+    SELECT media.path, media.description, media.elo, media.battles, media.height, media.width, media.mtime AS modified_ms
     FROM media
     ${whereClause}
   `;
@@ -338,6 +338,7 @@ const loadMediaByDescriptionSearch =
         description: m.description,
         elo: m.elo,
         battles: m.battles,
+        modifiedMs: m.modified_ms ?? 0,
         height: m.height,
         width: m.width,
       }));
@@ -363,6 +364,7 @@ const loadMediaByQuery =
         path: m.path,
         elo: m.elo,
         battles: m.battles,
+        modifiedMs: m.modified_ms ?? 0,
         height: m.height,
         width: m.width,
         weight: m.weight ?? undefined,
@@ -380,7 +382,7 @@ const loadMediaByQuery =
 const loadMediaByTags =
   (db: Database) => async (_: IpcMainInvokeEvent, args: LoadMediaInput) => {
     const tableName = 'media_tag_by_category';
-    let sql = `SELECT mtc.media_path, mtc.tag_label, mtc.category_label, mtc.weight, mtc.time_stamp, mtc.created_at, m.height, m.width, m.elo, m.battles FROM ${tableName} mtc left join media m on m.path = mtc.media_path`;
+    let sql = `SELECT mtc.media_path, mtc.tag_label, mtc.category_label, mtc.weight, mtc.time_stamp, mtc.created_at, m.height, m.width, m.elo, m.battles, m.mtime AS modified_ms FROM ${tableName} mtc left join media m on m.path = mtc.media_path`;
     const tags = args[0];
     const mode = args[1];
     const params: string[] = [];
@@ -422,6 +424,7 @@ const loadMediaByTags =
         path: media.media_path,
         weight: media.weight,
         mtimeMs: media.created_at || 0,
+        modifiedMs: media.modified_ms ?? 0,
         timeStamp: media.time_stamp,
         elo: media.elo,
         battles: media.battles,
