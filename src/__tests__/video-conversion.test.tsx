@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 // A format the browser can't decode errors the <video>. The player then asks
 // the main process for a converted copy and plays that instead.
 
+const mockLookup = jest.fn();
 const mockOpen = jest.fn();
 const mockCancel = jest.fn();
 let mockConverts = true;
@@ -32,7 +33,7 @@ jest.mock('../renderer/platform', () => ({
   hlsUrl: null,
   get playableVideo() {
     return mockConverts
-      ? { open: (p: string) => mockOpen(p), cancel: (p: string) => mockCancel(p) }
+      ? { lookup: mockLookup, open: (p: string) => mockOpen(p), cancel: (p: string) => mockCancel(p) }
       : null;
   },
   fetchMediaPreview: async () => null,
@@ -66,9 +67,37 @@ beforeAll(() => {
   HTMLMediaElement.prototype.pause = jest.fn();
 });
 beforeEach(() => {
+  mockLookup.mockReset().mockResolvedValue({ status: 'needed' });
   mockOpen.mockReset();
   mockCancel.mockReset();
   mockConverts = true;
+});
+
+async function chooseConversion() {
+  await settle();
+  expect(mockOpen).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Convert for playback' }));
+}
+
+it('can cancel without accepting a late response', async () => {
+  let ready: (r: unknown) => void = () => undefined;
+  mockOpen.mockReturnValue(new Promise((r) => (ready = r)));
+  show('a.mkv');
+  fireEvent.error(video());
+  await chooseConversion();
+  fireEvent.click(screen.getByText('Cancel conversion'));
+  expect(mockCancel).toHaveBeenCalledWith('a.mkv');
+  await act(async () => ready({ status: 'ready', path: 'old.mp4' }));
+  expect(screen.getByTestId('fallback')).toBeTruthy();
+});
+
+it('plays an existing copy without converting again', async () => {
+  mockLookup.mockResolvedValue({ status: 'ready', path: 'cache/1.mp4' });
+  show('a.mkv');
+  fireEvent.error(video());
+  await settle();
+  expect(mockOpen).not.toHaveBeenCalled();
+  expect(video().getAttribute('src')).toBe('media:cache/1.mp4');
 });
 
 it('plays the converted copy in the same player', async () => {
@@ -77,6 +106,7 @@ it('plays the converted copy in the same player', async () => {
   const { ref } = show('a.mkv');
   const player = video();
   fireEvent.error(player);
+  await chooseConversion();
   expect(mockOpen).toHaveBeenCalledWith('a.mkv');
   expect(screen.getByText(/Converting/)).toBeTruthy();
   await act(async () => ready({ status: 'ready', path: 'cache/1.mp4' }));
@@ -93,6 +123,7 @@ it('keeps the chosen speed on the converted copy', async () => {
   // A real element goes back to 1x when its source changes.
   video().playbackRate = 1;
   fireEvent.error(video());
+  await chooseConversion();
   await settle();
   expect(video().playbackRate).toBe(2);
 });
@@ -101,6 +132,7 @@ it.each(['missing', 'failed'])('falls back when the answer is %s', async (status
   mockOpen.mockResolvedValue({ status });
   show('a.mkv');
   fireEvent.error(video());
+  await chooseConversion();
   await settle();
   expect(screen.getByTestId('fallback')).toBeTruthy();
 });
@@ -109,6 +141,7 @@ it('does not convert a copy that itself fails to play', async () => {
   mockOpen.mockResolvedValue({ status: 'ready', path: 'cache/1.mp4' });
   show('a.mkv');
   fireEvent.error(video());
+  await chooseConversion();
   await settle();
   fireEvent.error(video());
   await settle();
@@ -121,6 +154,7 @@ it('ignores a copy that arrives after moving on, and stops making it', async () 
   mockOpen.mockReturnValue(new Promise((r) => (ready = r)));
   const { go } = show('a.mkv');
   fireEvent.error(video());
+  await chooseConversion();
   go('b.mp4');
   expect(mockCancel).toHaveBeenCalledWith('a.mkv');
   await act(async () => ready({ status: 'ready', path: 'cache/1.mp4' }));
@@ -153,6 +187,7 @@ describe('a video that loads without a picture', () => {
     mockOpen.mockResolvedValue({ status: 'ready', path: 'cache/1.mp4' });
     show('a.mkv');
     loadWithWidth(0);
+    await chooseConversion();
     await settle();
     expect(video().getAttribute('src')).toBe('media:cache/1.mp4');
   });
@@ -161,6 +196,7 @@ describe('a video that loads without a picture', () => {
     mockOpen.mockResolvedValue({ status: 'failed' });
     show('sound-only.mp4');
     loadWithWidth(0);
+    await chooseConversion();
     await settle();
     expect(screen.queryByTestId('fallback')).toBeNull();
     expect(video().getAttribute('src')).toBe('media:sound-only.mp4');

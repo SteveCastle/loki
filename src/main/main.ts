@@ -445,7 +445,7 @@ registerPlayableVideos();
 ipcMain.handle('media-file-exists', (_event, args: unknown[]) =>
   fs.promises.stat(String(args[0])).then(
     () => true,
-    () => false
+    (err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? false : null)
   )
 );
 

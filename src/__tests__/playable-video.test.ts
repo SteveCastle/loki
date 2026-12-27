@@ -43,16 +43,20 @@ const until = async (done: () => boolean) => {
 };
 
 describe('playable copies of videos', () => {
-  it('keeps odd sizes, and writes the range the browser shows correctly', () => {
+  it('pads odd sizes, and writes the range the browser shows correctly', () => {
     const args = ffmpegArgs('in.mkv', 'out.tmp').join(' ');
-    expect(args).toContain('-pix_fmt yuv444p');
+    expect(args).toContain('-pix_fmt yuv420p');
+    expect(args).toContain('pad=ceil(iw/2)*2:ceil(ih/2)*2');
     expect(args).toContain('-vf scale=out_range=tv');
   });
 
   it('converts once, then answers from the cache', async () => {
     const convert = writes('converted');
     const videos = createPlayableVideos({ dir: () => cache, convert });
+    expect((await videos.lookup(source)).status).toBe('needed');
+    expect(convert).not.toHaveBeenCalled();
     const first = await videos.open(source);
+    expect(await videos.lookup(source)).toEqual(first);
     const second = await videos.open(source);
     expect(first).toEqual(second);
     expect(first.status).toBe('ready');

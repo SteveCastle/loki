@@ -52,11 +52,10 @@ export function ffmpegArgs(src: string, out: string): string[] {
     '-c:v', 'libx264',
     '-preset', 'veryfast',
     '-crf', '16',
-    // 4:2:0 can't hold an odd width or height, which these files often have,
-    // and would blur the hard colour edges of drawn animation.
-    '-pix_fmt', 'yuv444p',
+    // Pad odd dimensions by at most one pixel for broad H.264 support.
+    '-pix_fmt', 'yuv420p',
     // Motion JPEG is full range, which Chromium shows too bright in H.264.
-    '-vf', 'scale=out_range=tv',
+    '-vf', 'scale=out_range=tv,pad=ceil(iw/2)*2:ceil(ih/2)*2',
     '-c:a', 'aac',
     '-b:a', '192k',
     '-movflags', '+faststart',
@@ -93,13 +92,14 @@ export function createPlayableVideos({
     { users: number; stop: AbortController; result: Promise<PlayableVideo> }
   >();
 
-  async function make(src: string, signal: AbortSignal): Promise<PlayableVideo> {
+  async function lookup(src: string): Promise<PlayableVideo | { status: 'needed'; path: string }> {
     let st: fs.Stats;
     try {
       st = await fs.promises.stat(src);
-    } catch {
-      return { status: 'missing' };
+    } catch (err) {
+      return { status: (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'failed' };
     }
+    if (!st.isFile()) return { status: 'failed' };
     const key = crypto
       .createHash('sha256')
       .update(`${src}|${st.mtimeMs}|${st.size}`)
@@ -112,15 +112,22 @@ export function createPlayableVideos({
       await fs.promises.utimes(out, new Date(), cached.mtime).catch(() => undefined);
       return { status: 'ready', path: out };
     } catch {
-      // not cached yet
+      return { status: 'needed', path: out };
     }
 
+  }
+
+  async function make(src: string, signal: AbortSignal): Promise<PlayableVideo> {
+    const result = await lookup(src);
+    if (result.status !== 'needed') return result;
+    const out = result.path;
     const tmp = `${out}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     const started = Date.now();
     try {
       signal.throwIfAborted();
       await fs.promises.mkdir(dir(), { recursive: true });
       await convert(src, tmp, signal);
+      signal.throwIfAborted();
       await fs.promises.rename(tmp, out);
     } catch (error) {
       await fs.promises.rm(tmp, { force: true, maxRetries: 5 }).catch(() => undefined);
@@ -145,6 +152,7 @@ export function createPlayableVideos({
     const files: Array<{ file: string; size: number; used: number }> = [];
     let total = 0;
     for (const name of await fs.promises.readdir(dir())) {
+      if (!name.endsWith('.mp4')) continue;
       const file = path.join(dir(), name);
       const st = await fs.promises.stat(file).catch(() => null);
       if (!st) continue;
@@ -164,6 +172,7 @@ export function createPlayableVideos({
   }
 
   return {
+    lookup,
     /** A copy of `src` the browser can play, converting it on first use. */
     open(src: string): Promise<PlayableVideo> {
       const running = jobs.get(src);
@@ -206,7 +215,9 @@ export function registerPlayableVideos() {
   const videos = createPlayableVideos({
     dir: () => path.join(app.getPath('userData'), 'playable-video'),
   });
-  ipcMain.handle('playable-video', (_event, args: unknown[]) => videos.open(String(args[0])));
+  ipcMain.handle('playable-video', (_event, args: unknown[]) =>
+    args[1] === 'lookup' ? videos.lookup(String(args[0])) : videos.open(String(args[0]))
+  );
   ipcMain.handle('cancel-playable-video', (_event, args: unknown[]) => {
     videos.cancel(String(args[0]));
   });

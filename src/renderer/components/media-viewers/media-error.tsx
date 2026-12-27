@@ -46,8 +46,8 @@ export default function MediaError({ path }: { path: string }) {
     let current = true;
     setOnDisk(null);
     invoke('media-file-exists', [path]).then(
-      (exists) => current && setOnDisk(exists === true),
-      () => current && setOnDisk(false)
+      (exists) => current && setOnDisk(typeof exists === 'boolean' ? exists : null),
+      () => current && setOnDisk(null)
     );
     return () => {
       current = false;

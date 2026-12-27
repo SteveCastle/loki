@@ -141,23 +141,36 @@ export function Video({
   // the source changes: `path` stays the library's file for everything else.
   const [converting, setConverting] = useState(false);
   const [playablePath, setPlayablePath] = useState<string | null>(null);
-  // The path a copy is being made of; a result for any other one is stale.
-  const convertingPath = useRef<string | null>(null);
-  const playConvertedCopy = (onFailure: () => void) => {
-    if (!playableVideo || convertingPath.current === path) return;
-    const isCurrent = () => convertingPath.current === path;
-    convertingPath.current = path;
-    setConverting(true);
-    playableVideo
-      .open(path)
-      .catch(() => ({ status: 'failed' as const }))
-      .then((result) => {
-        if (!isCurrent()) return;
-        convertingPath.current = null;
-        setConverting(false);
-        if (result.status === 'ready') setPlayablePath(result.path);
-        else onFailure();
-      });
+  const [offer, setOffer] = useState<'error' | 'audio' | null>(null);
+  const conversion = useRef<{ path: string; started: boolean } | null>(null);
+
+  const cancelConversion = () => {
+    const pending = conversion.current;
+    conversion.current = null;
+    if (pending?.started) playableVideo?.cancel(pending.path);
+    setConverting(false);
+    if (offer === 'error') setError(true);
+    setOffer(null);
+  };
+
+  // A failed decode can reuse a cached copy. Only a click starts ffmpeg.
+  const requestCopy = async (reason: 'error' | 'audio', start = false) => {
+    if (!playableVideo || conversion.current) return;
+    const request = { path, started: start };
+    conversion.current = request;
+    setConverting(start);
+    const result = await (start ? playableVideo.open(path) : playableVideo.lookup(path))
+      .catch(() => ({ status: 'failed' as const }));
+    if (conversion.current !== request) return;
+    conversion.current = null;
+    setConverting(false);
+    if (result.status === 'needed') {
+      setOffer(reason);
+      return;
+    }
+    setOffer(null);
+    if (result.status === 'ready') setPlayablePath(result.path);
+    else if (reason === 'error') setError(true);
   };
   const prevTimeRef = useRef<number>(0);
   const trackRef = useRef<HTMLTrackElement>(null);
@@ -178,12 +191,14 @@ export function Video({
     setError(false);
     setConverting(false);
     setPlayablePath(null);
+    setOffer(null);
     prevTimeRef.current = 0;
     return () => {
       // Moving on stops the work: a film nobody is waiting for would otherwise
       // keep the processor busy for minutes.
-      if (convertingPath.current) playableVideo?.cancel(convertingPath.current);
-      convertingPath.current = null;
+      const pending = conversion.current;
+      conversion.current = null;
+      if (pending?.started) playableVideo?.cancel(pending.path);
     };
   }, [path]);
   useEffect(() => {
@@ -700,8 +715,26 @@ export function Video({
 
     return (
       <>
-        {converting && (
-          <div className="VideoConverting">Converting this video to play it…</div>
+        {offer && (
+          <div className="VideoConverting" onClick={(event) => event.stopPropagation()}>
+            {converting ? (
+              <>
+                <span role="status">Converting video for playback…</span>
+                <progress aria-label="Converting video" />
+              </>
+            ) : (
+              <>
+                <span>{offer === 'audio' ? 'This video loaded without a picture.' : 'This video could not play.'}</span>
+                <small>Make a cached MP4 copy. The original stays unchanged.</small>
+                <button type="button" onClick={() => requestCopy(offer, true)}>
+                  Convert for playback
+                </button>
+              </>
+            )}
+            <button type="button" onClick={cancelConversion}>
+              {converting ? 'Cancel conversion' : 'Dismiss'}
+            </button>
+          </div>
         )}
         <video
           style={
@@ -718,7 +751,7 @@ export function Video({
             // alone, with no error. A file that only has sound looks the same;
             // there is nothing to convert in it, so it just keeps playing.
             if (settable && !playablePath && e.currentTarget.videoWidth === 0) {
-              playConvertedCopy(() => undefined);
+              void requestCopy('audio');
             }
             if (
               mediaRef &&
@@ -752,7 +785,7 @@ export function Video({
             // convert every video scrolled past. One try per video: a copy
             // that fails as well has nothing left to fall back on.
             if (settable && playableVideo && !playablePath) {
-              playConvertedCopy(() => setError(true));
+              void requestCopy('error');
               return;
             }
             setError(true);

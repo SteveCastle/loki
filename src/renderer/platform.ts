@@ -503,6 +503,9 @@ export let hlsUrl: ((path: string) => string) | null;
 /** Converted copies of videos the browser can't decode (main/playable-video.ts).
  * Null on the web, where HLS does that job. */
 export let playableVideo: {
+  lookup: (path: string) => Promise<
+    { status: 'ready'; path: string } | { status: 'missing' | 'failed' | 'needed' }
+  >;
   open: (
     path: string
   ) => Promise<{ status: 'ready'; path: string } | { status: 'missing' | 'failed' }>;
@@ -636,6 +639,8 @@ if (isElectron) {
     });
   hlsUrl = null; // HLS not available in Electron mode (no Go server)
   playableVideo = {
+    lookup: (path) =>
+      window.electron.ipcRenderer.invoke('playable-video', [path, 'lookup']) as any,
     open: (path) =>
       window.electron.ipcRenderer.invoke('playable-video', [path]) as any,
     cancel: (path) => {
