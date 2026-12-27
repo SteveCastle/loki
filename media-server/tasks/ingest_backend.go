@@ -109,15 +109,16 @@ func ingestBackendTaskWithOptions(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mu
 		return nil
 	}
 
-	batch := newMediaInsertBatch(q.Db)
-	defer batch.Discard()
+	batch := newMediaInsertBatch(ctx, q.Db)
 	_ = q.SetJobProgress(j.ID, 0, len(newFiles))
 
 	var insertedFiles []string
 	for i, f := range newFiles {
 		select {
 		case <-ctx.Done():
-			_, _ = batch.Flush()
+			if _, err := batch.Flush(); err != nil {
+				insertedFiles = insertedFiles[:len(insertedFiles)-len(batch.rows)]
+			}
 			if len(insertedFiles) > 0 {
 				_ = q.RegisterOutputFiles(j.ID, insertedFiles)
 			}
@@ -127,20 +128,10 @@ func ingestBackendTaskWithOptions(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mu
 		default:
 		}
 
-		if err := batch.Add(f.Path, f.Size); err != nil {
-			_, _ = batch.Flush()
-			q.PushJobStdout(j.ID, fmt.Sprintf("Error inserting %s: %v", f.Path, err))
-			if len(insertedFiles) > 0 {
-				_ = q.RegisterOutputFiles(j.ID, insertedFiles)
-			}
-			q.ErrorJob(j.ID)
-			return err
-		}
+		batch.Add(f.Path, f.Size)
 		insertedFiles = append(insertedFiles, f.Path)
-		// Progress only moves at flush points: while the batch transaction is
-		// open it holds the SQLite write lock, so the progress UPDATE (a
-		// separate connection) would stall against our own transaction.
-		if batch.pending >= mediaInsertBatchSize {
+		// Progress counts stored files, so it moves with each flush.
+		if batch.Full() {
 			if _, err := batch.Flush(); err != nil {
 				q.PushJobStdout(j.ID, fmt.Sprintf("Error writing to database: %v", err))
 				q.ErrorJob(j.ID)

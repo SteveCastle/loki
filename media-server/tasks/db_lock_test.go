@@ -3,6 +3,7 @@ package tasks
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -54,6 +55,36 @@ func holdWriteLock(t *testing.T, db *sql.DB, d time.Duration) (released <-chan s
 	}()
 	t.Cleanup(func() { <-done })
 	return done
+}
+
+// Files arrive as fast as the disk is scanned, which can be slowly. Waiting for
+// the next one must not keep everybody else from writing.
+func TestInsertBatchLeavesTheDatabaseFreeBetweenFiles(t *testing.T) {
+	ours, other := lockTestLibrary(t)
+	batch := newMediaInsertBatch(context.Background(), ours)
+	for i := 0; i < 3; i++ {
+		batch.Add(fmt.Sprintf(`C:\pics\%d.jpg`, i), 1)
+		if _, err := other.Exec(`INSERT INTO other VALUES (?)`, i); err != nil {
+			t.Fatalf("another writer was kept out after file %d: %v", i, err)
+		}
+	}
+	if n, err := batch.Flush(); err != nil || n != 3 {
+		t.Fatalf("Flush = %d, %v; want 3 files", n, err)
+	}
+	var n int
+	if err := ours.QueryRow(`SELECT COUNT(*) FROM media`).Scan(&n); err != nil || n != 3 {
+		t.Fatalf("%d files stored (%v), want 3", n, err)
+	}
+}
+
+func TestInsertBatchWaitsOutALock(t *testing.T) {
+	ours, other := lockTestLibrary(t)
+	batch := newMediaInsertBatch(context.Background(), ours)
+	holdWriteLock(t, other, 600*time.Millisecond)
+	batch.Add(`C:\pics\a.jpg`, 1)
+	if n, err := batch.Flush(); err != nil || n != 1 {
+		t.Fatalf("Flush = %d, %v; want the file stored once the lock was gone", n, err)
+	}
 }
 
 // A result can be minutes of GPU work; a lock that outlasts the driver's own

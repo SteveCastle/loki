@@ -107,14 +107,15 @@ func ingestLocalTaskWithOptions(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mut
 
 	filesCh := make(chan scannedFile, 512)
 	walkDone := make(chan error, 1)
+	walkCtx, stopWalk := context.WithCancel(ctx)
+	defer stopWalk()
 	go func() {
-		err := streamMediaFiles(ctx, dirPath, recursive, filesCh, scan, warn)
+		err := streamMediaFiles(walkCtx, dirPath, recursive, filesCh, scan, warn)
 		close(filesCh)
 		walkDone <- err
 	}()
 
-	batch := newMediaInsertBatch(q.Db)
-	defer batch.Discard()
+	batch := newMediaInsertBatch(ctx, q.Db)
 
 	var (
 		allFiles       []string // every media file scanned (for tag application)
@@ -137,16 +138,14 @@ func ingestLocalTaskWithOptions(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mut
 		reportProgress()
 		return nil
 	}
-	// finishPartial makes whatever streamed in before a cancel/error durable
-	// and visible to downstream workflow steps.
+	// Only committed files are available to downstream workflow steps.
+	// Do not restart the retry window after a failed flush.
 	finishPartial := func() {
-		_, _ = batch.Flush()
+		insertedFiles = insertedFiles[:flushedInserts]
 		if len(insertedFiles) > 0 {
 			_ = q.RegisterOutputFiles(j.ID, insertedFiles)
 		}
 	}
-	// finishPartial runs first: while the batch transaction is open it holds
-	// the SQLite write lock, so job-row writes (stdout/state) must not race it.
 	fail := func(what string, err error) error {
 		finishPartial()
 		q.PushJobStdout(j.ID, fmt.Sprintf("%s: %v", what, err))
@@ -162,6 +161,8 @@ scanLoop:
 	for {
 		select {
 		case <-ctx.Done():
+			n, _ := batch.Flush()
+			flushedInserts += n
 			finishPartial()
 			<-walkDone
 			q.PushJobStdout(j.ID, fmt.Sprintf("Task was canceled — %d file(s) added before cancel", len(insertedFiles)))
@@ -188,11 +189,9 @@ scanLoop:
 				existingCount++
 				continue
 			}
-			if err := batch.Add(f.path, f.size); err != nil {
-				return fail(fmt.Sprintf("Error inserting %s", f.path), err)
-			}
+			batch.Add(f.path, f.size)
 			insertedFiles = append(insertedFiles, f.path)
-			if batch.pending >= mediaInsertBatchSize {
+			if batch.Full() {
 				if err := flush(); err != nil {
 					return fail("Error writing to database", err)
 				}
@@ -369,71 +368,71 @@ const mediaInsertSQL = `INSERT INTO media (path, size) VALUES (?, ?)
 // ingestion crawl.
 const mediaInsertBatchSize = 400
 
-// mediaInsertBatch groups media inserts into short transactions.
+// mediaInsertBatch collects media rows and stores them in short transactions.
+// Nothing is written before Flush: files arrive at the speed of the disk scan,
+// and a transaction left open between them kept every other writer out.
 type mediaInsertBatch struct {
-	db       *sql.DB
-	tx       *sql.Tx
-	stmt     *sql.Stmt
-	pending  int
-	affected int64
+	ctx  context.Context
+	db   *sql.DB
+	rows []scannedFile
 }
 
-func newMediaInsertBatch(db *sql.DB) *mediaInsertBatch {
-	return &mediaInsertBatch{db: db}
+func newMediaInsertBatch(ctx context.Context, db *sql.DB) *mediaInsertBatch {
+	return &mediaInsertBatch{ctx: ctx, db: db}
 }
 
-func (b *mediaInsertBatch) Add(path string, size int64) error {
-	if b.tx == nil {
-		tx, err := b.db.Begin()
-		if err != nil {
-			return err
-		}
-		stmt, err := tx.Prepare(mediaInsertSQL)
-		if err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		b.tx, b.stmt = tx, stmt
-	}
-	res, err := b.stmt.Exec(path, size)
-	if err != nil {
-		return err
-	}
-	if n, raErr := res.RowsAffected(); raErr == nil {
-		b.affected += n
-	}
-	b.pending++
-	return nil
+func (b *mediaInsertBatch) Add(path string, size int64) {
+	b.rows = append(b.rows, scannedFile{path: path, size: size})
 }
 
-// Flush commits the open transaction and returns how many rows it carried.
+// Full reports whether the batch has reached the size one transaction may have.
+func (b *mediaInsertBatch) Full() bool { return len(b.rows) >= mediaInsertBatchSize }
+
+// Flush stores the collected rows and returns how many there were. The rows
+// stay in the batch when it fails.
 // New media rows enter the swipe pool (the sampler universe is the media
 // table), so the sample cache is invalidated once per batch, not per row.
 func (b *mediaInsertBatch) Flush() (int, error) {
-	if b.tx == nil {
+	if len(b.rows) == 0 {
 		return 0, nil
 	}
-	n, affected := b.pending, b.affected
-	_ = b.stmt.Close()
-	err := b.tx.Commit()
-	b.tx, b.stmt, b.pending, b.affected = nil, nil, 0, 0
+	var affected int64
+	err := retryLocked(b.ctx, func() (err error) {
+		affected, err = b.store()
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}
+	n := len(b.rows)
+	b.rows = b.rows[:0]
 	if affected > 0 {
 		media.InvalidateRandomSampleCache()
 	}
 	return n, nil
 }
 
-// Discard rolls back any open transaction. Safe to call when nothing is open.
-func (b *mediaInsertBatch) Discard() {
-	if b.tx == nil {
-		return
+func (b *mediaInsertBatch) store() (affected int64, err error) {
+	tx, err := b.db.Begin()
+	if err != nil {
+		return 0, err
 	}
-	_ = b.stmt.Close()
-	_ = b.tx.Rollback()
-	b.tx, b.stmt, b.pending, b.affected = nil, nil, 0, 0
+	defer tx.Rollback()
+	stmt, err := tx.Prepare(mediaInsertSQL)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+	for _, r := range b.rows {
+		res, err := stmt.Exec(r.path, r.size)
+		if err != nil {
+			return 0, fmt.Errorf("inserting %s: %w", r.path, err)
+		}
+		if n, raErr := res.RowsAffected(); raErr == nil {
+			affected += n
+		}
+	}
+	return affected, tx.Commit()
 }
 
 // insertMediaRecord inserts a basic media record into the database in its own

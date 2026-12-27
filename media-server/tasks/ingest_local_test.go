@@ -179,14 +179,9 @@ func TestMediaInsertBatchSizeBackfill(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b := newMediaInsertBatch(db)
-	defer b.Discard()
-	if err := b.Add("/x/a.jpg", 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.Add("/x/b.jpg", 7); err != nil {
-		t.Fatal(err)
-	}
+	b := newMediaInsertBatch(context.Background(), db)
+	b.Add("/x/a.jpg", 0)
+	b.Add("/x/b.jpg", 7)
 	if n, err := b.Flush(); err != nil || n != 2 {
 		t.Fatalf("Flush() = %d, %v; want 2, nil", n, err)
 	}
