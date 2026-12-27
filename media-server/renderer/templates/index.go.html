@@ -1365,7 +1365,7 @@
         <h2>Run a Workflow</h2>
         <div class="workflow-run-row" id="workflowRunRow">
           <select class="input" id="workflowRunSelect" aria-label="Workflow"></select>
-          <button class="btn btn-primary" id="workflowRunBtn" type="button">Run</button>
+          <button class="btn btn-primary" id="workflowRunBtn" type="button" disabled>Run</button>
           <a class="btn" id="workflowRunEdit" href="/editor">Open in editor</a>
         </div>
         <p class="workflow-run-empty" id="workflowRunEmpty" hidden>
@@ -3125,6 +3125,7 @@
         const editLink = document.getElementById('workflowRunEdit');
         const LAST = 'home.workflowRun.last';
         let current = null;
+        let selection = 0;
 
         const kindWord = (k) =>
           ({ folder: 'folder', image: 'image', video: 'video', audio: 'audio file', file: 'file' })[k] || 'file';
@@ -3135,11 +3136,13 @@
             const label = document.createElement('label');
             const name = document.createElement('span');
             name.textContent = inp.label || 'Files';
-            const field = document.createElement('input');
+            const node = wf.graph.nodes.find((n) => n.id === inp.id);
+            const many = node?.many ?? inp.kind !== 'folder';
+            const field = document.createElement(many ? 'textarea' : 'input');
+            if (many) field.rows = 3;
             field.className = 'input';
             field.dataset.input = inp.id;
-            field.placeholder =
-              inp.kind === 'folder' ? 'Path of a folder, e.g. C:\\Media\\New' : `Path of a ${kindWord(inp.kind)} (several: one per line)`;
+            field.placeholder = many ? 'One path per line' : `Enter a ${kindWord(inp.kind)} path`;
             if (inp.kind === 'folder') field.setAttribute('list', 'pathdir-suggestions');
             label.append(name, field);
             inputsEl.appendChild(label);
@@ -3147,6 +3150,8 @@
         }
 
         async function select(id) {
+          const request = ++selection;
+          runBtn.disabled = true;
           current = null;
           inputsEl.innerHTML = '';
           editLink.href = id ? '/editor?id=' + encodeURIComponent(id) : '/editor';
@@ -3155,16 +3160,21 @@
           try {
             const r = await fetch('/workflows/' + encodeURIComponent(id));
             if (!r.ok) throw new Error(await r.text());
-            current = await r.json();
+            const workflow = await r.json();
+            if (request !== selection || workflow.id !== id) return;
+            current = workflow;
             showInputs(current);
+            runBtn.disabled = false;
           } catch (err) {
+            if (request !== selection) return;
             showStatus('workflowRunStatus', 'Could not open the workflow: ' + err.message, 'error');
           }
         }
 
         async function run() {
-          if (!current) return;
-          const inputs = {};
+          if (!current || runBtn.disabled || current.id !== sel.value) return;
+          const inputs = Object.create(null);
+          const summary = [];
           for (const field of inputsEl.querySelectorAll('[data-input]')) {
             const v = field.value.trim();
             if (!v) {
@@ -3173,7 +3183,16 @@
               return;
             }
             inputs[field.dataset.input] = v;
+            summary.push(field.previousSibling.textContent + ' — ' + v);
           }
+          const steps = current.graph.nodes.filter(n => n.command).map(n => n.command);
+          for (const node of current.graph.nodes) {
+            if (node.type === 'input' && node.value) summary.push((node.label || 'Saved input') + ' — ' + node.value);
+          }
+          const details = [`Run “${current.name}”?`, steps.join(', '), ...summary];
+          if (steps.includes('cleanup')) details.push('Cleanup can remove missing items from the entire library.');
+          if (!window.confirm(details.join('\n\n'))) return;
+          sel.disabled = true;
           runBtn.disabled = true;
           try {
             const r = await fetch('/workflows/' + encodeURIComponent(current.id) + '/run', {
@@ -3188,6 +3207,7 @@
           } catch (err) {
             showStatus('workflowRunStatus', 'Not started: ' + err.message, 'error');
           } finally {
+            sel.disabled = false;
             runBtn.disabled = false;
           }
         }
@@ -3195,7 +3215,7 @@
         sel.addEventListener('change', () => select(sel.value));
         runBtn.addEventListener('click', run);
         inputsEl.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') run();
+          if (e.key === 'Enter' && e.target.tagName === 'INPUT') run();
         });
 
         // Non-admins get 403 here: the panel stays hidden for them.
