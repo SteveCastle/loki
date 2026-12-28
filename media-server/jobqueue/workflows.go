@@ -218,15 +218,20 @@ func (q *Queue) RunWorkflow(id string, input string) ([]string, error) {
 		return nil, err
 	}
 
+	return q.RunWorkflowTasks(saved.DAG, input)
+}
+
+// RunWorkflowTasks queues the exact legacy task list the caller reviewed.
+func (q *Queue) RunWorkflowTasks(dag []WorkflowTask, input string) ([]string, error) {
 	// Generate fresh UUIDs and build a mapping from template ID to live ID.
-	idMap := make(map[string]string, len(saved.DAG))
-	for _, task := range saved.DAG {
+	idMap := make(map[string]string, len(dag))
+	for _, task := range dag {
 		idMap[task.ID] = uuid.NewString()
 	}
 
 	// Build live tasks with remapped IDs and dependencies.
-	tasks := make([]WorkflowTask, len(saved.DAG))
-	for i, task := range saved.DAG {
+	tasks := make([]WorkflowTask, len(dag))
+	for i, task := range dag {
 		liveDeps := make([]string, len(task.Dependencies))
 		for j, dep := range task.Dependencies {
 			liveDeps[j] = idMap[dep]

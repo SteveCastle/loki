@@ -3198,7 +3198,7 @@
             const r = await fetch('/workflows/' + encodeURIComponent(current.id) + '/run', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ inputs }),
+              body: JSON.stringify({ inputs, revision: current.revision }),
             });
             if (!r.ok) throw new Error((await r.text()).trim());
             const out = await r.json();

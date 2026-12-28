@@ -1300,6 +1300,9 @@ components:
     SavedWorkflow:
       type: object
       properties:
+        revision:
+          type: string
+          description: Opaque identifier for the saved name and workflow definition.
         id:
           type: string
           description: Workflow id (UUID).
@@ -1389,6 +1392,9 @@ components:
       type: object
       description: The files a graph run is given.
       properties:
+        revision:
+          type: string
+          description: Optional saved revision to check before running or planning.
         input:
           type: string
           description: >-
@@ -7272,6 +7278,8 @@ paths:
             example:
               input: D:/photos/2024
       responses:
+        '409':
+          description: The saved workflow has changed since the supplied revision.
         '201':
           description: Jobs queued; ids in DAG order.
           content:

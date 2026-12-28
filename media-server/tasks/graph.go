@@ -1265,6 +1265,11 @@ func PlanSavedWorkflow(q *jobqueue.Queue, id string, run RunInputs) ([]PlannedJo
 	if err != nil {
 		return nil, err
 	}
+	return PlanWorkflowDoc(doc, run)
+}
+
+// PlanWorkflowDoc plans a saved snapshot without re-reading it.
+func PlanWorkflowDoc(doc *jobqueue.WorkflowDoc, run RunInputs) ([]PlannedJob, error) {
 	g, legacy, err := ParseWorkflowDoc(doc.Doc)
 	if err != nil {
 		return nil, err
@@ -1335,12 +1340,20 @@ func RunSavedWorkflow(q *jobqueue.Queue, id string, run RunInputs) (ids []string
 	if err != nil {
 		return nil, nil, err
 	}
+	return RunWorkflowDoc(q, doc, run)
+}
+
+// RunWorkflowDoc queues the same snapshot the caller validated.
+func RunWorkflowDoc(q *jobqueue.Queue, doc *jobqueue.WorkflowDoc, run RunInputs) (ids []string, nodeJobs map[string]string, err error) {
 	g, legacy, err := ParseWorkflowDoc(doc.Doc)
 	if err != nil {
 		return nil, nil, err
 	}
 	if legacy != nil {
-		ids, err = q.RunWorkflow(id, run.Input)
+		if run.Input == "" {
+			run.Input = run.Inputs[legacyInputNode]
+		}
+		ids, err = q.RunWorkflowTasks(legacy, run.Input)
 		return ids, nil, err
 	}
 	return RunGraph(q, g, run)

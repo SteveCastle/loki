@@ -10,7 +10,9 @@ package main
 // converted to a graph as well, so the editor can open it.
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -97,11 +99,12 @@ type workflowBody struct {
 // always there (converted from an old-format workflow); `dag` is the stored
 // task list of an old-format workflow and empty for a graph.
 type savedWorkflowJSON struct {
-	ID     string                  `json:"id"`
-	Name   string                  `json:"name"`
-	Format string                  `json:"format"` // "graph" | "dag"
-	Graph  tasks.Graph             `json:"graph"`
-	DAG    []jobqueue.WorkflowTask `json:"dag"`
+	Revision string                  `json:"revision"`
+	ID       string                  `json:"id"`
+	Name     string                  `json:"name"`
+	Format   string                  `json:"format"` // "graph" | "dag"
+	Graph    tasks.Graph             `json:"graph"`
+	DAG      []jobqueue.WorkflowTask `json:"dag"`
 	// Inputs are the media inputs a run can be given files for.
 	Inputs []workflowInputJSON `json:"inputs"`
 }
@@ -112,12 +115,16 @@ type workflowInputJSON struct {
 	Kind  string `json:"kind"`
 }
 
+func workflowRevision(doc *jobqueue.WorkflowDoc) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(doc.Name+"\x00"+string(doc.Doc))))
+}
+
 func savedWorkflowView(doc *jobqueue.WorkflowDoc) (*savedWorkflowJSON, error) {
 	g, legacy, err := tasks.ParseWorkflowDoc(doc.Doc)
 	if err != nil {
 		return nil, err
 	}
-	out := &savedWorkflowJSON{ID: doc.ID, Name: doc.Name, Format: "graph", Graph: g, DAG: legacy, Inputs: []workflowInputJSON{}}
+	out := &savedWorkflowJSON{Revision: workflowRevision(doc), ID: doc.ID, Name: doc.Name, Format: "graph", Graph: g, DAG: legacy, Inputs: []workflowInputJSON{}}
 	if legacy != nil {
 		out.Format = "dag"
 	} else {
@@ -349,15 +356,30 @@ func workflowRunHandler(deps *Dependencies) http.HandlerFunc {
 			return
 		}
 
-		var req tasks.RunInputs
+		var req struct {
+			tasks.RunInputs
+			Revision *string `json:"revision"`
+		}
 		if err := readJSONBody(r, &req); err != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
 
+		// Home confirms a specific revision. Use the same document for
+		// comparison and execution, even if another admin saves mid-request.
+		doc, err := deps.Queue.GetWorkflowDoc(id)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		if req.Revision != nil && *req.Revision != workflowRevision(doc) {
+			http.Error(w, "Workflow changed. Reload and review it before running.", http.StatusConflict)
+			return
+		}
+
 		// ?dry=1: what the run would queue, without queueing it
 		if d := r.URL.Query().Get("dry"); d != "" && d != "0" && d != "false" {
-			plan, err := tasks.PlanSavedWorkflow(deps.Queue, id, req)
+			plan, err := tasks.PlanWorkflowDoc(doc, req.RunInputs)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
@@ -367,7 +389,7 @@ func workflowRunHandler(deps *Dependencies) http.HandlerFunc {
 			return
 		}
 
-		ids, nodeJobs, err := tasks.RunSavedWorkflow(deps.Queue, id, req)
+		ids, nodeJobs, err := tasks.RunWorkflowDoc(deps.Queue, doc, req.RunInputs)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

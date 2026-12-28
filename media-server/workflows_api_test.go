@@ -310,3 +310,45 @@ func TestWorkflowExamplesAPI(t *testing.T) {
 		t.Errorf("examples = %+v, want library-refresh with its graph", got)
 	}
 }
+
+func TestHomeWorkflowUsesReviewedRevisionAndLegacyInput(t *testing.T) {
+	deps := newWorkflowTestDeps(t)
+	wf, err := deps.Queue.CreateWorkflow("check", []jobqueue.WorkflowTask{{ID: "a", Command: "wait", Input: "1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision := func() string {
+		req := httptest.NewRequest(http.MethodGet, "/workflows/"+wf.ID, nil)
+		req.SetPathValue("id", wf.ID)
+		rr := httptest.NewRecorder()
+		workflowDetailHandler(deps).ServeHTTP(rr, req)
+		var view savedWorkflowJSON
+		if err := json.Unmarshal(rr.Body.Bytes(), &view); err != nil || view.Revision == "" {
+			t.Fatalf("missing revision: %s", rr.Body.String())
+		}
+		return view.Revision
+	}
+	run := func(rev string, want int) {
+		body := `{"inputs":{"input":"3"},"revision":"` + rev + `"}`
+		req := httptest.NewRequest(http.MethodPost, "/workflows/"+wf.ID+"/run", strings.NewReader(body))
+		req.SetPathValue("id", wf.ID)
+		rr := httptest.NewRecorder()
+		workflowRunHandler(deps).ServeHTTP(rr, req)
+		if rr.Code != want {
+			t.Fatalf("got %d, want %d: %s", rr.Code, want, rr.Body.String())
+		}
+	}
+	old := revision()
+	if err := deps.Queue.UpdateWorkflow(wf.ID, "check", []jobqueue.WorkflowTask{{ID: "a", Command: "wait", Input: "2"}}); err != nil {
+		t.Fatal(err)
+	}
+	run(old, http.StatusConflict)
+	run(revision(), http.StatusCreated)
+	job, err := deps.Queue.ClaimJob()
+	if err != nil || job == nil || job.Input != "2 3" {
+		t.Fatalf("unexpected job: %+v, %v", job, err)
+	}
+	if extra, err := deps.Queue.ClaimJob(); err != nil || extra != nil {
+		t.Fatalf("stale run queued: %+v, %v", extra, err)
+	}
+}
