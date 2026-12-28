@@ -564,8 +564,17 @@ func (n *ConditionNode) Evaluate(item MediaItem) bool {
 		// side already filtered.
 		return true
 	case "mtime":
-		// Not carried on MediaItem either; the SQL side already filtered.
-		return true
+		if strings.EqualFold(n.Value, "null") && n.Operator == "=" {
+			return !item.Mtime.Valid
+		}
+		if !item.Mtime.Valid {
+			return false
+		}
+		if n.Operator == "LIKE" {
+			return compareString(strconv.FormatInt(item.Mtime.Int64, 10), n.Operator, strings.ReplaceAll(n.Value, "%", "*"))
+		}
+		v, err := strconv.ParseInt(n.Value, 10, 64)
+		return err == nil && compareInt(item.Mtime.Int64, n.Operator, v)
 	case "filetype":
 		ext := strings.ToLower(filepath.Ext(item.Path))
 		for _, e := range extensionsForFiletype(n.Value) {

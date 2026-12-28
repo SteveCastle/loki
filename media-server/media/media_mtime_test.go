@@ -36,6 +36,22 @@ func TestGetItemsCarriesMtime(t *testing.T) {
 		t.Fatalf("MtimeString = %q, want YYYY-MM-DD HH:MM", s)
 	}
 
+	// A filter combined with an existence check is evaluated again in memory.
+	for _, tc := range []struct {
+		op, value string
+		a, b      bool
+	}{
+		{"=", "null", false, true},
+		{">", "1700000000000", true, false},
+		{"<", "1700000000000", false, false},
+		{"LIKE", "1700%", true, false},
+	} {
+		n := ConditionNode{Column: "mtime", Operator: tc.op, Value: tc.value}
+		if n.Evaluate(got["/lib/a.mp4"]) != tc.a || n.Evaluate(got["/lib/b.mp4"]) != tc.b {
+			t.Errorf("incorrect in-memory filter for %s %s", tc.op, tc.value)
+		}
+	}
+
 	for path, want := range map[string]any{"/lib/a.mp4": float64(1700000000123), "/lib/b.mp4": nil} {
 		raw, err := json.Marshal(got[path])
 		if err != nil {

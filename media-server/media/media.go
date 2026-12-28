@@ -2247,11 +2247,13 @@ func InitializeSchema(db *sql.DB) error {
 	// category migrations above).
 	_, _ = db.Exec(`ALTER TABLE media ADD COLUMN battles INTEGER`)
 
-	// mtime is the file's last-modified time (ms since epoch), captured at
-	// ingest and repairable via the "Modified Time" process op. It powers the
-	// viewer's "date" sort, which previously fell back to tag-assignment or a
-	// zero timestamp.
-	_, _ = db.Exec(`ALTER TABLE media ADD COLUMN mtime INTEGER`)
+	// All media reads now select mtime. If another process already added
+	// the column that's fine, but a failed migration must not go unnoticed.
+	if _, err := db.Exec(`ALTER TABLE media ADD COLUMN mtime INTEGER`); err != nil {
+		if _, checkErr := db.Exec(`SELECT mtime FROM media LIMIT 0`); checkErr != nil {
+			return fmt.Errorf("failed to add media.mtime: %w", err)
+		}
+	}
 
 	// Create battle table — append-only log of battle-mode votes. The elo
 	// column on media is a derived cache; this log is the source of truth,

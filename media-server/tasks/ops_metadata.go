@@ -185,9 +185,10 @@ func prepareHashOp(run *ItemRun) (*ItemProcessor, error) {
 func prepareMtimeOp(run *ItemRun) (*ItemProcessor, error) {
 	db := run.Queue.Db
 	return &ItemProcessor{
+		MetadataOnly: true,
 		SkipExisting: func(path string) (bool, error) { return hasExistingMtime(db, path) },
-		Process: func(ctx context.Context, path, localPath string) (*ItemCommit, error) {
-			mtimeMs, err := fileMtime(ctx, path, localPath)
+		Process: func(ctx context.Context, path, _ string) (*ItemCommit, error) {
+			mtimeMs, err := fileMtime(ctx, path)
 			if err != nil {
 				return nil, fmt.Errorf("stat mtime: %w", err)
 			}
@@ -214,7 +215,7 @@ func prepareMtimeOp(run *ItemRun) (*ItemProcessor, error) {
 // Local files are stat'd directly; s3:// items use the backend's object
 // metadata (HeadObject) so the true LastModified is recorded rather than the
 // timestamp of a throwaway download.
-func fileMtime(ctx context.Context, path, localPath string) (int64, error) {
+func fileMtime(ctx context.Context, path string) (int64, error) {
 	if !strings.HasPrefix(path, "s3://") {
 		fi, err := os.Stat(path)
 		if err != nil {
@@ -231,11 +232,7 @@ func fileMtime(ctx context.Context, path, localPath string) (int64, error) {
 			return int64(mm), nil
 		}
 	}
-	fi, err := os.Stat(localPath)
-	if err != nil {
-		return 0, err
-	}
-	return fi.ModTime().UnixMilli(), nil
+	return 0, fmt.Errorf("no storage backend for %s", path)
 }
 
 func prepareDimensionsOp(run *ItemRun) (*ItemProcessor, error) {

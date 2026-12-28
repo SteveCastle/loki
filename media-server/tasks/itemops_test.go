@@ -483,3 +483,30 @@ func TestItemOps_S3ItemsLocalized(t *testing.T) {
 		t.Fatalf("job state = %v, want completed", j.State)
 	}
 }
+
+type metadataOnlyBackend struct{ fakeS3Backend }
+
+func (*metadataOnlyBackend) Download(context.Context, string) (io.ReadCloser, error) {
+	return nil, errors.New("unexpected download for metadata")
+}
+func (*metadataOnlyBackend) Stat(context.Context, string) (float64, int64, error) {
+	return 123456, 4096, nil
+}
+
+func TestMtimeDoesNotDownloadS3Objects(t *testing.T) {
+	db := setupItemOpsDB(t)
+	const path = "s3://tb/uploads/clip.mp4"
+	if _, err := db.Exec("INSERT INTO media (path) VALUES (?)", path); err != nil {
+		t.Fatal(err)
+	}
+	backend := &metadataOnlyBackend{fakeS3Backend{files: map[string][]byte{path: nil}}}
+	withStorageRegistry(t, storage.NewRegistry([]storage.Backend{backend}))
+	q, j := newItemOpsJob(t, db, "mtime", nil, path)
+	if err := runItemOps(j, q, []string{"mtime"}, false); err != nil {
+		t.Fatal(err)
+	}
+	var got int64
+	if err := db.QueryRow("SELECT mtime FROM media WHERE path = ?", path).Scan(&got); err != nil || got != 123456 {
+		t.Fatalf("mtime = %d, %v", got, err)
+	}
+}
