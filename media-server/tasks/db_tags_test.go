@@ -138,4 +138,15 @@ func TestInsertTagsForFile_AllOrNothing(t *testing.T) {
 	if n := countTagsForFile(t, db, "a.jpg"); n != 0 {
 		t.Fatalf("%d tag(s) stored, want none", n)
 	}
+
+	if err := insertTagsForFile(db, "a.jpg", []TagInfo{{Label: "old", Category: suggestedCategory}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTagsForFile(db, "a.jpg", tags, true); err == nil {
+		t.Fatal("want failed overwrite")
+	}
+	var label string
+	if err := db.QueryRow("SELECT tag_label FROM media_tag_by_category WHERE media_path = 'a.jpg'").Scan(&label); err != nil || label != "old" || countTagsForFile(t, db, "a.jpg") != 1 {
+		t.Fatalf("failed overwrite did not preserve previous tag: %q, %v", label, err)
+	}
 }

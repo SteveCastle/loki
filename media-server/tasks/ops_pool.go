@@ -332,12 +332,7 @@ func prepareAutotagOp(run *ItemRun) (*ItemProcessor, error) {
 			}
 			return &ItemCommit{
 				Commit: func() error {
-					if overwrite {
-						if err := removeSuggestedTagsForFile(db, path); err != nil {
-							return fmt.Errorf("remove suggested tags: %w", err)
-						}
-					}
-					return insertTagsForFile(db, path, tags)
+					return writeTagsForFile(db, path, tags, overwrite)
 				},
 				Detail: fmt.Sprintf("%d tag(s) suggested", len(tags)),
 			}, nil
