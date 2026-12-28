@@ -25,10 +25,8 @@ import (
 //
 // .avif, .heic and .heif are listed because they are images the viewer
 // displays and the library should track. The Go decoders registered by
-// onnxtag/onnxface cover jpeg, png, gif, bmp, tiff and webp only: HEIC/HEIF
-// reach the ONNX tasks as an ffmpeg-extracted frame (tasks.extractFrameForFile)
-// and browsers get a JPEG rendering (package heic), but local ONNX work on
-// .avif still fails at decode rather than being skipped.
+// onnxtag/onnxface cover jpeg, png, gif, bmp, tiff and webp only. HEIC,
+// HEIF and AVIF reach the ONNX tasks as an ffmpeg-extracted frame.
 // .jfif/.pjpeg/.pjp are JPEG payloads under other names and decode normally,
 // since image.Decode sniffs magic bytes rather than trusting the extension.
 var imageExts = []string{

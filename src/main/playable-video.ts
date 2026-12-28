@@ -6,11 +6,12 @@
 // Copies are cached under userData keyed by source path + mtime + size, as the
 // HEIC renderings are (see heic.ts): an edited file converts again, an unchanged
 // one is converted once. The original is only ever read.
-import { app, ipcMain } from 'electron';
+import { app, ipcMain, type IpcMainInvokeEvent } from 'electron';
 import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { resolveHtmlPath } from './util';
 import { logEvent } from './errorLog';
 
 export type PlayableVideo =
@@ -44,7 +45,11 @@ export function ffmpegArgs(src: string, out: string): string[] {
     '-nostdin',
     '-hide_banner',
     '-loglevel', 'error',
-    '-y',
+    '-n',
+    // Probe only standalone containers. A playlist disguised as a video must
+    // never direct the converter to another file or a network resource.
+    '-protocol_whitelist', 'file',
+    '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,avi,asf,flv,mpeg,mpegts,m4v,gif',
     '-i', src,
     // Capital V leaves out cover art, which is stored as a video stream.
     '-map', '0:V:0',
@@ -93,6 +98,9 @@ export function createPlayableVideos({
   >();
 
   async function lookup(src: string): Promise<PlayableVideo | { status: 'needed'; path: string }> {
+    if (!isMediaPath(src) || !/\.(mov|mp4|webm|ogg|mkv|m4v|avi|wmv|flv|mpeg|mpg|gif)$/i.test(src)) {
+      return { status: 'failed' };
+    }
     let st: fs.Stats;
     try {
       st = await fs.promises.stat(src);
@@ -108,7 +116,8 @@ export function createPlayableVideos({
     try {
       // atime records when it was last played, since most filesystems no longer
       // update it on read. mtime is left alone: it backs the gsm:// ETag.
-      const cached = await fs.promises.stat(out);
+      const cached = await fs.promises.lstat(out);
+      if (!cached.isFile()) return { status: 'failed' };
       await fs.promises.utimes(out, new Date(), cached.mtime).catch(() => undefined);
       return { status: 'ready', path: out };
     } catch {
@@ -152,10 +161,10 @@ export function createPlayableVideos({
     const files: Array<{ file: string; size: number; used: number }> = [];
     let total = 0;
     for (const name of await fs.promises.readdir(dir())) {
-      if (!name.endsWith('.mp4')) continue;
+      if (!/^[a-f0-9]{64}\.mp4$/.test(name)) continue;
       const file = path.join(dir(), name);
-      const st = await fs.promises.stat(file).catch(() => null);
-      if (!st) continue;
+      const st = await fs.promises.lstat(file).catch(() => null);
+      if (!st?.isFile()) continue;
       total += st.size;
       // About to play, and possibly over the limit all by itself.
       if (file === justMade) continue;
@@ -209,17 +218,45 @@ export function createPlayableVideos({
   };
 }
 
+function isMediaPath(src: unknown): src is string {
+  return typeof src === 'string' && path.isAbsolute(src) && !src.includes('\0');
+}
+
+// Only the app's own top-level viewer may stat files or control conversions.
+export function isViewerRequest(event: IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame;
+  if (!frame || frame !== event.sender.mainFrame) return false;
+  try {
+    const url = new URL(frame.url);
+    url.search = '';
+    url.hash = '';
+    return url.href === new URL(resolveHtmlPath('index.html')).href;
+  } catch {
+    return false;
+  }
+}
+
 // Registered at startup rather than with the database handlers: a file opened
 // from Explorer is on screen before the database is.
 export function registerPlayableVideos() {
   const videos = createPlayableVideos({
     dir: () => path.join(app.getPath('userData'), 'playable-video'),
   });
-  ipcMain.handle('playable-video', (_event, args: unknown[]) =>
-    args[1] === 'lookup' ? videos.lookup(String(args[0])) : videos.open(String(args[0]))
-  );
-  ipcMain.handle('cancel-playable-video', (_event, args: unknown[]) => {
-    videos.cancel(String(args[0]));
+  ipcMain.handle('media-file-exists', (event, args: unknown[]) => {
+    if (!isViewerRequest(event) || !isMediaPath(args?.[0])) return null;
+    return fs.promises.stat(args[0]).then(
+      () => true,
+      (err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? false : null)
+    );
+  });
+  ipcMain.handle('playable-video', (event, args: unknown[]) => {
+    if (!isViewerRequest(event) || !isMediaPath(args?.[0])) return { status: 'failed' };
+    if (args[1] === 'lookup') return videos.lookup(args[0]);
+    if (args[1] !== undefined) return { status: 'failed' };
+    return videos.open(args[0]);
+  });
+  ipcMain.handle('cancel-playable-video', (event, args: unknown[]) => {
+    if (isViewerRequest(event) && isMediaPath(args?.[0])) videos.cancel(args[0]);
   });
   // Windows keeps a child process running after its parent has exited.
   app.on('will-quit', () => videos.stopAll());

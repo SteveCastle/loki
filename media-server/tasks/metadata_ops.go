@@ -105,10 +105,18 @@ func updateMediaMetadata(db *sql.DB, path, metadataType, value string) error {
 //   - string: path to the extracted frame (caller is responsible for cleanup)
 //   - error: if extraction fails
 func extractVideoFrame(ctx context.Context, videoPath string, outputPath string) (string, error) {
-	if outputPath == "" {
-		outputPath = filepath.Join(os.TempDir(), fmt.Sprintf("video_frame_%s_%d.jpg",
-			strings.TrimSuffix(filepath.Base(videoPath), filepath.Ext(videoPath)),
-			time.Now().UnixNano()))
+	temporary := outputPath == ""
+	if temporary {
+		// Do not let source names supply image sequence patterns to ffmpeg.
+		f, err := os.CreateTemp("", "lowkey-frame-*.jpg")
+		if err != nil {
+			return "", err
+		}
+		outputPath = f.Name()
+		if err := f.Close(); err != nil {
+			_ = os.Remove(outputPath)
+			return "", err
+		}
 	}
 
 	// Midpoint seek. Duration comes from a header-only probe; 0 means unknown.
@@ -125,23 +133,36 @@ func extractVideoFrame(ctx context.Context, videoPath string, outputPath string)
 		err = runFFmpegSingleFrame(ctx, videoPath, outputPath, 0)
 	}
 	if err != nil {
+		if temporary {
+			_ = os.Remove(outputPath)
+		}
 		return "", err
 	}
 	return outputPath, nil
 }
+
+// Restrict probing and extraction to standalone local media. In particular,
+// never interpret a file with a video extension as a playlist or concat script.
+const localMediaFormats = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,avi,asf,flv,mpeg,mpegts,m4v,h264,hevc,gif,apng,image2,jpeg_pipe,png_pipe,webp_pipe,bmp_pipe,tiff_pipe,wav,mp3,flac,aac,aiff,ape"
 
 // runFFmpegSingleFrame extracts one frame at seekTime seconds into outputPath.
 // -ss before -i is a fast keyframe-level seek (no decoding up to that point),
 // so cost is roughly constant regardless of where in the video we seek.
 func runFFmpegSingleFrame(ctx context.Context, videoPath, outputPath string, seekTime float64) error {
 	args := []string{
-		"-ss", fmt.Sprintf("%.3f", seekTime),
+		"-nostdin", "-protocol_whitelist", "file", "-format_whitelist", localMediaFormats,
+	}
+	// Still-image demuxers may produce no frame after even a zero seek.
+	if seekTime > 0 {
+		args = append(args, "-ss", fmt.Sprintf("%.3f", seekTime))
+	}
+	args = append(args,
 		"-i", videoPath,
 		"-frames:v", "1",
 		"-q:v", "2",
 		"-y",
 		outputPath,
-	}
+	)
 	cmd := exec.CommandContext(ctx, deps.MustBundled("ffmpeg"), args...)
 	platform.HideSubprocessWindow(cmd)
 	output, err := cmd.CombinedOutput()
@@ -156,11 +177,13 @@ func runFFmpegSingleFrame(ctx context.Context, videoPath, outputPath string, see
 	}
 	// ffmpeg exits 0 even when the seek lands past the last frame and nothing is
 	// written, so verify the output exists.
-	if _, statErr := os.Stat(outputPath); statErr != nil {
+	if info, statErr := os.Stat(outputPath); statErr != nil {
 		if !os.IsNotExist(statErr) {
 			return statErr
 		}
 		return fmt.Errorf("%w (seek=%.2fs): %w", errNoFrame, seekTime, statErr)
+	} else if info.Size() == 0 {
+		return errNoFrame
 	}
 	return nil
 }
@@ -173,6 +196,7 @@ var errNoFrame = errors.New("ffmpeg completed but output file not found")
 func probeVideoDuration(ctx context.Context, videoPath string) float64 {
 	cmd := exec.CommandContext(ctx, deps.MustBundled("ffprobe"),
 		"-v", "error",
+		"-protocol_whitelist", "file", "-format_whitelist", localMediaFormats,
 		"-show_entries", "format=duration",
 		"-of", "default=noprint_wrappers=1:nokey=1",
 		videoPath)

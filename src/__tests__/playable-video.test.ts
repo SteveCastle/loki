@@ -6,7 +6,8 @@ import path from 'path';
 jest.mock('electron', () => ({ app: {}, ipcMain: {} }), { virtual: true });
 jest.mock('../main/errorLog', () => ({ logEvent: jest.fn() }));
 
-import { createPlayableVideos, ffmpegArgs } from '../main/playable-video';
+import { resolveHtmlPath } from '../main/util';
+import { createPlayableVideos, ffmpegArgs, isViewerRequest } from '../main/playable-video';
 
 let root: string;
 let cache: string;
@@ -43,6 +44,31 @@ const until = async (done: () => boolean) => {
 };
 
 describe('playable copies of videos', () => {
+  it('accepts only the viewer main frame, including viewer query parameters', () => {
+    const mainFrame = { url: resolveHtmlPath('index.html', '?pick=1') };
+    const sender = { mainFrame };
+    const event = { sender, senderFrame: mainFrame };
+    expect(isViewerRequest(event as any)).toBe(true);
+    expect(isViewerRequest({ sender, senderFrame: { ...mainFrame } } as any)).toBe(false);
+    mainFrame.url = 'https://example.org/index.html';
+    expect(isViewerRequest(event as any)).toBe(false);
+  });
+
+  it('limits conversion to standalone media files', async () => {
+    const convert = writes('converted');
+    const videos = createPlayableVideos({ dir: () => cache, convert });
+    for (const bad of ['clip.mkv', 'https://example.org/file.mp4', path.join(root, 'list.m3u8')]) {
+      expect(await videos.open(bad)).toEqual({ status: 'failed' });
+    }
+    expect(convert).not.toHaveBeenCalled();
+    const args = ffmpegArgs(source, 'out.tmp');
+    const input = args.slice(0, args.indexOf('-i'));
+    expect(input[input.indexOf('-protocol_whitelist') + 1]).toBe('file');
+    const formats = input[input.indexOf('-format_whitelist') + 1].split(',');
+    expect(formats).toContain('matroska');
+    for (const format of ['concat', 'hls', 'dash']) expect(formats).not.toContain(format);
+  });
+
   it('pads odd sizes, and writes the range the browser shows correctly', () => {
     const args = ffmpegArgs('in.mkv', 'out.tmp').join(' ');
     expect(args).toContain('-pix_fmt yuv420p');
