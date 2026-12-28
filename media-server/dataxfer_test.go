@@ -54,6 +54,13 @@ func (b *memBackend) Exists(_ context.Context, p string) (bool, error) {
 	_, ok := b.files[p]
 	return ok, nil
 }
+func (b *memBackend) Stat(_ context.Context, p string) (float64, int64, error) {
+	v, ok := b.files[p]
+	if !ok {
+		return 0, 0, os.ErrNotExist
+	}
+	return 0, int64(len(v)), nil
+}
 func (b *memBackend) Contains(p string) bool {
 	return len(p) >= len(b.root) && p[:len(b.root)] == b.root
 }

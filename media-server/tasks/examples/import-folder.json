@@ -1,0 +1,57 @@
+{
+  "id": "import-folder",
+  "name": "Import Folder",
+  "description": "Add a folder and its subfolders, then record hashes, dimensions and modification times for the new files. Existing library entries are left in place.",
+  "graph": {
+    "version": 2,
+    "nodes": [
+      {
+        "id": "folder",
+        "type": "input",
+        "kind": "folder",
+        "many": false,
+        "label": "Folder to add",
+        "x": 80,
+        "y": 100
+      },
+      {
+        "id": "ingest",
+        "type": "task",
+        "command": "ingest",
+        "options": {
+          "recursive": true,
+          "filemeta": false,
+          "autotag": false,
+          "description": false,
+          "transcript": false
+        },
+        "x": 460,
+        "y": 100
+      },
+      {
+        "id": "process",
+        "type": "task",
+        "command": "process",
+        "options": {
+          "ops": "hash,dimensions,mtime"
+        },
+        "x": 840,
+        "y": 100
+      }
+    ],
+    "edges": [
+      {
+        "from": "folder",
+        "fromPort": "output",
+        "to": "ingest",
+        "toPort": "input"
+      },
+      {
+        "from": "ingest",
+        "fromPort": "output",
+        "to": "process",
+        "toPort": "input"
+      }
+    ]
+  }
+}

@@ -3,6 +3,8 @@
 package platform
 
 import (
+	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -25,6 +27,26 @@ const ServerDisplayName = "Lowkey Media Server"
 // Falls back to ~/.lowkey-media-viewer if XDG is not available.
 func GetDataDir() string {
 	return getDataDir()
+}
+
+// UnderGoTest reports whether this is a `go test` binary (the testing
+// framework registers the test.v flag at init).
+func UnderGoTest() bool {
+	return flag.Lookup("test.v") != nil
+}
+
+// StateDir is where the small files the server keeps about itself go (the query
+// log, the last workflow runs): the data folder, or beside the config file when
+// LOWKEY_CONFIG_PATH pins one, so a side-by-side instance keeps its own. Under
+// `go test` it is a temp folder: tests must not add to the developer's files.
+func StateDir() string {
+	if p := os.Getenv("LOWKEY_CONFIG_PATH"); p != "" {
+		return filepath.Dir(p)
+	}
+	if UnderGoTest() {
+		return filepath.Join(os.TempDir(), fmt.Sprintf("lowkey-test-state-%d", os.Getpid()))
+	}
+	return GetDataDir()
 }
 
 // GetTempDir returns the temp directory for extracted binaries.

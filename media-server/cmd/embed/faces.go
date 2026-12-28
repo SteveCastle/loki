@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/stevecastle/shrike/embedvec"
 	"github.com/stevecastle/shrike/onnxface"
+	"github.com/stevecastle/shrike/onnxtag"
 )
 
 // faceJSON is one detected face in the --faces output. Coordinates are
@@ -178,7 +180,13 @@ func runFaces(f facesFlags) error {
 		}
 		line, err := processFacesLine(pipe, path)
 		if err != nil {
-			fmt.Fprintln(out, "ERR "+strings.ReplaceAll(err.Error(), "\n", " "))
+			msg := strings.ReplaceAll(err.Error(), "\n", " ")
+			if errors.Is(err, onnxtag.ErrUndecodable) {
+				// Undecodable file: a skip, not a failure.
+				fmt.Fprintln(out, "SKIP "+msg)
+			} else {
+				fmt.Fprintln(out, "ERR "+msg)
+			}
 			out.Flush()
 			continue
 		}

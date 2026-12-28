@@ -8,6 +8,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -153,6 +154,9 @@ func prepareEmbedOp(run *ItemRun) (*ItemProcessor, error) {
 		Process: func(ctx context.Context, path, localPath string) (*ItemCommit, error) {
 			imagePath, tempFrame, ferr := extractFrameForFile(ctx, localPath, timeout)
 			if ferr != nil {
+				if errors.Is(ferr, errUndecodable) {
+					return nil, nil // corrupt/undecodable file — skip
+				}
 				return nil, fmt.Errorf("frame extract: %w", ferr)
 			}
 			defer func() {
@@ -175,6 +179,9 @@ func prepareEmbedOp(run *ItemRun) (*ItemProcessor, error) {
 			}
 			pool.release(w)
 			if err != nil {
+				if errors.Is(err, errUndecodable) {
+					return nil, nil // corrupt/undecodable file — skip
+				}
 				return nil, err
 			}
 			return &ItemCommit{
@@ -203,6 +210,9 @@ func registerAutotagItemOp() {
 	RegisterItemOp(ItemOp{
 		ID:   "autotag",
 		Name: "Auto Tag (ONNX)",
+		// Skip anything that isn't image-like or a video container (audio
+		// files and the like fail at decode with "unknown format").
+		Applies: extAppliesFn(append(append([]string{}, imageExts...), videoExts...)...),
 		Concurrency: func() int {
 			workers, _ := ResolveAutotagResources()
 			return workers
@@ -284,6 +294,9 @@ func prepareAutotagOp(run *ItemRun) (*ItemProcessor, error) {
 		Process: func(ctx context.Context, path, localPath string) (*ItemCommit, error) {
 			imagePath, tempFrame, ferr := extractFrameForFile(ctx, localPath, timeout)
 			if ferr != nil {
+				if errors.Is(ferr, errUndecodable) {
+					return nil, nil // corrupt/undecodable file — skip
+				}
 				return nil, fmt.Errorf("frame extract: %w", ferr)
 			}
 			defer func() {
@@ -306,6 +319,11 @@ func prepareAutotagOp(run *ItemRun) (*ItemProcessor, error) {
 			}
 			pool.release(w)
 			if err != nil {
+				// Undecodable image (corrupt bytes, unsupported container):
+				// skip the file quietly instead of logging a per-file error.
+				if errors.Is(err, errUndecodable) {
+					return nil, nil
+				}
 				return nil, err
 			}
 			tags := tagsToTagInfos(tagStrings)
@@ -314,12 +332,7 @@ func prepareAutotagOp(run *ItemRun) (*ItemProcessor, error) {
 			}
 			return &ItemCommit{
 				Commit: func() error {
-					if overwrite {
-						if err := removeSuggestedTagsForFile(db, path); err != nil {
-							return fmt.Errorf("remove suggested tags: %w", err)
-						}
-					}
-					return insertTagsForFile(db, path, tags)
+					return writeTagsForFile(db, path, tags, overwrite)
 				},
 				Detail: fmt.Sprintf("%d tag(s) suggested", len(tags)),
 			}, nil

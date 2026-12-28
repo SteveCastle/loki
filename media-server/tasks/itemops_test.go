@@ -37,7 +37,8 @@ func setupItemOpsDB(t *testing.T) *sql.DB {
 		width INTEGER,
 		height INTEGER,
 		description TEXT,
-		transcript TEXT
+		transcript TEXT,
+		mtime INTEGER
 	)`); err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +128,7 @@ func countStored(m *sync.Map) int {
 // combine — faces included. A missing entry here means a per-item task
 // silently fell out of the unified system.
 func TestBuiltinOpsAreCombinable(t *testing.T) {
-	want := []string{"describe", "transcribe", "hash", "dimensions", "embed", "autotag", "faces"}
+	want := []string{"describe", "transcribe", "hash", "dimensions", "mtime", "embed", "autotag", "faces"}
 	ids := ItemOpIDs()
 	have := make(map[string]bool, len(ids))
 	for _, id := range ids {
@@ -409,6 +410,13 @@ func (f *fakeS3Backend) Exists(ctx context.Context, path string) (bool, error) {
 	_, ok := f.files[path]
 	return ok, nil
 }
+func (f *fakeS3Backend) Stat(ctx context.Context, path string) (float64, int64, error) {
+	data, ok := f.files[path]
+	if !ok {
+		return 0, 0, fmt.Errorf("no such object: %s", path)
+	}
+	return 0, int64(len(data)), nil
+}
 func (f *fakeS3Backend) Contains(path string) bool { return strings.HasPrefix(path, "s3://tb/") }
 func (f *fakeS3Backend) Root() storage.Entry {
 	return storage.Entry{Name: "tb", Path: "s3://tb/", IsDir: true, Type: "s3"}
@@ -473,5 +481,32 @@ func TestItemOps_S3ItemsLocalized(t *testing.T) {
 	}
 	if j.State != jobqueue.StateCompleted {
 		t.Fatalf("job state = %v, want completed", j.State)
+	}
+}
+
+type metadataOnlyBackend struct{ fakeS3Backend }
+
+func (*metadataOnlyBackend) Download(context.Context, string) (io.ReadCloser, error) {
+	return nil, errors.New("unexpected download for metadata")
+}
+func (*metadataOnlyBackend) Stat(context.Context, string) (float64, int64, error) {
+	return 123456, 4096, nil
+}
+
+func TestMtimeDoesNotDownloadS3Objects(t *testing.T) {
+	db := setupItemOpsDB(t)
+	const path = "s3://tb/uploads/clip.mp4"
+	if _, err := db.Exec("INSERT INTO media (path) VALUES (?)", path); err != nil {
+		t.Fatal(err)
+	}
+	backend := &metadataOnlyBackend{fakeS3Backend{files: map[string][]byte{path: nil}}}
+	withStorageRegistry(t, storage.NewRegistry([]storage.Backend{backend}))
+	q, j := newItemOpsJob(t, db, "mtime", nil, path)
+	if err := runItemOps(j, q, []string{"mtime"}, false); err != nil {
+		t.Fatal(err)
+	}
+	var got int64
+	if err := db.QueryRow("SELECT mtime FROM media WHERE path = ?", path).Scan(&got); err != nil || got != 123456 {
+		t.Fatalf("mtime = %d, %v", got, err)
 	}
 }

@@ -6,10 +6,11 @@ import { GlobalStateContext } from '../../state';
 import { ScaleModeOption, clampVolume } from 'settings';
 import Skeleton, { SkeletonTheme } from 'react-loading-skeleton';
 import type HlsType from 'hls.js';
-import { mediaUrl, hlsUrl, fetchMediaPreview as platformFetchMediaPreview, findSubtitle } from '../../platform';
+import { mediaUrl, hlsUrl, playableVideo, fetchMediaPreview as platformFetchMediaPreview, findSubtitle } from '../../platform';
 import { toVttString, vttBlobUrl } from './subtitle-loader';
 import { useVisibilityLoader } from '../../hooks/useVisibilityLoader';
 import { estimateFrameRate } from '../../video-frame';
+import { loopedBack } from '../../video-loop';
 
 import './video.css';
 import './sizing.css';
@@ -136,6 +137,41 @@ export function Video({
   );
 
   const [error, setError] = useState<boolean>(false);
+  // A video the browser couldn't decode is played from a converted copy. Only
+  // the source changes: `path` stays the library's file for everything else.
+  const [converting, setConverting] = useState(false);
+  const [playablePath, setPlayablePath] = useState<string | null>(null);
+  const [offer, setOffer] = useState<'error' | 'audio' | null>(null);
+  const conversion = useRef<{ path: string; started: boolean } | null>(null);
+
+  const cancelConversion = () => {
+    const pending = conversion.current;
+    conversion.current = null;
+    if (pending?.started) playableVideo?.cancel(pending.path);
+    setConverting(false);
+    if (offer === 'error') setError(true);
+    setOffer(null);
+  };
+
+  // A failed decode can reuse a cached copy. Only a click starts ffmpeg.
+  const requestCopy = async (reason: 'error' | 'audio', start = false) => {
+    if (!playableVideo || conversion.current) return;
+    const request = { path, started: start };
+    conversion.current = request;
+    setConverting(start);
+    const result = await (start ? playableVideo.open(path) : playableVideo.lookup(path))
+      .catch(() => ({ status: 'failed' as const }));
+    if (conversion.current !== request) return;
+    conversion.current = null;
+    setConverting(false);
+    if (result.status === 'needed') {
+      setOffer(reason);
+      return;
+    }
+    setOffer(null);
+    if (result.status === 'ready') setPlayablePath(result.path);
+    else if (reason === 'error') setError(true);
+  };
   const prevTimeRef = useRef<number>(0);
   const trackRef = useRef<HTMLTrackElement>(null);
 
@@ -153,7 +189,17 @@ export function Video({
 
   useEffect(() => {
     setError(false);
+    setConverting(false);
+    setPlayablePath(null);
+    setOffer(null);
     prevTimeRef.current = 0;
+    return () => {
+      // Moving on stops the work: a film nobody is waiting for would otherwise
+      // keep the processor busy for minutes.
+      const pending = conversion.current;
+      conversion.current = null;
+      if (pending?.started) playableVideo?.cancel(pending.path);
+    };
   }, [path]);
   useEffect(() => {
     if (mediaRef && mediaRef.current && initialTimestamp) {
@@ -196,7 +242,7 @@ export function Video({
 
         // Detect loop: previous time was near the end, current time is near the start
         // Use a threshold of 1 second to account for timeupdate event timing
-        if (duration > 0 && prevTime > duration - 1 && currentTime < 1) {
+        if (loopedBack(prevTime, currentTime, duration)) {
           libraryService.send('VIDEO_LOOPED');
         }
 
@@ -384,12 +430,13 @@ export function Video({
   }, [volume]);
 
   // Apply the playback-speed setting. Keyed on `path` too so it re-applies when
-  // a new clip mounts (a fresh element defaults back to 1x).
+  // a new clip mounts (a fresh element defaults back to 1x), and on the
+  // converted copy, since changing the source resets the speed too.
   useEffect(() => {
     if (mediaRef && mediaRef.current && settable) {
       mediaRef.current.playbackRate = playbackRate;
     }
-  }, [playbackRate, settable, path]);
+  }, [playbackRate, settable, path, playablePath]);
 
   const hlsRef = useRef<HlsType | null>(null);
   const [hlsFailed, setHlsFailed] = useState(false);
@@ -668,6 +715,27 @@ export function Video({
 
     return (
       <>
+        {offer && (
+          <div className="VideoConverting" onClick={(event) => event.stopPropagation()}>
+            {converting ? (
+              <>
+                <span role="status">Converting video for playback…</span>
+                <progress aria-label="Converting video" />
+              </>
+            ) : (
+              <>
+                <span>{offer === 'audio' ? 'This video loaded without a picture.' : 'This video could not play.'}</span>
+                <small>Make a cached MP4 copy. The original stays unchanged.</small>
+                <button type="button" onClick={() => requestCopy(offer, true)}>
+                  Convert for playback
+                </button>
+              </>
+            )}
+            <button type="button" onClick={cancelConversion}>
+              {converting ? 'Cancel conversion' : 'Dismiss'}
+            </button>
+          </div>
+        )}
         <video
           style={
             scaleMode === 'cover' && coverSize.height && coverSize.width
@@ -679,6 +747,12 @@ export function Video({
           ref={mediaRef}
           className={`Video ${scaleMode} ${orientation}`}
           onLoadedData={(e) => {
+            // Undecodable video beside sound the browser knows plays as sound
+            // alone, with no error. A file that only has sound looks the same;
+            // there is nothing to convert in it, so it just keeps playing.
+            if (settable && !playablePath && e.currentTarget.videoWidth === 0) {
+              void requestCopy('audio');
+            }
             if (
               mediaRef &&
               mediaRef.current &&
@@ -707,13 +781,24 @@ export function Video({
               setHlsFailed(true);
               return;
             }
+            // Only for the main player: a list without thumbnails would
+            // convert every video scrolled past. One try per video: a copy
+            // that fails as well has nothing left to fall back on.
+            if (settable && playableVideo && !playablePath) {
+              void requestCopy('error');
+              return;
+            }
             setError(true);
           }}
           onDoubleClick={(e) => {
             e.preventDefault();
           }}
           muted={!playSound}
-          src={hlsActive && hlsReady ? undefined : mediaUrl(path, version)}
+          src={
+            hlsActive && hlsReady
+              ? undefined
+              : mediaUrl(playablePath ?? path, version)
+          }
           controls={showControls}
           controlsList={'nodownload nofullscreen'}
           autoPlay

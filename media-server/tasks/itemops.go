@@ -83,7 +83,9 @@ type ItemRun struct {
 
 // ItemCommit is the durable half of one op applied to one item: Commit is
 // executed by the runner's single writer goroutine (serialized DB access),
-// Detail is an optional human line for the job log.
+// Detail is an optional human line for the job log. A Commit that fails on a
+// locked database is run again from the start (retryLocked), so it must be safe
+// to repeat.
 type ItemCommit struct {
 	Commit func() error
 	Detail string
@@ -92,6 +94,9 @@ type ItemCommit struct {
 // ItemProcessor is a prepared op, ready to process items. Process may be
 // called from multiple goroutines concurrently (up to ItemRun.Workers).
 type ItemProcessor struct {
+	// MetadataOnly lets an op work without downloading remote object bytes.
+	// Process must use path and ignore localPath when set.
+	MetadataOnly bool
 	// SkipExisting reports whether the item already has this op's output.
 	// Consulted only when --overwrite is off. nil = never skip.
 	SkipExisting func(path string) (bool, error)
@@ -473,9 +478,11 @@ func runItemOps(j *jobqueue.Job, q *jobqueue.Queue, opIDs []string, prefixed boo
 							continue
 						}
 					}
-					if lerr := ensureLocal(); lerr != nil {
-						env.errs = append(env.errs, fmt.Sprintf("%s: fetch: %v", op.ID, lerr))
-						continue
+					if !procs[i].MetadataOnly {
+						if lerr := ensureLocal(); lerr != nil {
+							env.errs = append(env.errs, fmt.Sprintf("%s: fetch: %v", op.ID, lerr))
+							continue
+						}
 					}
 					result, perr := procs[i].Process(ctx, path, localPath)
 					if perr != nil {
@@ -508,7 +515,7 @@ func runItemOps(j *jobqueue.Job, q *jobqueue.Queue, opIDs []string, prefixed boo
 			wrote := false
 			for _, c := range env.commits {
 				if c.Commit != nil {
-					if cerr := c.Commit(); cerr != nil {
+					if cerr := retryLocked(ctx, c.Commit); cerr != nil {
 						env.errs = append(env.errs, "write failed: "+cerr.Error())
 						continue
 					}

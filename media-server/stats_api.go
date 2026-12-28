@@ -76,6 +76,7 @@ type statsAPIResponse struct {
 	WithSize        int `json:"withSize"`
 	WithTags        int `json:"withTags"`
 	WithDimensions  int `json:"withDimensions"`
+	WithMtime       int `json:"withMtime"`
 	WithTranscript  int `json:"withTranscript"`
 	WithEmbedding   int `json:"withEmbedding"`
 	WithFaceScan    int `json:"withFaceScan"`
@@ -99,6 +100,8 @@ func (s *statsAPIResponse) addProgress(kind string, n int) {
 		s.WithSize += n
 	case tasks.ProgressDimensions:
 		s.WithDimensions += n
+	case tasks.ProgressMtime:
+		s.WithMtime += n
 	case tasks.ProgressTags:
 		s.WithTags += n
 	case tasks.ProgressEmbedding:
@@ -122,6 +125,7 @@ func (s *statsAPIResponse) clamp() {
 	capTo(&s.WithSize, s.TotalMedia)
 	capTo(&s.WithTags, s.TotalMedia)
 	capTo(&s.WithDimensions, s.TotalMedia)
+	capTo(&s.WithMtime, s.TotalMedia)
 	capTo(&s.WithEmbedding, s.TotalMedia)
 	capTo(&s.WithFaceScan, s.TotalMedia)
 	capTo(&s.WithTranscript, s.TotalTranscribable)
@@ -308,6 +312,7 @@ func computeLibraryStats(deps *Dependencies) {
             COALESCE(SUM(CASE WHEN hash IS NOT NULL AND TRIM(hash) <> '' THEN 1 ELSE 0 END), 0),
             COALESCE(SUM(CASE WHEN size IS NOT NULL THEN 1 ELSE 0 END), 0),
             COALESCE(SUM(CASE WHEN width IS NOT NULL AND height IS NOT NULL THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN mtime IS NOT NULL THEN 1 ELSE 0 END), 0),
             COALESCE(SUM(CASE WHEN `+transcribableExtCase+` AND transcript IS NOT NULL AND TRIM(transcript) <> '' THEN 1 ELSE 0 END), 0)
         FROM media
     `).Scan(
@@ -318,6 +323,7 @@ func computeLibraryStats(deps *Dependencies) {
 		&data.WithHash,
 		&data.WithSize,
 		&data.WithDimensions,
+		&data.WithMtime,
 		&data.WithTranscript,
 	)
 	if err != nil {

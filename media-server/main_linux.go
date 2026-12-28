@@ -2421,6 +2421,7 @@ func main() {
 	mux.HandleFunc("/workflow", renderer.ApplyMiddlewares(workflowHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/workflows", renderer.ApplyMiddlewares(workflowsListHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/workflows/create", renderer.ApplyMiddlewares(workflowCreateHandler(deps), renderer.RoleAdmin))
+	mux.HandleFunc("/workflows/examples", renderer.ApplyMiddlewares(workflowExamplesHandler(), renderer.RoleAdmin))
 	mux.HandleFunc("/workflows/{id}", renderer.ApplyMiddlewares(workflowDetailHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/workflows/{id}/run", renderer.ApplyMiddlewares(workflowRunHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/api/workflows/browse", renderer.ApplyMiddlewares(workflowBrowseHandler(deps), renderer.RoleAdmin))

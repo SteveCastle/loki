@@ -3,6 +3,7 @@ import { useEffect, useState, useContext } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSelector } from '@xstate/react';
 import filter from '../../filter';
+import { keyCombo } from '../../key-combo';
 import { GlobalStateContext, Item } from '../../state';
 import { invoke, send } from '../../platform';
 import { createDescriptionJob } from '../metadata/create-description-job';
@@ -54,7 +55,7 @@ export default function HotKeyController() {
   const { libraryService } = useContext(GlobalStateContext);
   const queryClient = useQueryClient();
   const [keysPressed, setKeysPressed] = useState<Set<string>>(new Set());
-  const { library, libraryLoadId, textFilter, activeTag, hotKeys } =
+  const { library, libraryLoadId, textFilter, activeTag } =
     useSelector(
       libraryService,
       (state) => ({
@@ -62,10 +63,11 @@ export default function HotKeyController() {
         libraryLoadId: state.context.libraryLoadId,
         textFilter: state.context.textFilter,
         activeTag: state.context.dbQuery.tags[0],
-        hotKeys: state.context.hotKeys,
       }),
       (a, b) => a.libraryLoadId === b.libraryLoadId
     );
+
+  const hotKeys = useSelector(libraryService, (state) => state.context.hotKeys);
 
   const settings = useSelector(
     libraryService,
@@ -650,13 +652,7 @@ export default function HotKeyController() {
       return;
     }
 
-    let mainKey = e.key.toLowerCase();
-
-    // Use e.code for digits to ensure consistent behavior across different keyboard layouts
-    // and when modifiers like Shift are pressed
-    if (e.code.startsWith('Digit')) {
-      mainKey = e.code.slice(5);
-    }
+    const mainKey = e.key.toLowerCase();
 
     // Handle modifier keys separately for toggle actions
     if (['shift', 'control'].includes(mainKey)) {
@@ -694,21 +690,13 @@ export default function HotKeyController() {
 
     // (Input-focus is handled by the early guard at the top of this handler.)
 
-    const keys: string[] = [mainKey === 'space' ? ' ' : mainKey];
-
-    // Add modifier keys in the format expected by the existing system
-    // Order must match the hotkey configuration format: key+alt+control+shift
-    if (e.altKey) keys.push('alt');
-    if (e.ctrlKey || e.metaKey) keys.push('control'); // Handle both Ctrl and Cmd
-    if (e.shiftKey) keys.push('shift');
-
-    const keyCombo = keys.join('+');
+    const combo = keyCombo(e);
 
     // Check if this combination has an action and execute it immediately
-    if (actionByHotkey[keyCombo]) {
+    if (combo && actionByHotkey[combo]) {
       e.preventDefault();
       e.stopPropagation();
-      actionByHotkey[keyCombo].down(e);
+      actionByHotkey[combo].down(e);
     }
   };
 

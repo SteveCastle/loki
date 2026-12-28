@@ -179,14 +179,9 @@ func TestMediaInsertBatchSizeBackfill(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b := newMediaInsertBatch(db)
-	defer b.Discard()
-	if err := b.Add("/x/a.jpg", 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.Add("/x/b.jpg", 7); err != nil {
-		t.Fatal(err)
-	}
+	b := newMediaInsertBatch(context.Background(), db)
+	b.Add("/x/a.jpg", 0, 0)
+	b.Add("/x/b.jpg", 7, 0)
 	if n, err := b.Flush(); err != nil || n != 2 {
 		t.Fatalf("Flush() = %d, %v; want 2, nil", n, err)
 	}
@@ -208,5 +203,52 @@ func TestMediaInsertBatchSizeBackfill(t *testing.T) {
 	}
 	if size != 5 {
 		t.Errorf("size = %d; want 5 (backfilled once, not overwritten)", size)
+	}
+}
+
+// The upsert judges size and mtime separately: a listing that knows only one
+// of them fills that one in and leaves the other alone, an unknown value (0)
+// never clobbers a stored one, and a changed mtime replaces the old.
+func TestMediaUpsertMtime(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { db.Close() })
+	if err := ensureMediaTableSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	upsert := func(size, mtime int64) int64 {
+		t.Helper()
+		res, err := db.Exec(MediaUpsertSQL, "/x/a.jpg", size, mtime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, _ := res.RowsAffected()
+		return n
+	}
+	check := func(step string, wantSize int64, wantMtime sql.NullInt64) {
+		t.Helper()
+		var size, mtime sql.NullInt64
+		if err := db.QueryRow(`SELECT size, mtime FROM media WHERE path = '/x/a.jpg'`).Scan(&size, &mtime); err != nil {
+			t.Fatal(err)
+		}
+		if size.Int64 != wantSize || mtime != wantMtime {
+			t.Errorf("%s: size, mtime = %d, %v; want %d, %v", step, size.Int64, mtime, wantSize, wantMtime)
+		}
+	}
+	ms := func(v int64) sql.NullInt64 { return sql.NullInt64{Int64: v, Valid: true} }
+
+	upsert(0, 0)
+	check("unknown mtime is stored as NULL", 0, sql.NullInt64{})
+	upsert(0, 1000)
+	check("mtime backfilled without a size", 0, ms(1000))
+	upsert(5, 0)
+	check("size backfilled, unknown mtime keeps the stored one", 5, ms(1000))
+	upsert(9, 2000)
+	check("modified file: mtime refreshed, size not overwritten", 5, ms(2000))
+	if n := upsert(9, 2000); n != 0 {
+		t.Errorf("unchanged row: %d rows affected; want 0 (no write, no cache invalidation)", n)
 	}
 }

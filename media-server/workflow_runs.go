@@ -53,11 +53,7 @@ func workflowRunsPath() string {
 	if workflowRuns.path != "" {
 		return workflowRuns.path
 	}
-	// (a server run on another config, a test one, keeps its own)
-	if p := os.Getenv("LOWKEY_CONFIG_PATH"); p != "" {
-		return filepath.Join(filepath.Dir(p), "workflow-runs.json")
-	}
-	return filepath.Join(platform.GetDataDir(), "workflow-runs.json")
+	return filepath.Join(platform.StateDir(), "workflow-runs.json")
 }
 
 func loadWorkflowRunsLocked() {

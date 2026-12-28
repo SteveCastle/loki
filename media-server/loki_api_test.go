@@ -48,7 +48,8 @@ func setupTestDB(t *testing.T) *sql.DB {
 			thumbnail_path_600 TEXT,
 			thumbnail_path_1200 TEXT,
 			elo REAL,
-			battles INTEGER
+			battles INTEGER,
+			mtime INTEGER
 		)`,
 		`CREATE TABLE media_tag_by_category (
 			media_path TEXT,

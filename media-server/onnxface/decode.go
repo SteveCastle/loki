@@ -1,6 +1,7 @@
 package onnxface
 
 import (
+	"fmt"
 	"image"
 	_ "image/gif"  // register decoders: the face task hands us whatever the
 	_ "image/jpeg" // library holds (or an extracted video frame, which is jpeg)
@@ -10,9 +11,13 @@ import (
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
+
+	"github.com/stevecastle/shrike/onnxtag"
 )
 
-// decodeImageFile opens and decodes one image file.
+// decodeImageFile opens and decodes one image file. Decode failures are
+// wrapped with onnxtag.ErrUndecodable so batch workers can skip
+// corrupt/undecodable files instead of failing them.
 func decodeImageFile(path string) (image.Image, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -20,7 +25,10 @@ func decodeImageFile(path string) (image.Image, error) {
 	}
 	defer f.Close()
 	img, _, err := image.Decode(f)
-	return img, err
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", onnxtag.ErrUndecodable, err)
+	}
+	return img, nil
 }
 
 // fitWithin returns the scale factor (<= 1) that fits w×h within maxSide on

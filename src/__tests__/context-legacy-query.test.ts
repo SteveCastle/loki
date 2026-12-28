@@ -55,3 +55,17 @@ test('no representable predicates yields empty string', () => {
   expect(buildLegacyQuery([p('visual', 'x')], 'AND')).toBe('');
   expect(buildLegacyQuery([], 'AND')).toBe('');
 });
+
+describe('orientation in job queries', () => {
+  it('is kept, so a job does not run wider than the search', () => {
+    expect(
+      buildLegacyQuery(
+        [
+          { type: 'tag', value: 'a', exclude: false },
+          { type: 'orientation', value: 'portrait', exclude: false },
+        ],
+        'AND'
+      )
+    ).toBe('(tag:"a" AND orientation:"portrait")');
+  });
+});

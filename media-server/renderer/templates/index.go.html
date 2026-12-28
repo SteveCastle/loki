@@ -280,6 +280,80 @@
       }
 
       /* ------------------------------------------------------------------
+         Run a workflow panel (above Active Jobs; hidden for non-admins)
+         ------------------------------------------------------------------ */
+      .workflow-run-panel {
+        background: linear-gradient(
+          145deg,
+          var(--bg-elevated) 0%,
+          var(--bg-surface) 100%
+        );
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-xl);
+        padding: var(--space-4) var(--space-5);
+        margin-bottom: var(--space-4);
+        box-shadow: var(--shadow-md);
+      }
+
+      .workflow-run-panel h2 {
+        margin: 0 0 var(--space-3);
+        font-size: var(--text-sm);
+        font-weight: 600;
+        color: var(--text-primary);
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+      }
+
+      .workflow-run-panel[hidden],
+      .workflow-run-panel [hidden] {
+        display: none !important;
+      }
+
+      .workflow-run-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-3);
+      }
+
+      .workflow-run-row select.input {
+        flex: 0 1 320px;
+        min-width: 200px;
+      }
+
+      .workflow-run-inputs {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-2);
+        margin-top: var(--space-3);
+      }
+
+      .workflow-run-inputs:empty {
+        display: none;
+      }
+
+      .workflow-run-inputs label {
+        display: flex;
+        align-items: center;
+        gap: var(--space-3);
+        font-size: var(--text-sm);
+        color: var(--text-secondary);
+      }
+
+      .workflow-run-inputs label span {
+        flex: 0 0 160px;
+      }
+
+      .workflow-run-inputs .input {
+        flex: 1;
+      }
+
+      .workflow-run-empty {
+        font-size: var(--text-sm);
+        color: var(--text-secondary);
+      }
+
+      /* ------------------------------------------------------------------
          Active jobs panel
          ------------------------------------------------------------------ */
       .active-jobs-panel {
@@ -1286,6 +1360,22 @@
         </div>
       </div>
 
+      <!-- Run a saved workflow: shown once the list loads (admins only) -->
+      <div class="workflow-run-panel" id="workflowRunPanel" hidden>
+        <h2>Run a Workflow</h2>
+        <div class="workflow-run-row" id="workflowRunRow">
+          <select class="input" id="workflowRunSelect" aria-label="Workflow"></select>
+          <button class="btn btn-primary" id="workflowRunBtn" type="button" disabled>Run</button>
+          <a class="btn" id="workflowRunEdit" href="/editor">Open in editor</a>
+        </div>
+        <p class="workflow-run-empty" id="workflowRunEmpty" hidden>
+          No saved workflows yet. <a href="/editor">Make one in the editor</a>,
+          or open one from its Examples.
+        </p>
+        <div class="workflow-run-inputs" id="workflowRunInputs"></div>
+        <div class="status-message" id="workflowRunStatus"></div>
+      </div>
+
       <!-- Active jobs -->
       <div class="active-jobs-panel">
         <div class="active-jobs-header">
@@ -1640,8 +1730,8 @@
               <div class="card-titles">
                 <h3>File Info</h3>
                 <p class="card-description">
-                  Content hashes (for duplicate detection) plus pixel
-                  dimensions
+                  Content hashes (for duplicate detection), pixel
+                  dimensions and file modified times (the date sort)
                 </p>
                 <div class="chip-row">
                   <span class="chip">Scope <span class="chip-value">All media</span></span>
@@ -1658,6 +1748,13 @@
             <div class="mini-progress" data-mini="dimensions">
               <div class="mini-top">
                 <span class="mini-label">Dimensions</span>
+                <span class="mini-counts">–</span>
+              </div>
+              <div class="progress-track"><div class="progress-fill"></div></div>
+            </div>
+            <div class="mini-progress" data-mini="mtime">
+              <div class="mini-top">
+                <span class="mini-label">Modified times</span>
                 <span class="mini-counts">–</span>
               </div>
               <div class="progress-track"><div class="progress-fill"></div></div>
@@ -1835,10 +1932,13 @@
         fileinfo: {
           label: 'File info generation',
           statusEl: 'fileinfoStatus',
-          // Hash + dimensions applied together per file in one pass.
+          // Hash + dimensions + modified time applied together per file in
+          // one pass; each op skips the files it has already covered.
           input: () =>
-            'process --ops=hash,dimensions --query64=' +
-            b64('hash:null OR hash:"" OR size:null OR width:null OR height:null'),
+            'process --ops=hash,dimensions,mtime --query64=' +
+            b64(
+              'hash:null OR hash:"" OR size:null OR width:null OR height:null OR mtime:null'
+            ),
         },
       };
 
@@ -2258,6 +2358,7 @@
         transcribe: 'transcript',
         hash: 'fileinfo',
         dimensions: 'fileinfo',
+        mtime: 'fileinfo',
         autotag: 'autotag',
         faces: 'faces',
         embed: 'embed',
@@ -2591,11 +2692,12 @@
         setProgress('faces', s.withFaceScan || 0, s.totalMedia);
         setMiniProgress('hash', s.withHash, s.totalMedia);
         setMiniProgress('dimensions', s.withDimensions, s.totalMedia);
+        setMiniProgress('mtime', s.withMtime, s.totalMedia);
 
-        // File info remaining line combines both sub-metrics
+        // File info remaining line combines the three sub-metrics
         const fiRemaining = Math.max(
           0,
-          s.totalMedia - Math.min(s.withHash, s.withDimensions)
+          s.totalMedia - Math.min(s.withHash, s.withDimensions, s.withMtime)
         );
         const fiEl = document.querySelector('[data-remaining="fileinfo"]');
         if (fiEl) {
@@ -3009,6 +3111,136 @@
         fetchInitialJobs(); // Load jobs immediately, don't wait for SSE
         connect();
       });
+
+      // ------------------------------------------------------------------
+      // Run a workflow: pick a saved workflow, fill the inputs it asks for at
+      // run time (its empty Media Input nodes), run it. The jobs it starts
+      // show up in Active Jobs below.
+      // ------------------------------------------------------------------
+      (function initWorkflowRun() {
+        const panel = document.getElementById('workflowRunPanel');
+        const sel = document.getElementById('workflowRunSelect');
+        const inputsEl = document.getElementById('workflowRunInputs');
+        const runBtn = document.getElementById('workflowRunBtn');
+        const editLink = document.getElementById('workflowRunEdit');
+        const LAST = 'home.workflowRun.last';
+        let current = null;
+        let selection = 0;
+
+        const kindWord = (k) =>
+          ({ folder: 'folder', image: 'image', video: 'video', audio: 'audio file', file: 'file' })[k] || 'file';
+
+        function showInputs(wf) {
+          inputsEl.innerHTML = '';
+          (wf.inputs || []).forEach((inp) => {
+            const label = document.createElement('label');
+            const name = document.createElement('span');
+            name.textContent = inp.label || 'Files';
+            const node = wf.graph.nodes.find((n) => n.id === inp.id);
+            const many = node?.many ?? inp.kind !== 'folder';
+            const field = document.createElement(many ? 'textarea' : 'input');
+            if (many) field.rows = 3;
+            field.className = 'input';
+            field.dataset.input = inp.id;
+            field.placeholder = many ? 'One path per line' : `Enter a ${kindWord(inp.kind)} path`;
+            if (inp.kind === 'folder') field.setAttribute('list', 'pathdir-suggestions');
+            label.append(name, field);
+            inputsEl.appendChild(label);
+          });
+        }
+
+        async function select(id) {
+          const request = ++selection;
+          runBtn.disabled = true;
+          current = null;
+          inputsEl.innerHTML = '';
+          editLink.href = id ? '/editor?id=' + encodeURIComponent(id) : '/editor';
+          if (!id) return;
+          localStorage.setItem(LAST, id);
+          try {
+            const r = await fetch('/workflows/' + encodeURIComponent(id));
+            if (!r.ok) throw new Error(await r.text());
+            const workflow = await r.json();
+            if (request !== selection || workflow.id !== id) return;
+            current = workflow;
+            showInputs(current);
+            runBtn.disabled = false;
+          } catch (err) {
+            if (request !== selection) return;
+            showStatus('workflowRunStatus', 'Could not open the workflow: ' + err.message, 'error');
+          }
+        }
+
+        async function run() {
+          if (!current || runBtn.disabled || current.id !== sel.value) return;
+          const inputs = Object.create(null);
+          const summary = [];
+          for (const field of inputsEl.querySelectorAll('[data-input]')) {
+            const v = field.value.trim();
+            if (!v) {
+              field.focus();
+              showStatus('workflowRunStatus', `Fill in "${field.previousSibling.textContent}" first`, 'error');
+              return;
+            }
+            inputs[field.dataset.input] = v;
+            summary.push(field.previousSibling.textContent + ' — ' + v);
+          }
+          const steps = current.graph.nodes.filter(n => n.command).map(n => n.command);
+          for (const node of current.graph.nodes) {
+            if (node.type === 'input' && node.value) summary.push((node.label || 'Saved input') + ' — ' + node.value);
+          }
+          const details = [`Run “${current.name}”?`, steps.join(', '), ...summary];
+          if (steps.includes('cleanup')) details.push('Cleanup can remove missing items from the entire library.');
+          if (!window.confirm(details.join('\n\n'))) return;
+          sel.disabled = true;
+          runBtn.disabled = true;
+          try {
+            const r = await fetch('/workflows/' + encodeURIComponent(current.id) + '/run', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ inputs, revision: current.revision }),
+            });
+            if (!r.ok) throw new Error((await r.text()).trim());
+            const out = await r.json();
+            const n = (out.ids || []).length;
+            showStatus('workflowRunStatus', `Started ${current.name}: ${n} job${n === 1 ? '' : 's'}`, 'success');
+          } catch (err) {
+            showStatus('workflowRunStatus', 'Not started: ' + err.message, 'error');
+          } finally {
+            sel.disabled = false;
+            runBtn.disabled = false;
+          }
+        }
+
+        sel.addEventListener('change', () => select(sel.value));
+        runBtn.addEventListener('click', run);
+        inputsEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && e.target.tagName === 'INPUT') run();
+        });
+
+        // Non-admins get 403 here: the panel stays hidden for them.
+        fetch('/workflows')
+          .then((r) => (r.ok ? r.json() : Promise.reject()))
+          .then((list) => {
+            list = list || [];
+            panel.hidden = false;
+            const empty = !list.length;
+            document.getElementById('workflowRunRow').hidden = empty;
+            document.getElementById('workflowRunEmpty').hidden = !empty;
+            if (empty) return;
+            sel.innerHTML = '';
+            list.forEach((w) => {
+              const opt = document.createElement('option');
+              opt.value = w.id;
+              opt.textContent = w.name;
+              sel.appendChild(opt);
+            });
+            const last = localStorage.getItem(LAST);
+            if (last && list.some((w) => w.id === last)) sel.value = last;
+            select(sel.value);
+          })
+          .catch(() => {});
+      })();
 
       // Populate directory suggestions
       (function loadPathDirSuggestions() {

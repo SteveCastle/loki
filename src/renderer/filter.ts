@@ -24,6 +24,7 @@ const MAX_INCREMENTAL_REMOVALS = 50000;
 const STABLE_UNDER_IN_PLACE_UPDATE = new Set<string>([
   'name',
   'date',
+  'modified',
   'weight',
   'similarity',
 ]);
@@ -69,6 +70,7 @@ function isSorted(items: Item[], cmp: (a: Item, b: Item) => number): boolean {
 
 const COMPARATORS: Partial<Record<string, (a: Item, b: Item) => number>> = {
   date: (a, b) => b.mtimeMs - a.mtimeMs,
+  modified: (a, b) => (b.modifiedMs ?? b.mtimeMs) - (a.modifiedMs ?? a.mtimeMs),
   weight: (a, b) => (a.weight || 0) - (b.weight || 0),
   elo: (a, b) => (b.elo ?? 1500) - (a.elo ?? 1500),
   similarity: (a, b) => (b.score ?? 0) - (a.score ?? 0),

@@ -94,7 +94,7 @@ func GetItemsByPaths(db *sql.DB, paths []string) ([]MediaItem, error) {
 
 	placeholders := strings.Repeat("?,", len(paths))
 	placeholders = placeholders[:len(placeholders)-1]
-	query := `SELECT m.path, m.description, m.size, m.hash, m.width, m.height FROM media m WHERE m.path IN (` + placeholders + `)`
+	query := `SELECT m.path, m.description, m.size, m.hash, m.width, m.height, m.mtime FROM media m WHERE m.path IN (` + placeholders + `)`
 	args := make([]interface{}, len(paths))
 	for i, p := range paths {
 		args[i] = p
@@ -113,7 +113,7 @@ func GetItemsByPaths(db *sql.DB, paths []string) ([]MediaItem, error) {
 	rowCount := 0
 	for rows.Next() {
 		var item MediaItem
-		if err := rows.Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height); err != nil {
+		if err := rows.Scan(&item.Path, &item.Description, &item.Size, &item.Hash, &item.Width, &item.Height, &item.Mtime); err != nil {
 			stop(rowCount, err)
 			return nil, err
 		}

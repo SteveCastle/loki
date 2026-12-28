@@ -37,21 +37,13 @@ func hasSuggestedTags(db *sql.DB, filePath string) (bool, error) {
 	return true, nil
 }
 
-// removeSuggestedTagsForFile removes only the ONNX-suggested tags for a file,
-// leaving user-applied tags in other categories intact. Used by the autotag
-// op's --overwrite path (e.g. re-tagging under a different tagger model).
-func removeSuggestedTagsForFile(db *sql.DB, filePath string) error {
-	_, err := db.Exec(`DELETE FROM media_tag_by_category WHERE media_path = ? AND category_label = ?`,
-		filePath, suggestedCategory)
-	if err != nil {
-		return err
-	}
-	media.InvalidateRandomSampleCache()
-	return nil
+func insertTagsForFile(db *sql.DB, filePath string, tags []TagInfo) error {
+	return writeTagsForFile(db, filePath, tags, false)
 }
 
-// insertTagsForFile inserts tags for a file into the database
-func insertTagsForFile(db *sql.DB, filePath string, tags []TagInfo) error {
+// Replace only model suggestions. Keep the delete and all new assignments
+// in the same transaction so a failed overwrite preserves the old tags.
+func writeTagsForFile(db *sql.DB, filePath string, tags []TagInfo, overwrite bool) error {
 	if err := EnsureTagsExist(db, tags); err != nil {
 		return err
 	}
@@ -71,8 +63,26 @@ func insertTagsForFile(db *sql.DB, filePath string, tags []TagInfo) error {
 	createdAt := time.Now().Unix()
 	stmt := `INSERT OR IGNORE INTO media_tag_by_category (media_path, tag_label, category_label, time_stamp, created_at) VALUES (?, ?, ?, 0, ?)`
 	inserted := 0
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var replaced bool
+	if overwrite {
+		res, err := tx.Exec(`DELETE FROM media_tag_by_category WHERE media_path = ? AND category_label = ?`,
+			filePath, suggestedCategory)
+		if err != nil {
+			return fmt.Errorf("remove suggested tags: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		replaced = n > 0
+	}
 	for _, t := range tags {
-		res, err := db.Exec(stmt, filePath, t.Label, t.Category, createdAt)
+		res, err := tx.Exec(stmt, filePath, t.Label, t.Category, createdAt)
 		if err != nil {
 			return fmt.Errorf("failed to insert tag %s/%s: %w", t.Category, t.Label, err)
 		}
@@ -82,11 +92,16 @@ func insertTagsForFile(db *sql.DB, filePath string, tags []TagInfo) error {
 			inserted += int(n)
 		}
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
 	// New tag rows may make a previously-untagged path eligible for the
 	// swipe pool. Without this, auto-tagged paths never appear there until
 	// the sampler's TTL expires.
-	if inserted > 0 {
+	if inserted > 0 || replaced {
 		media.InvalidateRandomSampleCache()
+	}
+	if inserted > 0 && !replaced {
 		// The "with tags" coverage stat counts items with ≥1 tag, so it only
 		// advances when this file went from untagged to tagged. If every tag
 		// the file now carries was inserted just now, this call was that

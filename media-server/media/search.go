@@ -391,6 +391,16 @@ func (n *ConditionNode) ToSQL() (string, []interface{}) {
 			return "m.height " + op + " ?", []interface{}{iVal}
 		}
 		return "m.height " + op + " ?", []interface{}{val}
+	case "mtime":
+		// mtime:null — rows the Modified Time op hasn't stamped yet. The
+		// File Info card and the auto-scheduler target these.
+		if strings.EqualFold(val, "null") && op == "=" {
+			return "m.mtime IS NULL", nil
+		}
+		if iVal, err := strconv.ParseInt(val, 10, 64); err == nil {
+			return "m.mtime " + op + " ?", []interface{}{iVal}
+		}
+		return "m.mtime " + op + " ?", []interface{}{val}
 	case "tags":
 		if strings.ToLower(val) == "none" {
 			// tags:none
@@ -553,6 +563,18 @@ func (n *ConditionNode) Evaluate(item MediaItem) bool {
 		// Face and duplicate-group rows live in their own tables; the SQL
 		// side already filtered.
 		return true
+	case "mtime":
+		if strings.EqualFold(n.Value, "null") && n.Operator == "=" {
+			return !item.Mtime.Valid
+		}
+		if !item.Mtime.Valid {
+			return false
+		}
+		if n.Operator == "LIKE" {
+			return compareString(strconv.FormatInt(item.Mtime.Int64, 10), n.Operator, strings.ReplaceAll(n.Value, "%", "*"))
+		}
+		v, err := strconv.ParseInt(n.Value, 10, 64)
+		return err == nil && compareInt(item.Mtime.Int64, n.Operator, v)
 	case "filetype":
 		ext := strings.ToLower(filepath.Ext(item.Path))
 		for _, e := range extensionsForFiletype(n.Value) {

@@ -915,7 +915,8 @@ components:
             The task's input connectors in a workflow graph. The port named `input` fills the job's
             input (its file list); every other port fills the option of the same name. Besides
             these, every option accepts a connection of its own kind, and every task has an `after`
-            port that only orders two tasks.
+            port ("run after" in the editor) that only orders two tasks, and a `done` output ("run
+            next") that connects to it.
         outputs:
           type: array
           items:
@@ -1146,16 +1147,18 @@ components:
         fromPort:
           type: string
           description: >-
-            The source's output: `output` (its files), the name of one of its text outputs, or
-            `opt:<name>` for the value one of its options is set to. Empty: its first output.
+            The source's output: `output` (its files), the name of one of its text outputs,
+            `opt:<name>` for the value one of its options is set to, or `done` ("run next":
+            every task has it, it passes nothing and connects only to `after`). Empty: its first
+            output.
         to:
           type: string
           description: Target node id (a `task` or a `filter`).
         toPort:
           type: string
           description: >-
-            The target's input: `input` (its file list), an option name, or `after` (run after the
-            source; nothing is passed). Empty: `input`.
+            The target's input: `input` (its file list), an option name, or `after` ("run after": start
+            once the source finishes; nothing is passed). Empty: `input`.
       required:
         - from
         - to
@@ -1279,9 +1282,27 @@ components:
       required:
         - id
         - name
+    WorkflowExample:
+      type: object
+      description: An example workflow shipped with the server.
+      required: [id, name, description, graph]
+      properties:
+        id:
+          type: string
+          example: library-refresh
+        name:
+          type: string
+          example: Library Refresh
+        description:
+          type: string
+        graph:
+          $ref: '#/components/schemas/WorkflowGraph'
     SavedWorkflow:
       type: object
       properties:
+        revision:
+          type: string
+          description: Opaque identifier for the saved name and workflow definition.
         id:
           type: string
           description: Workflow id (UUID).
@@ -1371,6 +1392,9 @@ components:
       type: object
       description: The files a graph run is given.
       properties:
+        revision:
+          type: string
+          description: Optional saved revision to check before running or planning.
         input:
           type: string
           description: >-
@@ -6984,6 +7008,44 @@ paths:
             text/plain:
               schema:
                 type: string
+  /workflows/examples:
+    get:
+      tags:
+        - Workflows
+      operationId: listWorkflowExamples
+      summary: List the example workflows shipped with the server.
+      description: >-
+        Read-only examples the editor offers under "Examples" in its workflow picker. Opening one
+        starts a new, unsaved workflow from its graph; they are never stored, so deleting a saved
+        copy does not bring one back. Ordered by name.
+      x-access: admin
+      responses:
+        '200':
+          description: The shipped examples.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkflowExample'
+        '401':
+          description: Missing or invalid credential (API-style request).
+          content:
+            text/plain:
+              schema:
+                type: string
+        '405':
+          description: Method other than GET (`Use GET`).
+          content:
+            text/plain:
+              schema:
+                type: string
+        '500':
+          description: The embedded examples could not be read.
+          content:
+            text/plain:
+              schema:
+                type: string
   /workflows/create:
     post:
       tags:
@@ -7216,6 +7278,8 @@ paths:
             example:
               input: D:/photos/2024
       responses:
+        '409':
+          description: The saved workflow has changed since the supplied revision.
         '201':
           description: Jobs queued; ids in DAG order.
           content:

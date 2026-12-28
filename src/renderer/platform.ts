@@ -500,6 +500,17 @@ export let on: (
 ) => () => void;
 export let mediaUrl: (path: string, version?: string | number) => string;
 export let hlsUrl: ((path: string) => string) | null;
+/** Converted copies of videos the browser can't decode (main/playable-video.ts).
+ * Null on the web, where HLS does that job. */
+export let playableVideo: {
+  lookup: (path: string) => Promise<
+    { status: 'ready'; path: string } | { status: 'missing' | 'failed' | 'needed' }
+  >;
+  open: (
+    path: string
+  ) => Promise<{ status: 'ready'; path: string } | { status: 'missing' | 'failed' }>;
+  cancel: (path: string) => void;
+} | null = null;
 
 export let appArgs: {
   dbPath?: string;
@@ -627,6 +638,15 @@ if (isElectron) {
       search: version ? `?v=${version}` : undefined,
     });
   hlsUrl = null; // HLS not available in Electron mode (no Go server)
+  playableVideo = {
+    lookup: (path) =>
+      window.electron.ipcRenderer.invoke('playable-video', [path, 'lookup']) as any,
+    open: (path) =>
+      window.electron.ipcRenderer.invoke('playable-video', [path]) as any,
+    cancel: (path) => {
+      window.electron.ipcRenderer.invoke('cancel-playable-video', [path]);
+    },
+  };
   appArgs = (window as any).appArgs ?? {};
   store = window.electron.store;
   sessionStore = window.electron.sessionStore;
@@ -1004,8 +1024,16 @@ if (isElectron) {
       timeStamp,
     });
 
-  getGifMetadata = (filePath) =>
-    jsonPost('/api/media/gif-metadata', { path: filePath });
+  // The server gives the duration in seconds. The viewer times loops in
+  // milliseconds, as the desktop app's reader gives them: read as they came,
+  // every GIF looked a millisecond or two long and reported a loop on every
+  // check.
+  getGifMetadata = async (filePath) => {
+    const metadata = await jsonPost('/api/media/gif-metadata', {
+      path: filePath,
+    });
+    return metadata && { ...metadata, duration: metadata.duration * 1000 };
+  };
 
   findSubtitle = async () => null;
 }

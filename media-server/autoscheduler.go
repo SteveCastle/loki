@@ -61,7 +61,7 @@ const (
 )
 
 // autoOpsDefault is every per-item op, in the order the combined job runs them.
-var autoOpsDefault = []string{"hash", "dimensions", "describe", "transcribe", "autotag", "embed", "faces"}
+var autoOpsDefault = []string{"hash", "dimensions", "mtime", "describe", "transcribe", "autotag", "embed", "faces"}
 
 // ---------------------------------------------------------------------------
 // App-level activity signal
@@ -316,6 +316,10 @@ func gapsRemain(stats *statsAPIResponse, ops []string) bool {
 			}
 		case "dimensions":
 			if stats.WithDimensions < stats.TotalMedia {
+				return true
+			}
+		case "mtime":
+			if stats.WithMtime < stats.TotalMedia {
 				return true
 			}
 		case "describe":

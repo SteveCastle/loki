@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -65,9 +66,14 @@ func ExtractFrameForMedia(ctx context.Context, mediaPath string) (imagePath, tem
 // by a per-file timeout so a corrupt video can't hang the worker indefinitely.
 // HEIC goes through ffmpeg too: the Go image decoders the ONNX tools use can't
 // read it, and ffmpeg (8.0+) assembles its tile grid into the full photo.
+//
+// When ffmpeg ran and could not produce a frame (truncated/corrupt container,
+// unsupported codec) the error wraps errUndecodable, which the batch item ops
+// skip. A missing ffmpeg binary, a timeout or a cancellation stay ordinary
+// errors: those say nothing about the file, and skipping on them would let a
+// broken install pass over the whole library without a word.
 func extractFrameForFile(ctx context.Context, mediaPath string, timeout time.Duration) (imagePath, tempFrame string, err error) {
-	switch strings.ToLower(filepath.Ext(mediaPath)) {
-	case ".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".gif", ".heic", ".heif":
+	if needsFrameExtract(mediaPath) {
 		fctx := ctx
 		if timeout > 0 {
 			var cancel context.CancelFunc
@@ -76,11 +82,30 @@ func extractFrameForFile(ctx context.Context, mediaPath string, timeout time.Dur
 		}
 		fp, e := extractVideoFrame(fctx, mediaPath, "")
 		if e != nil {
+			if fctx.Err() == nil && errors.Is(e, errNoFrame) {
+				return "", "", fmt.Errorf("%w: %w", errUndecodable, e)
+			}
 			return "", "", e
 		}
 		return fp, fp, nil
 	}
 	return mediaPath, "", nil
+}
+
+// frameExtractExts are the files the Go image decoders can't read directly, so
+// a frame is pulled out with ffmpeg first: every video container, plus the
+// animated / tiled image formats.
+var frameExtractExts = func() map[string]struct{} {
+	set := map[string]struct{}{".gif": {}, ".heic": {}, ".heif": {}, ".avif": {}}
+	for _, e := range videoExts {
+		set[e] = struct{}{}
+	}
+	return set
+}()
+
+func needsFrameExtract(mediaPath string) bool {
+	_, ok := frameExtractExts[strings.ToLower(filepath.Ext(mediaPath))]
+	return ok
 }
 
 // directMLRuntimeLib returns the path to the optional DirectML onnxruntime.dll
@@ -213,8 +238,8 @@ func (w *serveWorker) embed(imagePath string) ([]float32, error) {
 		return nil, fmt.Errorf("embed worker died: %s", strings.TrimSpace(w.stderr.String()))
 	}
 	line := strings.TrimSpace(w.stdout.Text())
-	if strings.HasPrefix(line, "ERR ") {
-		return nil, fmt.Errorf("%s", strings.TrimPrefix(line, "ERR "))
+	if rerr, failed := workerReplyError(line); failed {
+		return nil, rerr
 	}
 	raw, err := base64.StdEncoding.DecodeString(line)
 	if err != nil {

@@ -71,6 +71,19 @@ func hasExistingDimensions(db *sql.DB, path string) (bool, error) {
 	return width.Valid && height.Valid, nil
 }
 
+// hasExistingMtime reports whether media.mtime already holds a real timestamp,
+// so the "Modified Time" op can skip it without --overwrite.
+func hasExistingMtime(db *sql.DB, path string) (bool, error) {
+	var mtime sql.NullInt64
+	if err := db.QueryRow(`SELECT mtime FROM media WHERE path = ?`, path).Scan(&mtime); err != nil {
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+	return mtime.Valid && mtime.Int64 > 0, nil
+}
+
 func updateMediaMetadata(db *sql.DB, path, metadataType, value string) error {
 	query := fmt.Sprintf(`UPDATE media SET %s = ? WHERE path = ?`, metadataType)
 	_, err := db.Exec(query, value, path)
@@ -92,10 +105,18 @@ func updateMediaMetadata(db *sql.DB, path, metadataType, value string) error {
 //   - string: path to the extracted frame (caller is responsible for cleanup)
 //   - error: if extraction fails
 func extractVideoFrame(ctx context.Context, videoPath string, outputPath string) (string, error) {
-	if outputPath == "" {
-		outputPath = filepath.Join(os.TempDir(), fmt.Sprintf("video_frame_%s_%d.jpg",
-			strings.TrimSuffix(filepath.Base(videoPath), filepath.Ext(videoPath)),
-			time.Now().UnixNano()))
+	temporary := outputPath == ""
+	if temporary {
+		// Do not let source names supply image sequence patterns to ffmpeg.
+		f, err := os.CreateTemp("", "lowkey-frame-*.jpg")
+		if err != nil {
+			return "", err
+		}
+		outputPath = f.Name()
+		if err := f.Close(); err != nil {
+			_ = os.Remove(outputPath)
+			return "", err
+		}
 	}
 
 	// Midpoint seek. Duration comes from a header-only probe; 0 means unknown.
@@ -112,43 +133,70 @@ func extractVideoFrame(ctx context.Context, videoPath string, outputPath string)
 		err = runFFmpegSingleFrame(ctx, videoPath, outputPath, 0)
 	}
 	if err != nil {
+		if temporary {
+			_ = os.Remove(outputPath)
+		}
 		return "", err
 	}
 	return outputPath, nil
 }
+
+// Restrict probing and extraction to standalone local media. In particular,
+// never interpret a file with a video extension as a playlist or concat script.
+const localMediaFormats = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,avi,asf,flv,mpeg,mpegts,m4v,h264,hevc,gif,apng,image2,jpeg_pipe,png_pipe,webp_pipe,bmp_pipe,tiff_pipe,wav,mp3,flac,aac,aiff,ape"
 
 // runFFmpegSingleFrame extracts one frame at seekTime seconds into outputPath.
 // -ss before -i is a fast keyframe-level seek (no decoding up to that point),
 // so cost is roughly constant regardless of where in the video we seek.
 func runFFmpegSingleFrame(ctx context.Context, videoPath, outputPath string, seekTime float64) error {
 	args := []string{
-		"-ss", fmt.Sprintf("%.3f", seekTime),
+		"-nostdin", "-protocol_whitelist", "file", "-format_whitelist", localMediaFormats,
+	}
+	// Still-image demuxers may produce no frame after even a zero seek.
+	if seekTime > 0 {
+		args = append(args, "-ss", fmt.Sprintf("%.3f", seekTime))
+	}
+	args = append(args,
 		"-i", videoPath,
 		"-frames:v", "1",
 		"-q:v", "2",
 		"-y",
 		outputPath,
-	}
+	)
 	cmd := exec.CommandContext(ctx, deps.MustBundled("ffmpeg"), args...)
 	platform.HideSubprocessWindow(cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		// An arbitrary nonzero exit can also mean a full disk, missing input
+		// or broken ffmpeg install. Only skip a known input decode failure.
+		if ctx.Err() == nil && strings.Contains(string(output), "Invalid data found when processing input") {
+			return fmt.Errorf("%w: %w", errUndecodable, err)
+		}
 		return fmt.Errorf("ffmpeg frame extraction failed (seek=%.2fs): %w\nOutput: %s",
 			seekTime, err, string(output))
 	}
 	// ffmpeg exits 0 even when the seek lands past the last frame and nothing is
 	// written, so verify the output exists.
-	if _, statErr := os.Stat(outputPath); statErr != nil {
-		return fmt.Errorf("ffmpeg completed but output file not found (seek=%.2fs): %w", seekTime, statErr)
+	if info, statErr := os.Stat(outputPath); statErr != nil {
+		if !os.IsNotExist(statErr) {
+			return statErr
+		}
+		return fmt.Errorf("%w (seek=%.2fs): %w", errNoFrame, seekTime, statErr)
+	} else if info.Size() == 0 {
+		return errNoFrame
 	}
 	return nil
 }
+
+// errNoFrame is runFFmpegSingleFrame's "ffmpeg exited 0 but wrote nothing".
+var errNoFrame = errors.New("ffmpeg completed but output file not found")
 
 // probeVideoDuration returns the container duration in seconds from a
 // header-only ffprobe (no frame decoding), or 0 when it can't be determined.
 func probeVideoDuration(ctx context.Context, videoPath string) float64 {
 	cmd := exec.CommandContext(ctx, deps.MustBundled("ffprobe"),
 		"-v", "error",
+		"-protocol_whitelist", "file", "-format_whitelist", localMediaFormats,
 		"-show_entries", "format=duration",
 		"-of", "default=noprint_wrappers=1:nokey=1",
 		videoPath)
