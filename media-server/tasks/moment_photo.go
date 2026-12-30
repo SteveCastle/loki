@@ -9,6 +9,7 @@ import (
 
 	"github.com/stevecastle/shrike/embedindex"
 	"github.com/stevecastle/shrike/embedvec"
+	"github.com/stevecastle/shrike/media"
 	"github.com/stevecastle/shrike/mediaext"
 )
 
@@ -41,8 +42,11 @@ func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit,
 	if !everything && (q.photo != nil || len(moments) > 0 || (q.Scope != "all" && q.Scope != "both")) {
 		return moments, nil
 	}
-	skip := make(map[string]bool, len(moments))
+	skip := make(map[string]bool, len(moments)+len(q.motionHits))
 	for _, hit := range moments {
+		skip[hit.Path] = true
+	}
+	for _, hit := range q.motionHits {
 		skip[hit.Path] = true
 	}
 	keep := func(path string) bool {
@@ -56,6 +60,13 @@ func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit,
 	}
 	if err != nil {
 		return nil, err
+	}
+	if q.stillReference() {
+		return mergeImageMatches(photos, moments, q.motionHits, q.FrameModel == ActiveEmbedModel().ID, q.Limit), nil
+	}
+	if q.photo != nil && q.learned == nil && q.photo.singleClassifier() {
+		// Both use the same decision function. Keep the timestamp first on ties.
+		return mergeByScore(moments, photos, q.Limit), nil
 	}
 	if len(moments) == 0 {
 		return photos, nil
@@ -75,9 +86,59 @@ func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit,
 		}
 	}
 	for i := range out {
-		out[i].Score = 61 / float32(61+i)
+		out[i].setRank(61 / float32(61+i))
 	}
 	return out, nil
+}
+
+// Merge only measurements in the same embedding space with the same
+// normalization. The first list wins ties. Both inputs are already sorted.
+func mergeByScore(a, b []MomentHit, limit int) []MomentHit {
+	out := make([]MomentHit, 0, min(limit, len(a)+len(b)))
+	for len(out) < limit && (len(a) > 0 || len(b) > 0) {
+		if len(b) == 0 || len(a) > 0 && a[0].Score >= b[0].Score {
+			out = append(out, a[0])
+			a = a[1:]
+		} else {
+			out = append(out, b[0])
+			b = b[1:]
+		}
+	}
+	return out
+}
+
+const exactSimilarity = 1 - 1e-6
+
+func mergeImageMatches(photos, frames, motion []MomentHit, sameModel bool, limit int) []MomentHit {
+	// Keep exact copies ahead of any cross-model ranking. Otherwise the
+	// highest-ranked video would outrank every copy regardless of similarity.
+	n := 0
+	for n < len(photos) && photos[n].Score >= exactSimilarity {
+		n++
+	}
+	if n >= limit {
+		return photos[:limit]
+	}
+	visual := photos[n:]
+	other := frames
+	if sameModel {
+		visual = mergeByScore(visual, frames, limit-n)
+		other = motion
+	}
+	if len(other) == 0 {
+		return append(photos[:n], visual...)
+	}
+	if len(photos) == 0 && len(visual) == 0 {
+		return other
+	}
+	// Motion (or an alternate frame model) needs rank fusion. Preserve
+	// the raw measurement separately, including for a one-sided tail.
+	rest := fuseMoments(visual, other, limit-n)
+	rest = rest[:min(len(rest), limit-n)]
+	for i := range rest {
+		rest[i].setRank(61 / float32(62+i))
+	}
+	return append(photos[:n], rest...)
 }
 
 func (q MomentQuery) photoMatches(ctx context.Context, db *sql.DB, keep func(string) bool) ([]MomentHit, error) {
@@ -114,6 +175,27 @@ func (q MomentQuery) photoMatches(ctx context.Context, db *sql.DB, keep func(str
 			}
 		}
 	}
+	if q.stillReference() && q.Terms[0].Kind == "path" && keep(q.Terms[0].Value) {
+		// Compute the reference's own similarity separately so a large set
+		// of identical vectors cannot evict it at the top-k boundary.
+		path := q.Terms[0].Value
+		base, ok, err := media.GetEmbedding(db, path, model.ID)
+		if err != nil {
+			return nil, err
+		}
+		if ok && embedvec.CosineSim(v, base) >= exactSimilarity {
+			ref := MomentHit{Path: path, Score: 1, Photo: true}
+			if q.Limit == 1 {
+				return []MomentHit{ref}, nil
+			}
+			q.Limit--
+			hits, err := q.rankPhotos(ctx, db, model, v, text, func(p string) bool { return p != path && keep(p) }, nil)
+			if err != nil {
+				return nil, err
+			}
+			return append([]MomentHit{ref}, hits...), nil
+		}
+	}
 	return q.rankPhotos(ctx, db, model, v, text, keep, nil)
 }
 
@@ -127,12 +209,16 @@ func (q MomentQuery) rankPhotos(ctx context.Context, db *sql.DB, model EmbedMode
 		if rank != nil {
 			raw = vectorIndex.SearchRanked(q.Limit, keep, rank)
 		} else {
-			raw = vectorIndex.SearchWhere(v, q.Limit, keep, scoringFor(text))
+			scoring := scoringFor(text)
+			if q.stillReference() && q.FrameModel == model.ID {
+				scoring = embedindex.ScorePlain
+			}
+			raw = vectorIndex.SearchWhere(v, q.Limit, keep, scoring)
 		}
 		vectorIndexMu.Unlock()
 		hits := make([]MomentHit, len(raw))
 		for i, h := range raw {
-			hits[i] = MomentHit{Path: h.Path, Score: h.Score, Photo: true}
+			hits[i] = MomentHit{Path: h.Path, Score: min(1, h.Score), Photo: true}
 		}
 		return hits, ctx.Err()
 	}

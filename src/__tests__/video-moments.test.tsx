@@ -43,11 +43,21 @@ const openOptions = () =>
   fireEvent.click(screen.getByRole('button', { name: /^Search options,/ }));
 
 it('shows classifier strength separately from the rank of a concept match', () => {
-  const hit = { momentConcept: 'turning', score: 0.27 };
+  const hit = { momentConcept: 'turning', score: 0.27, similarityScore: 0.89 };
   expect(similarityBadge({ ...hit, momentConceptScore: 0.8 })).toBe('80/100');
   expect(similarityBadge({ ...hit, momentConceptScore: 0.5 })).toBe('50/100');
   expect(similarityBadge(hit)).toBeUndefined();
   expect(similarityBadge({ score: 0.27 })).toBe('27%');
+});
+
+it('shows raw similarity instead of a fused rank and reserves 100% for exact matches', () => {
+  expect(similarityBadge({ score: 1, similarityScore: 0.736 })).toBe('74%');
+  expect(similarityBadge({ score: 1, similarityScore: 0 })).toBe('0%');
+  expect(similarityBadge({ score: 0.8, similarityScore: 0.999998 })).toBe('99%');
+  expect(similarityBadge({ score: 0.8, similarityScore: 0.999999 })).toBe('100%');
+  expect(similarityBadge({ score: 0.8, similarityScore: 1 })).toBe('100%');
+  expect(similarityBadge({ score: 0.998 })).toBe('99%');
+  expect(similarityBadge({ score: 1, similarityScore: NaN })).toBeUndefined();
 });
 
 it('defaults to Everything and submits an unscoped Photo search only when selected', () => {

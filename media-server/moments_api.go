@@ -67,7 +67,11 @@ func queryMoments(deps *Dependencies, r *http.Request, p Predicate, limit int, a
 // each surviving source once, even if several timestamped tags joined it.
 func expandMoments(items []mediaItemJSON, hits []tasks.MomentHit, scores map[string]float32) []mediaItemJSON {
 	byPath := make(map[string][]tasks.MomentHit)
-	for _, h := range hits {
+	order := make(map[string]int, len(hits))
+	for i, h := range hits {
+		if len(byPath[h.Path]) == 0 {
+			order[h.Path] = i + 1
+		}
 		byPath[h.Path] = append(byPath[h.Path], h)
 	}
 	out := make([]mediaItemJSON, 0, len(items)+len(hits))
@@ -80,6 +84,7 @@ func expandMoments(items []mediaItemJSON, hits []tasks.MomentHit, scores map[str
 			continue
 		}
 		for _, h := range matches {
+			item.SimilarityScore = h.SimilarityScore
 			if h.Photo {
 				item.PhotoFallback = mediaext.IsVideo(h.Path)
 				item.TimeStamp, item.MomentStart, item.MomentEnd = nil, nil, nil
@@ -95,6 +100,11 @@ func expandMoments(items []mediaItemJSON, hits []tasks.MomentHit, scores map[str
 		}
 		byPath[item.Path] = nil
 	}
-	sort.SliceStable(out, func(i, j int) bool { return *out[i].Score > *out[j].Score })
+	sort.SliceStable(out, func(i, j int) bool {
+		if *out[i].Score == *out[j].Score {
+			return order[out[i].Path] < order[out[j].Path]
+		}
+		return *out[i].Score > *out[j].Score
+	})
 	return out
 }

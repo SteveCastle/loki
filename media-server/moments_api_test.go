@@ -190,6 +190,33 @@ func TestTrainedConceptAPI(t *testing.T) {
 	}
 }
 
+func TestImageSimilarityReferenceTies(t *testing.T) {
+	db := newFacesTestDB(t)
+	model := tasks.ActiveEmbedModel()
+	vector := make([]float32, model.Dim)
+	vector[0] = 1
+	for _, path := range []string{"a.jpg", "b.jpg", "z.jpg"} {
+		if _, err := db.Exec("INSERT INTO media(path) VALUES(?)", path); err != nil {
+			t.Fatal(err)
+		}
+		if err := media.UpsertEmbedding(db, path, model.ID, vector, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, scope := range []string{"", "everything"} {
+		for _, limit := range []int{1, 3} {
+			body, _ := json.Marshal(map[string]any{"predicates": []map[string]any{{"type": "similar", "value": "z.jpg", "scope": scope, "limit": limit}}})
+			req := httptest.NewRequest(http.MethodPost, "/api/media/query", strings.NewReader(string(body)))
+			rec := httptest.NewRecorder()
+			lokiMediaQueryHandler(&Dependencies{DB: db})(rec, req)
+			var items []mediaItemJSON
+			if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil || len(items) != limit || items[0].Path != "z.jpg" || *items[0].Score != 1 {
+				t.Fatalf("scope=%q limit=%d: %s", scope, limit, rec.Body.String())
+			}
+		}
+	}
+}
+
 func TestMomentExpansionKeepsTimestampZeroAndDistinctHits(t *testing.T) {
 	tag := 42.0
 	fallback := expandMoments([]mediaItemJSON{{Path: "a.mp4", TimeStamp: &tag}}, []tasks.MomentHit{{Path: "a.mp4", Photo: true}}, nil)

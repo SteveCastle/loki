@@ -723,6 +723,23 @@ func lokiMediaQueryHandler(deps *Dependencies) http.HandlerFunc {
 			items = expandMoments(items, moments, scoreByPath)
 		} else {
 			sortMediaItemsByScore(items, scoreByPath)
+			// SQL expansion can return identical photos in a different order.
+			// Resolve only exact ties for a standalone reference.
+			if len(req.Predicates) == 1 && len(items) > 1 {
+				p := req.Predicates[0]
+				if p.Type == "similar" && !p.Exclude && p.Scope == "" && p.Text == "" && len(p.Nodes) == 0 {
+					for i, item := range items {
+						if *item.Score != *items[0].Score {
+							break
+						}
+						if item.Path == p.Value {
+							copy(items[1:i+1], items[:i])
+							items[0] = item
+							break
+						}
+					}
+				}
+			}
 		}
 		writeMediaItems(w, items)
 	}

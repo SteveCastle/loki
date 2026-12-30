@@ -443,6 +443,7 @@ export const ListItem = React.memo(
       prevProps.item.photoFallback === nextProps.item.photoFallback &&
       prevProps.item.elo === nextProps.item.elo &&
       prevProps.item.weight === nextProps.item.weight &&
+      prevProps.item.similarityScore === nextProps.item.similarityScore &&
       prevProps.item.score === nextProps.item.score
     );
   }

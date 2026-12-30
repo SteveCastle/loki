@@ -414,18 +414,37 @@ func SimilarByPathOrEmbed(ctx context.Context, db *sql.DB, modelID, path string,
 	if err != nil {
 		return nil, err
 	}
-	if ok {
-		return searchByVectorWithin(db, modelID, vec, limit, allow)
+	if !ok {
+		m, found := EmbedModelByID(modelID)
+		if !found {
+			m = ActiveEmbedModel()
+		}
+		modelID = m.ID
+		vec, err = embedAndPersist(ctx, db, m, path)
+		if err != nil {
+			return nil, err
+		}
 	}
-	m, found := EmbedModelByID(modelID)
-	if !found {
-		m = ActiveEmbedModel()
+	hits, err := searchByVectorWithin(db, modelID, vec, limit, allow)
+	if _, allowed := allow[path]; err != nil || len(hits) == 0 || allow != nil && !allowed || hits[0].Score < exactSimilarity {
+		return hits, err
 	}
-	fresh, err := embedAndPersist(ctx, db, m, path)
-	if err != nil {
-		return nil, err
+	// An exact tie can evict the source when the limit is smaller than
+	// the number of identical vectors. Keep the reference first.
+	for i, h := range hits {
+		if h.Path == path {
+			if h.Score >= exactSimilarity {
+				copy(hits[1:i+1], hits[:i])
+				hits[0] = SimilarHit{Path: path, Score: 1}
+			}
+			return hits, nil
+		}
 	}
-	return searchByVectorWithin(db, m.ID, fresh, limit, allow)
+	if len(hits) == limit && hits[len(hits)-1].Score >= exactSimilarity {
+		copy(hits[1:], hits[:len(hits)-1])
+		hits[0] = SimilarHit{Path: path, Score: 1}
+	}
+	return hits, nil
 }
 
 // embedAndPersist embeds path under m, then persists + indexes the vector so

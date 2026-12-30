@@ -85,7 +85,8 @@ export type Item = {
   description?: string;
   height?: number | null;
   width?: number | null;
-  score?: number;
+  score?: number; // Sort key, which may combine multiple ranked lists.
+  similarityScore?: number; // Raw similarity before rank fusion.
 };
 
 type Props = {

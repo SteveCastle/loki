@@ -24,6 +24,7 @@ type MomentQuery struct {
 	Limit             int
 	Allowed           func(string) bool
 	frameQuery        []float32
+	motionHits        []MomentHit
 	learned           *learnedMotion
 	photo             *learnedMotion
 }
@@ -35,7 +36,27 @@ type MomentHit struct {
 	Photo                  bool // whole-file hit without a temporal match
 	TimeMS, StartMS, EndMS int64
 	Score                  float32
-	step                   int64
+	// When rank fusion replaces Score, keep the original measurement for display.
+	SimilarityScore *float32
+	step            int64
+}
+
+func (h *MomentHit) setRank(rank float32) {
+	if h.SimilarityScore == nil {
+		raw := h.Score
+		h.SimilarityScore = &raw
+	}
+	h.Score = rank
+}
+
+// A single still reference should return nearest neighbors, including the
+// source and duplicates. Text blends and timed clips use separate rankers.
+func (q MomentQuery) stillReference() bool {
+	if len(q.Terms) != 1 || q.Terms[0].Weight <= 0 {
+		return false
+	}
+	t := q.Terms[0]
+	return t.Kind == "image" || (t.Kind == "path" && mediaext.IsImage(t.Value))
 }
 
 func (q MomentQuery) classifier(motion bool) *learnedMotion {
@@ -233,7 +254,7 @@ func topMoments(ctx context.Context, db *sql.DB, model string, motion bool, quer
 			step = int64(1000 / src.FPS)
 		}
 		length := math.Sqrt(float64(norm))
-		hit := MomentHit{Path: src.Path, TimeMS: (start + end) / 2, StartMS: start, EndMS: end, Score: dot / float32(length), step: step}
+		hit := MomentHit{Path: src.Path, TimeMS: (start + end) / 2, StartMS: start, EndMS: end, Score: min(1, dot/float32(length)), step: step}
 		if classifier != nil {
 			var accepted bool
 			if singlePhoto {
@@ -348,7 +369,7 @@ func fuseMatches(frames, clips []MomentHit, limit int, requireConcept bool) []Mo
 	}
 	rank := func(i int) float32 { return scale / float32(61+i) }
 	for i := range frames {
-		frames[i].Score = rank(i)
+		frames[i].setRank(rank(i))
 		if frames[i].Concept != "" {
 			frames[i].Score *= 1.5
 		}
@@ -356,7 +377,7 @@ func fuseMatches(frames, clips []MomentHit, limit int, requireConcept bool) []Mo
 	}
 	out := append(make([]MomentHit, 0, len(frames)+len(clips)), frames...)
 	for i, c := range clips {
-		c.Score = rank(i)
+		c.setRank(rank(i))
 		if c.Concept != "" {
 			c.Score *= 1.5
 		}
@@ -376,6 +397,7 @@ func fuseMatches(frames, clips []MomentHit, limit int, requireConcept bool) []Mo
 				c.Score += out[best].Score
 				c.Concept = out[best].Concept
 				c.ConceptScore = out[best].ConceptScore
+				c.SimilarityScore = out[best].SimilarityScore
 				out[best] = c
 			}
 		} else if out[best].EndMS == out[best].StartMS {
@@ -537,13 +559,38 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery, every
 			}
 			continue
 		}
+		// Reuse the very same still vector used to index this path. A second
+		// FFmpeg decode can change orientation, color, crop or compression.
+		var v []float32
+		if !motion && q.stillReference() && q.Terms[0].Kind == "path" {
+			path := q.Terms[0].Value
+			v, _, err = media.GetEmbedding(db, path, model)
+			if err != nil {
+				return nil, err
+			}
+			if v == nil && everything && model == ActiveEmbedModel().ID {
+				local, clean, err := localizeItem(ctx, path)
+				if err != nil {
+					return nil, err
+				}
+				defer clean()
+				v, err = embedAndPersistAt(ctx, db, ActiveEmbedModel(), path, local)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
 		// Exact frame concepts require only the stored head and int8 index.
 		// Optional refinement can use an installed encoder but must not
 		// trigger a download or prevent searching an offline library.
 		var enc MomentEncoder
-		if motion || q.photo == nil || len(q.photo.remaining) != 0 {
+		optionalMotion := motion && everything && q.stillReference()
+		if v == nil && (motion || q.photo == nil || len(q.photo.remaining) != 0) {
 			enc, err = NewMomentEncoder(ctx, model, false)
 			if err != nil {
+				if optionalMotion && ctx.Err() == nil {
+					continue
+				}
 				return nil, err
 			}
 		} else if q.Refine && modelInstalled(model) {
@@ -552,9 +599,14 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery, every
 		if enc != nil {
 			defer enc.Close()
 		}
-		v, err := q.encode(ctx, enc, motion)
-		if err != nil {
-			return nil, err
+		if v == nil {
+			v, err = q.encode(ctx, enc, motion)
+			if err != nil {
+				if optionalMotion && ctx.Err() == nil {
+					continue
+				}
+				return nil, err
+			}
 		}
 		if speech && motion && q.learned == nil {
 			motionText = v
@@ -613,6 +665,10 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery, every
 	}
 	if !available && q.Scope != "all" && q.Scope != "both" {
 		return nil, errors.New("no indexed video moments for this model yet. Choose Index videos in the context palette first")
+	}
+	if everything && q.stillReference() && q.FrameModel == ActiveEmbedModel().ID {
+		q.motionHits = clips
+		return frames, nil
 	}
 	required := q.learned != nil && len(q.learned.required) > 0 || q.photo != nil && len(q.photo.required) > 0
 	visual := fuseMatches(frames, clips, q.Limit, required)

@@ -1,14 +1,19 @@
 import type { Predicate } from './types';
 import type { Item } from '../state';
 
-// The fused rank orders search results. It carries no information about
-// classifier strength, even on older servers that only send a concept name.
+// Rank fusion changes the sort key. Prefer the underlying match score when
+// available, and never interpret a rank as a learned classifier's strength.
 export function similarityBadge(
-  item: Pick<Item, 'score' | 'momentConcept' | 'momentConceptScore'>
+  item: Pick<Item, 'score' | 'similarityScore' | 'momentConcept' | 'momentConceptScore'>
 ): string | undefined {
-  const score = item.momentConcept ? item.momentConceptScore : item.score;
+  const score = item.momentConcept
+    ? item.momentConceptScore
+    : item.similarityScore ?? item.score;
   if (score == null || !Number.isFinite(score)) return undefined;
-  return `${Math.round(score * 100)}${item.momentConcept ? '/100' : '%'}`;
+  const rounded = Math.round(score * 100);
+  if (item.momentConcept) return `${rounded}/100`;
+  // Reserve 100% for an exact match within floating-point tolerance.
+  return score >= 0.999999 ? '100%' : `${Math.min(99, rounded)}%`;
 }
 
 export const SIGLIP = 'siglip2-base-patch16-224';

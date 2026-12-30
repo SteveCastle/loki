@@ -33,6 +33,7 @@ type mediaItemJSON struct {
 	TagLabel           *string  `json:"tagLabel,omitempty"`
 	TimeStamp          *float64 `json:"timeStamp,omitempty"`
 	Score              *float32 `json:"score,omitempty"`
+	SimilarityScore    *float32 `json:"similarityScore,omitempty"`
 }
 
 func nullF(v sql.NullFloat64) *float64 {
