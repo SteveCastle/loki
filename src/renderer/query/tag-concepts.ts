@@ -20,6 +20,8 @@ export type ConceptSelection = {
 };
 export type TagConcept = {
   selection?: ConceptSelection;
+  /** Original script-trained examples are retained outside the tag selection. */
+  baseExamples?: boolean;
   trainedAt?: string;
   jobId?: string;
   state?: string;

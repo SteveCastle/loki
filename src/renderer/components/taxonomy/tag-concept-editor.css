@@ -30,6 +30,11 @@
   margin: 8px 0;
 }
 
+.concept-editor .concept-linked {
+  margin-top: 0;
+  overflow-wrap: anywhere;
+}
+
 .concept-editor [role='alert'] {
   color: var(--ts-danger);
   overflow-wrap: anywhere;

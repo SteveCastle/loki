@@ -47,7 +47,7 @@ func ListTrainedTagConcepts(ctx context.Context, q *jobqueue.Queue, mode string)
 					if err != nil {
 						return nil, err
 					}
-					scripts = append(scripts, TrainedTagConcept{model.Concept, model.Concept, conceptBusy(status), source.temporal})
+					scripts = append(scripts, TrainedTagConcept{source.label(status), model.Concept, conceptBusy(status), source.temporal})
 				}
 			}
 			continue
@@ -107,7 +107,7 @@ func AddConceptExamples(ctx context.Context, q *jobqueue.Queue, mode, label stri
 	sel := saved.Selection
 	if sel == nil || saved.JobID == "" || sel.Label != label || !slices.ContainsFunc(loadConcepts(conceptDirectory(mode), mode), func(m videoConcept) bool { return m.file == files.model && m.Concept == sel.Phrase }) {
 		if mode == "video" {
-			source, err := findScriptConcept(ctx, q.Db, label)
+			source, err := findScriptConcept(ctx, q, label)
 			if err != nil {
 				return empty, err
 			}

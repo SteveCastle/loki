@@ -172,6 +172,7 @@ export default function TagConceptEditor({
   const video = mode === 'video';
   const positive = step === 'matches';
   const saved = job?.selection;
+  const linked = video && !!job?.baseExamples;
   const selection: ConceptSelection = draft ??
     saved ?? {
       label,
@@ -203,7 +204,9 @@ export default function TagConceptEditor({
     page,
     Math.max(0, Math.ceil(list.length / pageSize) - 1)
   );
-  const phrase = selection.phrase.trim();
+  const phrase = (linked && saved ? saved.phrase : selection.phrase).trim();
+  const temporal =
+    video && (linked && saved ? saved.temporal : selection.temporal);
   const validPhrase =
     /[\p{L}\p{Nd}]/u.test(phrase) &&
     Array.from(phrase).length <= 120 &&
@@ -243,7 +246,10 @@ export default function TagConceptEditor({
   const amount = drawSize ?? String(recommended);
   const validAmount =
     Number.isInteger(+amount) && +amount >= 1 && +amount <= 5000;
-  const canReview = count > 0 && negatives.length > 0;
+  const canChooseOthers = linked || count > 0;
+  const canReview = linked
+    ? count > 0 || negatives.length > 0
+    : count > 0 && negatives.length > 0;
   const edit = (changes: Partial<ConceptSelection>) => {
     setDraft({ ...selection, ...changes });
     setIssue('');
@@ -318,8 +324,13 @@ export default function TagConceptEditor({
     if (busy) return;
     setIssue('');
     setStep(next);
-    changeView(next === 'others');
-    if (next === 'others' && !attempted.current && !negatives.length) {
+    changeView(next === 'others' && (!linked || negatives.length > 0));
+    if (
+      !linked &&
+      next === 'others' &&
+      !attempted.current &&
+      !negatives.length
+    ) {
       attempted.current = true;
       draw();
     }
@@ -333,7 +344,7 @@ export default function TagConceptEditor({
       ...selection,
       label,
       phrase,
-      temporal: video && selection.temporal,
+      temporal,
       positives,
       negatives,
     };
@@ -510,7 +521,9 @@ export default function TagConceptEditor({
           <ol className="ts-stepper" aria-label="Training steps">
             {(['matches', 'others', 'review'] as const).map((key, i) => {
               const done =
-                key === 'matches' ? !!count : key === 'others' && canReview;
+                key === 'matches'
+                  ? !!count
+                  : key === 'others' && canReview && !!negatives.length;
               return (
                 <li
                   key={key}
@@ -522,7 +535,9 @@ export default function TagConceptEditor({
                     type="button"
                     aria-current={key === step ? 'step' : undefined}
                     disabled={
-                      busy || (i === 1 && !count) || (i === 2 && !canReview)
+                      busy ||
+                      (i === 1 && !canChooseOthers) ||
+                      (i === 2 && !canReview)
                     }
                     onClick={() => go(key)}
                   >
@@ -609,14 +624,20 @@ export default function TagConceptEditor({
       {job && !report && (
         <>
           <div className="ts-body concept-body">
+            {linked && (
+              <p className="concept-linked">
+                <strong>“{phrase}”</strong> keeps its original training clips.
+                Add matching clips, non-matches or both from your tags.
+              </p>
+            )}
             {step === 'review' ? (
               <div className="concept-review">
                 <label className="ts-field">
                   <span className="ts-field-label">Search phrase</span>
                   <input
                     type="text"
-                    value={selection.phrase}
-                    readOnly={!!job.trainedAt || busy}
+                    value={linked ? phrase : selection.phrase}
+                    readOnly={linked || !!job.trainedAt || busy}
                     onChange={(e) => edit({ phrase: e.target.value })}
                   />
                 </label>
@@ -627,7 +648,7 @@ export default function TagConceptEditor({
                   </p>
                 ) : (
                   <p>
-                    {job.trainedAt
+                    {linked || job.trainedAt
                       ? 'The search phrase stays the same when you retrain.'
                       : `Choose a phrase unique to this ${mode} concept on the server.`}
                   </p>
@@ -658,21 +679,22 @@ export default function TagConceptEditor({
                     <label className="ts-check">
                       <input
                         type="checkbox"
-                        disabled={busy}
-                        checked={selection.temporal}
+                        disabled={busy || linked}
+                        checked={temporal}
                         onChange={(e) => edit({ temporal: e.target.checked })}
                       />
                       Learn motion over time
                     </label>
                     <p>
-                      Five extra windows per clip help recognize repeated
-                      motion. Training and search refinement take longer.
+                      {linked
+                        ? 'Motion settings match the original training clips.'
+                        : 'Five extra windows per clip help recognize repeated motion. Training and search refinement take longer.'}
                     </p>
                   </>
                 )}
                 <p>
                   Training saves your examples for retraining.
-                  {job.trainedAt &&
+                  {(linked || job.trainedAt) &&
                     ' Your current model stays active until retraining succeeds.'}
                 </p>
               </div>
@@ -768,7 +790,7 @@ export default function TagConceptEditor({
               >
                 {busy
                   ? 'Queuing…'
-                  : job.trainedAt
+                  : linked || job.trainedAt
                   ? 'Retrain concept'
                   : 'Train concept'}
               </button>
@@ -776,7 +798,7 @@ export default function TagConceptEditor({
               <button
                 type="button"
                 className="ts-btn primary"
-                disabled={busy || !count || (!positive && !canReview)}
+                disabled={busy || (positive ? !canChooseOthers : !canReview)}
                 onClick={() => go(positive ? 'others' : 'review')}
               >
                 {positive ? 'Choose non-matches' : 'Review training'} →

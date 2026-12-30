@@ -27,14 +27,15 @@ const tagConceptCommand = "train-tag-concept"
 var conceptWrites sync.Mutex
 
 type TagConcept struct {
-	Selection *ConceptSelection  `json:"selection,omitempty"`
-	TrainedAt string             `json:"trainedAt,omitempty"`
-	JobID     string             `json:"jobId,omitempty"`
-	State     *jobqueue.JobState `json:"state,omitempty"`
-	Error     string             `json:"error,omitempty"`
-	Logs      []string           `json:"logs,omitempty"`
-	Done      int                `json:"done,omitempty"`
-	Total     int                `json:"total,omitempty"`
+	Selection    *ConceptSelection  `json:"selection,omitempty"`
+	BaseExamples bool               `json:"baseExamples,omitempty"`
+	TrainedAt    string             `json:"trainedAt,omitempty"`
+	JobID        string             `json:"jobId,omitempty"`
+	State        *jobqueue.JobState `json:"state,omitempty"`
+	Error        string             `json:"error,omitempty"`
+	Logs         []string           `json:"logs,omitempty"`
+	Done         int                `json:"done,omitempty"`
+	Total        int                `json:"total,omitempty"`
 }
 
 type conceptFiles struct{ selection, model string }
@@ -77,6 +78,7 @@ func (files conceptFiles) read(q *jobqueue.Queue) (TagConcept, error) {
 	if status.Selection == nil {
 		return status, errors.New("missing saved selection")
 	}
+	status.BaseExamples = strings.HasPrefix(filepath.Base(files.selection), "script-")
 	if info, e := os.Stat(files.model); e == nil {
 		status.TrainedAt = info.ModTime().UTC().Format(time.RFC3339)
 	} else if !errors.Is(e, os.ErrNotExist) {
@@ -98,6 +100,15 @@ func TagConceptStatus(ctx context.Context, q *jobqueue.Queue, mode, label string
 		return TagConcept{}, err
 	}
 	status, err := files.read(q)
+	if err == nil && mode == "video" && status.Selection == nil {
+		source, ok, e := lookupScriptConcept(ctx, q, label, true)
+		if e != nil {
+			return TagConcept{}, e
+		}
+		if ok {
+			status, err = source.files.read(q)
+		}
+	}
 	if err == nil && status.Selection != nil && !conceptBusy(status) {
 		status.Selection.Negatives, err = currentConceptNegatives(ctx, q.Db, label, status.Selection.Negatives)
 	}
@@ -138,6 +149,19 @@ func (files conceptFiles) checkPhrase(mode, phrase string) error {
 }
 
 func QueueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel ConceptSelection) (TagConcept, error) {
+	if mode == "video" {
+		source, ok, err := lookupScriptConcept(ctx, q, sel.Label, true)
+		if err != nil {
+			return TagConcept{}, err
+		}
+		if ok {
+			status, err := source.files.read(q)
+			if err != nil {
+				return TagConcept{}, err
+			}
+			return source.queueLinked(ctx, q, sel, status.JobID)
+		}
+	}
 	return queueTagConcept(ctx, q, mode, sel, "")
 }
 
@@ -260,7 +284,7 @@ func runTagConcept(ctx context.Context, j *jobqueue.Job, q *jobqueue.Queue, log 
 	var files conceptFiles
 	var err error
 	if script {
-		source, err = findScriptConcept(ctx, q.Db, j.Input)
+		source, err = findScriptConcept(ctx, q, j.Input)
 		files = source.files
 	} else {
 		files, err = tagConceptFiles(ctx, q.Db, mode, j.Input)

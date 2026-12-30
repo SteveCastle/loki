@@ -63,7 +63,7 @@ func TestScriptConceptPalette(t *testing.T) {
 	if got := list(); len(got) != 1 || got[0].Label != phrase || got[0].Busy {
 		t.Fatal(got)
 	}
-	source, err := findScriptConcept(ctx, db, phrase)
+	source, err := findScriptConcept(ctx, q, phrase)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,9 +129,42 @@ func TestScriptConceptPalette(t *testing.T) {
 	if _, origin, latest, err := source.readExamples(); err != nil || origin != original || latest == current {
 		t.Fatal("lost original training features", err)
 	}
-	updated, err := AddConceptExamples(ctx, q, "video", phrase, true, []ConceptSample{sample})
-	if err != nil || len(updated.Selection.Negatives) != 0 || len(updated.Selection.Positives) != 1 {
+	// Link the script to a different tag while keeping the original phrase and feedback.
+	sel.Label = "p"
+	linked, err := json.Marshal(TagConcept{Selection: sel, JobID: j.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = saveConceptFile(source.files.selection, linked); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); len(got) != 1 || got[0].Label != "p" || got[0].Phrase != phrase {
+		t.Fatal(got)
+	}
+	status, err := TagConceptStatus(ctx, q, "video", "p")
+	if err != nil || !status.BaseExamples || status.TrainedAt == "" || len(status.Selection.Negatives) != 1 {
+		t.Fatal(status, err)
+	}
+	updated, err := AddConceptExamples(ctx, q, "video", "p", true, []ConceptSample{sample})
+	if err != nil || updated.Selection.Label != "p" || len(updated.Selection.Negatives) != 0 || len(updated.Selection.Positives) != 1 {
 		t.Fatal("reclassification failed", err)
+	}
+	j, err = q.ClaimJob()
+	if err != nil || j == nil || j.Input != "p" || j.ID != updated.JobID {
+		t.Fatal(j, err)
+	}
+	if err = q.CompleteJob(j.ID); err != nil {
+		t.Fatal(err)
+	}
+	edited := *updated.Selection
+	edited.Positives = []ConceptSample{conceptSample("dog.MP4", "p", 1.5, true)}
+	req, err := QueueTagConcept(ctx, q, "video", edited)
+	if err != nil || !req.BaseExamples || len(list()) != 1 {
+		t.Fatal(req, err)
+	}
+	tagged, err := resolveConceptSamples(ctx, db, "video", edited.Label, false, edited.Positives, nil, true)
+	if err != nil || len(tagged) != 1 || !tagged[0].Positive {
+		t.Fatal(tagged, err)
 	}
 	if err := os.WriteFile(archivePath, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)

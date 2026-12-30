@@ -265,6 +265,63 @@ it('plays GIF photos from the MP4 thumbnail returned by the server', async () =>
   );
 });
 
+it.each([true, false])(
+  'extends original clips with only one class (matching: %s)',
+  async (positive) => {
+    mockStatus.mockResolvedValue({
+      baseExamples: true,
+      selection: {
+        ...previous,
+        positives: positive ? previous.positives : [],
+        negatives: [],
+        temporal: positive,
+      },
+    });
+    setup();
+    click(/Train concept/);
+    const notice = await screen.findByText(/keeps its original training clips/);
+    expect(notice.textContent).toContain(previous.phrase);
+    click(/Choose non-matches/);
+    const candidate = await screen.findByRole('button', {
+      name: 'other.mp4 at 0:02.500',
+    });
+    expect(
+      mockCandidates.mock.calls.some(([, , , options]) => options.random)
+    ).toBe(false);
+    if (!positive) {
+      expect(
+        (
+          screen.getByRole('button', {
+            name: /Review training/,
+          }) as HTMLButtonElement
+        ).disabled
+      ).toBe(true);
+      fireEvent.click(candidate);
+    }
+    click(/Review training/);
+    expect(
+      (screen.getByLabelText('Search phrase') as HTMLInputElement).readOnly
+    ).toBe(true);
+    const temporal = screen.getByLabelText(
+      'Learn motion over time'
+    ) as HTMLInputElement;
+    expect(temporal.disabled).toBe(true);
+    expect(temporal.checked).toBe(positive);
+    click('Retrain concept');
+    await screen.findByText('Training queued');
+    expect(mockTrain).toHaveBeenCalledWith(
+      'video',
+      {
+        ...previous,
+        positives: positive ? previous.positives : [],
+        negatives: positive ? [] : [example(false, 2)],
+        temporal: positive,
+      },
+      token
+    );
+  }
+);
+
 it('can revise a previous run, polls its progress and returns to training after completion', async () => {
   mockStatus
     .mockResolvedValueOnce({

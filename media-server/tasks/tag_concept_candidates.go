@@ -337,8 +337,8 @@ func resolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, 
 	if err != nil {
 		return nil, err
 	}
-	if script {
-		if len(positives)+len(negatives) > 0 || len(additions) == 0 {
+	if script && !all && len(positives)+len(negatives) == 0 {
+		if len(additions) == 0 {
 			return nil, errors.New("invalid script feedback selection")
 		}
 		return additions, nil
@@ -381,6 +381,10 @@ func resolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, 
 		out = slices.DeleteFunc(out, overridden)
 	}
 	out = append(append(out, neg...), additions...)
+	// A linked script supplies both classes from its verified archive.
+	if script {
+		return out, nil
+	}
 	positive := 0
 	for _, s := range out {
 		if s.Positive {

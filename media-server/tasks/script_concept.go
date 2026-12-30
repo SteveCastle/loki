@@ -48,19 +48,41 @@ func scriptSource(ctx context.Context, db *sql.DB, m videoConcept) (scriptConcep
 	return scriptConcept{scoped, m.Models.Temporal.valid(4096), examples, m.Concept}, true, nil
 }
 
-func findScriptConcept(ctx context.Context, db *sql.DB, phrase string) (scriptConcept, error) {
+// A script selection is keyed by library and original phrase. A different
+// label links it to a library tag without copying or renaming the classifier.
+func (s scriptConcept) label(status TagConcept) string {
+	if status.Selection != nil && status.Selection.Phrase == s.phrase && status.Selection.Label != "" {
+		return status.Selection.Label
+	}
+	return s.phrase
+}
+
+func lookupScriptConcept(ctx context.Context, q *jobqueue.Queue, label string, linkedOnly bool) (scriptConcept, bool, error) {
 	for _, m := range loadVideoConcepts(conceptDirectory("video")) {
-		if m.Concept == phrase {
-			source, ok, err := scriptSource(ctx, db, m)
-			if err != nil {
-				return scriptConcept{}, err
-			}
-			if ok {
-				return source, nil
-			}
+		source, ok, err := scriptSource(ctx, q.Db, m)
+		if err != nil {
+			return scriptConcept{}, false, err
+		}
+		if !ok {
+			continue
+		}
+		status, err := source.files.read(q)
+		if err != nil {
+			return scriptConcept{}, false, err
+		}
+		if source.label(status) == label && (!linkedOnly || label != source.phrase) {
+			return source, true, nil
 		}
 	}
-	return scriptConcept{}, errors.New("choose an existing trained concept in this library")
+	return scriptConcept{}, false, nil
+}
+
+func findScriptConcept(ctx context.Context, q *jobqueue.Queue, label string) (scriptConcept, error) {
+	source, ok, err := lookupScriptConcept(ctx, q, label, false)
+	if err == nil && !ok {
+		err = errors.New("choose an existing trained concept in this library")
+	}
+	return source, err
 }
 
 func (s scriptConcept) add(ctx context.Context, q *jobqueue.Queue, positive bool, items []ConceptSample) (TagConcept, error) {
@@ -71,13 +93,17 @@ func (s scriptConcept) add(ctx context.Context, q *jobqueue.Queue, positive bool
 	if conceptBusy(old) {
 		return TagConcept{}, errors.New("this concept is already queued or training")
 	}
-	sel := ConceptSelection{Label: s.phrase, Phrase: s.phrase, Temporal: s.temporal}
+	sel := ConceptSelection{Label: s.label(old), Phrase: s.phrase, Temporal: s.temporal}
 	if old.Selection != nil {
+		sel.All = old.Selection.All
 		sel.Positives = old.Selection.Positives
 		sel.Negatives = old.Selection.Negatives
 	}
 	if err := mergeConceptExamples(ctx, q.Db, "video", &sel, positive, items); err != nil {
 		return TagConcept{}, err
+	}
+	if sel.Label != s.phrase {
+		return s.queueLinked(ctx, q, sel, old.JobID)
 	}
 	// A phrase may also be a real tag. Script feedback never depends on
 	// a matching assignment or on the contents of that tag.
@@ -86,6 +112,22 @@ func (s scriptConcept) add(ctx context.Context, q *jobqueue.Queue, positive bool
 		sel.Positives[i].Tag = ""
 	}
 	return s.files.enqueue(q, "video", sel, old.JobID, 0, true)
+}
+
+func (s scriptConcept) queueLinked(ctx context.Context, q *jobqueue.Queue, sel ConceptSelection, expectedID string) (TagConcept, error) {
+	if sel.Phrase != s.phrase || sel.Temporal != s.temporal {
+		return TagConcept{}, errors.New("keep the linked concept's original phrase and motion setting")
+	}
+	before := len(sel.Negatives)
+	neg, err := currentConceptNegatives(ctx, q.Db, sel.Label, sel.Negatives)
+	if err != nil {
+		return TagConcept{}, err
+	}
+	sel.Negatives = neg
+	if !sel.All && len(sel.Positives)+len(neg) == 0 {
+		return TagConcept{}, errors.New("select at least one additional example")
+	}
+	return s.files.enqueue(q, "video", sel, expectedID, before-len(neg), true)
 }
 
 func (s scriptConcept) readExamples() ([]conceptExample, string, string, error) {
