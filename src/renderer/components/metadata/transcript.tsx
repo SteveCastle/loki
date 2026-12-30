@@ -1,19 +1,30 @@
 import { useRef, useContext, useState, useMemo, useEffect } from 'react';
 import { useSelector } from '@xstate/react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { transcript as transcriptApi } from '../../platform';
+import {
+  findSubtitle,
+  invoke,
+  isElectron,
+  transcript as transcriptApi,
+} from '../../platform';
 
 import { GlobalStateContext } from '../../state';
 import filter from '../../filter';
-import { VttCue } from 'main/parse-vtt';
-import { Cue, convertVTTTimestampToSeconds } from './cue';
+import type { VttCue } from 'main/parse-vtt';
+import type { Metadata } from 'main/metadata';
+import { Cue } from './cue';
+import {
+  convertVTTTimestampToSeconds,
+  hasTiming,
+  parseTimedTranscript,
+} from './timed-transcript';
 import GenerateTranscript from './generate-transcript';
 import './transcript.css';
 import Skeleton, { SkeletonTheme } from 'react-loading-skeleton';
 
 /** Format a number of seconds as a WebVTT timestamp (HH:MM:SS.mmm). */
 function secondsToVttTimestamp(seconds: number): string {
-  const s = Math.max(0, seconds);
+  const s = Math.round(Math.max(0, seconds) * 1000) / 1000;
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   const sec = s - h * 3600 - m * 60;
@@ -24,10 +35,21 @@ function secondsToVttTimestamp(seconds: number): string {
 
 const INSERT_LEAD_LAG_SECONDS = 2;
 
-const loadTranscript = (path: string) => async () => {
-  const transcript = await transcriptApi.loadTranscript(path);
-  return transcript as VttCue[];
-};
+async function loadSidecar(path: string) {
+  const cues: VttCue[] | null = await transcriptApi
+    .loadTranscript(path)
+    .catch(() => null);
+  if (cues?.some((cue) => cue.text.trim()) && cues.every(hasTiming)) {
+    // Only this loader returns the same cue indices used by the editor.
+    return { cues, editable: true };
+  }
+  const subtitle = await findSubtitle(path).catch(() => null);
+  if (subtitle) {
+    const parsed = parseTimedTranscript(subtitle.content);
+    if (parsed.length) return { cues: parsed, editable: false };
+  }
+  return null;
+}
 
 export default function Transcript() {
   const { libraryService } = useContext(GlobalStateContext);
@@ -58,14 +80,28 @@ export default function Transcript() {
   const item = library[cursor];
   const path = item?.path;
 
-  // Job checking removed - transcript jobs now handled by external job runner service
-  const transcriptJobs: any[] = [];
-
-  const { data: transcript } = useQuery({
+  const local = isElectron && !!path && !path.startsWith('s3://');
+  const sidecar = useQuery({
     queryKey: ['transcript', path],
-    queryFn: loadTranscript(path),
-    enabled: !!path,
+    queryFn: () => loadSidecar(path),
+    enabled: local,
   });
+  // Web and remote files use the library copy. Share the metadata panel's
+  // cache and avoid a second read when an editable sidecar is available.
+  const fallback = !local || (!sidecar.isLoading && !sidecar.data);
+  const metadata = useQuery<Metadata, Error>({
+    queryKey: ['file-metadata', path],
+    queryFn: async () =>
+      (await invoke('load-file-metadata', [path])) || { path, tags: '' },
+    enabled: !!path && fallback,
+    retry: false,
+  });
+  const stored = fallback ? metadata.data?.transcript || '' : '';
+  const transcript = useMemo(
+    () => sidecar.data?.cues ?? parseTimedTranscript(stored),
+    [sidecar.data, stored]
+  );
+  const readOnly = !sidecar.data?.editable;
 
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -85,7 +121,7 @@ export default function Transcript() {
   );
 
   const matches = useMemo<number[]>(() => {
-    if (!searchQuery || !transcript) return [];
+    if (!searchQuery) return [];
     const q = searchQuery.toLowerCase();
     const out: number[] = [];
     for (let i = 0; i < transcript.length; i++) {
@@ -98,7 +134,7 @@ export default function Transcript() {
   // start from the first hit.
   useEffect(() => {
     setMatchIndex(0);
-  }, [searchQuery]);
+  }, [searchQuery, transcript]);
 
   const currentMatchCueIndex = matches[matchIndex];
 
@@ -148,7 +184,7 @@ export default function Transcript() {
       `[data-cue-index="${currentMatchCueIndex}"]`
     ) as HTMLElement | null;
     if (el) scrollCueToVisibleTop(el);
-  }, [currentMatchCueIndex, searchQuery]);
+  }, [currentMatchCueIndex, searchQuery, transcript]);
 
   // Jump back to the cue at the current playback time. The active cue
   // already carries the .active class (the Cue computes it), so target
@@ -189,7 +225,7 @@ export default function Transcript() {
   };
 
   const handleInsertAtCurrentTime = async () => {
-    if (!path) return;
+    if (!path || readOnly) return;
     const startSeconds = Math.max(0, actualVideoTime - INSERT_LEAD_LAG_SECONDS);
     const endSeconds = actualVideoTime + INSERT_LEAD_LAG_SECONDS;
     const startTime = secondsToVttTimestamp(startSeconds);
@@ -223,9 +259,7 @@ export default function Transcript() {
     }
   }
 
-  console.log('transcriptJobs', transcriptJobs);
-
-  if (transcriptJobs.length > 0) {
+  if ((local && sidecar.isLoading) || (fallback && metadata.isLoading)) {
     return (
       <div className="transcript-loader">
         <div className="transcript-loader-inner">
@@ -236,7 +270,27 @@ export default function Transcript() {
       </div>
     );
   }
-  if (!transcript) {
+  if (!transcript.length && fallback && metadata.isError) {
+    return (
+      <div className="transcript-source" role="alert">
+        Could not read the library transcript.{' '}
+        <button type="button" onClick={() => metadata.refetch()}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+  if (!transcript.length && stored.trim()) {
+    return (
+      <div className="Transcript">
+        <div className="transcript-source">
+          Library transcript · Read-only · No usable timestamps
+        </div>
+        <div className="text-display">{stored}</div>
+      </div>
+    );
+  }
+  if (!transcript.length) {
     return (
       <GenerateTranscript
         path={path}
@@ -306,29 +360,42 @@ export default function Transcript() {
           ◉
         </button>
       </div>
-      {/* Top action bar with regenerate + insert buttons when transcript exists */}
-      <div className="transcript-actions">
-        <button
-          type="button"
-          className="transcript-insert-btn"
-          onClick={handleInsertAtCurrentTime}
-          title={`Insert a new cue at the current time (±${INSERT_LEAD_LAG_SECONDS}s)`}
-        >
-          + Insert at {secondsToVttTimestamp(actualVideoTime || 0)}
-        </button>
-        <GenerateTranscript
-          path={path}
-          label={'Regenerate Transcript'}
-          variant="inline"
-        />
-      </div>
+      {readOnly ? (
+        <div className="transcript-source">
+          {sidecar.data ? 'Subtitle file' : 'Library transcript'} · Read-only
+          {local && !sidecar.data && (
+            <>
+              {' '}
+              · To restore a missing .vtt file, index this video with Video →
+              Options → Speech only.
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="transcript-actions">
+          <button
+            type="button"
+            className="transcript-insert-btn"
+            onClick={handleInsertAtCurrentTime}
+            title={`Insert a new cue at the current time (±${INSERT_LEAD_LAG_SECONDS}s)`}
+          >
+            + Insert at {secondsToVttTimestamp(actualVideoTime || 0)}
+          </button>
+          <GenerateTranscript
+            path={path}
+            label={'Regenerate Transcript'}
+            variant="inline"
+          />
+        </div>
+      )}
       <ul>
-        {transcript?.map((cue, index) => (
+        {transcript.map((cue, index) => (
           <Cue
             cue={cue}
             cueIndex={index}
             mediaPath={path}
-            key={cue.startTime}
+            key={`${path}-${readOnly}-${cue.startTime}-${index}`}
+            readOnly={readOnly}
             setScrollTop={setScrollTop}
             followVideoTime={followTranscript}
             searchQuery={searchQuery}

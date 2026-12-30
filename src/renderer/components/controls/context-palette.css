@@ -211,8 +211,15 @@
   border-block: 1px solid var(--ctx-hairline);
 }
 
-.video-transcript-mode {
+.video-transcript-mode .capture-language {
   margin-top: 0;
+}
+
+.video-transcript-hint {
+  margin: 3px 0 0 22px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ctx-muted, #adbab8);
 }
 
 .video-moments .mode-opt {

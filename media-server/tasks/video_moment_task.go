@@ -556,6 +556,10 @@ func videoEmbedTask(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mutex) error {
 			break
 		}
 	}
+	if withSpeech && !clearOnly {
+		logf(fmt.Sprintf("Speech: %d transcribed, %d database copies saved, %d VTT files saved, %d sidecar failures, %d differing database copies preserved",
+			speech.generated, speech.savedDB, speech.savedVTT, speech.sidecarFailures, speech.conflicts))
+	}
 	logf(fmt.Sprintf("Video Embedding: %d processed, %d skipped, %d failed", processed, skipped, failed))
 	if firstErr != nil {
 		return fail(fmt.Errorf("video index incomplete: %w", firstErr))

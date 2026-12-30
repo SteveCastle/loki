@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 // Increment the version for incompatible changes to cue parsing or encoding.
@@ -20,6 +21,46 @@ func ReadTranscriptSource(ctx context.Context, db *sql.DB, path string) (string,
 	var text string
 	err := db.QueryRowContext(ctx, "SELECT coalesce(transcript,'') FROM media WHERE path=?", path).Scan(&text)
 	return text, err
+}
+
+// StoreMissingTranscript fills an empty library copy, preserving any existing
+// index of this exact text. The video_transcript_changed trigger normally
+// invalidates all cues on UPDATE. Move a matching row out of its scope only
+// inside this transaction. Readers never see the temporary key.
+func StoreMissingTranscript(ctx context.Context, db *sql.DB, path, previous, text string) error {
+	if strings.TrimSpace(previous) != "" || strings.TrimSpace(text) == "" {
+		return errors.New("expected a missing library transcript and nonempty captions")
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	digest := sha256.Sum256([]byte(text))
+	var id int64
+	err = tx.QueryRowContext(ctx, `UPDATE video_transcript_state
+ SET media_path=hex(randomblob(16)) WHERE media_path=? AND digest=? RETURNING id`, path, digest[:]).Scan(&id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	preserve := err == nil
+	result, err := tx.ExecContext(ctx, "UPDATE media SET transcript=? WHERE path=? AND coalesce(transcript,'')=?", text, path, previous)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("media or transcript changed during transcription, rerun indexing")
+	}
+	if preserve {
+		if _, err := tx.ExecContext(ctx, "UPDATE video_transcript_state SET media_path=? WHERE id=?", path, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func ClearTranscriptMoments(ctx context.Context, db *sql.DB, path string) error {

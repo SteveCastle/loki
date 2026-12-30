@@ -138,11 +138,14 @@ const loadFileMetaData =
   (db: Database) =>
   async (_: IpcMainInvokeEvent, args: FileMetadataInput): Promise<Metadata> => {
     const [filePath] = args;
-    const absolutePath = path.resolve(filePath);
-    let stats;
-    try {
-      stats = await stat(absolutePath);
-    } catch (e) {
+    const remote = filePath.startsWith('s3://');
+    const absolutePath = remote ? filePath : path.resolve(filePath);
+    const media = await db.get(
+      'SELECT description, transcript, hash FROM media WHERE path = ?',
+      [absolutePath]
+    );
+    const stats = remote ? null : await stat(absolutePath).catch(() => null);
+    if (!stats) {
       return {
         fileMetadata: {
           size: '0 Bytes',
@@ -150,16 +153,14 @@ const loadFileMetaData =
           height: 0,
           width: 0,
         },
-        hash: '',
+        description: media?.description,
+        transcript: media?.transcript,
+        hash: media?.hash ?? '',
       };
     }
     // load json from same path as file with .json appended
     const jsonPath = absolutePath + '.json';
     const extendedMetadata: ExtendedMetadata = await getExtendedMetadata(jsonPath);
-
-    const media = await db.get('SELECT * FROM media WHERE path = ?', [
-      absolutePath,
-    ]);
 
     // Get media dimensions using ffprobe, and whatever an AI generator
     // wrote into the file, side by side.

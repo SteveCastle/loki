@@ -117,8 +117,8 @@ func TestVideoTranscriptGeneration(t *testing.T) {
 		t.Fatalf("stored VTT: %q %v", got, err)
 	}
 	file := media.VttSidecarCandidates(path)[0]
-	if err := writeNewVTT(path, "unexpected replacement"); err != nil {
-		t.Fatal(err)
+	if written, err := writeNewVTT(path, "unexpected replacement"); err == nil || written {
+		t.Fatal("existing file must be preserved and reported")
 	}
 	if got, err := os.ReadFile(file); err != nil || string(got) != testMomentVTT {
 		t.Fatalf("sidecar: %q %v", got, err)
@@ -222,5 +222,82 @@ func TestVideoTranscriptWhisperInstalled(t *testing.T) {
 	sideText, err := os.ReadFile(media.VttSidecarCandidates(path)[0])
 	if err != nil || string(sideText) != dbText {
 		t.Fatalf("VTT sidecar mismatch: %v", err)
+	}
+}
+
+func TestVideoTranscriptRepairExistingIndex(t *testing.T) {
+	for _, missing := range []string{"library", "sidecar"} {
+		t.Run(missing, func(t *testing.T) {
+			s, path := testTranscriptIndex(t)
+			ctx := t.Context()
+			db := s.q.Db
+			side := media.VttSidecarCandidates(path)
+			sideIdx := 0
+			if missing == "library" {
+				sideIdx = 1
+				if err := os.WriteFile(side[sideIdx], []byte(testMomentVTT), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := db.Exec("UPDATE media SET transcript=? WHERE path=?", testMomentVTT, path); err != nil {
+				t.Fatal(err)
+			}
+			cues := parseTranscript(testMomentVTT)
+			cues[0].Vector = []float32{1, 0}
+			if err := media.SaveTranscriptMoments(ctx, db, path, testMomentVTT, cues); err != nil {
+				t.Fatal(err)
+			}
+			s.embed = func(context.Context, string) ([]media.TranscriptMoment, error) {
+				t.Fatal("unexpected re-embedding")
+				return nil, nil
+			}
+			for i := 0; i < 2; i++ {
+				if changed, err := s.index(ctx, path, false, false); err != nil || changed != (i == 0) {
+					t.Fatalf("repair %d: changed %v, %v", i, changed, err)
+				}
+			}
+			if stored, err := media.ReadTranscriptSource(ctx, db, path); err != nil || stored != testMomentVTT {
+				t.Fatalf("library: %q %v", stored, err)
+			}
+			if missing == "library" {
+				if _, err := os.Stat(side[0]); !os.IsNotExist(err) {
+					t.Fatal("created a duplicate sidecar")
+				}
+				if s.savedDB != 1 || s.savedVTT != 0 {
+					t.Fatal("bad import counts")
+				}
+			} else if s.savedVTT != 1 || s.savedDB != 0 {
+				t.Fatal("bad export counts")
+			}
+			if data, err := os.ReadFile(side[sideIdx]); err != nil || string(data) != testMomentVTT {
+				t.Fatalf("sidecar %q %v", data, err)
+			}
+		})
+	}
+}
+
+func TestVideoTranscriptSavedBeforeEmbeddingFailure(t *testing.T) {
+	s, path := testTranscriptIndex(t)
+	ctx := t.Context()
+	s.generate = func(context.Context, string) (string, error) { return testMomentVTT, nil }
+	s.embed = func(context.Context, string) ([]media.TranscriptMoment, error) { return nil, os.ErrInvalid }
+	if _, err := s.index(ctx, path, false, false); err == nil {
+		t.Fatal("expected embedding failure")
+	}
+	if s.generated != 1 || s.savedDB != 1 || s.savedVTT != 1 {
+		t.Fatal("transcript was not saved")
+	}
+	if got, err := media.ReadTranscriptSource(ctx, s.q.Db, path); err != nil || got != testMomentVTT {
+		t.Fatal("database copy missing")
+	}
+	if data, err := os.ReadFile(media.VttSidecarCandidates(path)[0]); err != nil || string(data) != testMomentVTT {
+		t.Fatal("sidecar copy missing")
+	}
+}
+
+func TestVideoTranscriptSidecarClockConversion(t *testing.T) {
+	input := "1\r\n00:00:01,100 --> 00:02:05,200\r\nHello, 123\r\n"
+	want := "WEBVTT\n\n1\n00:00:01.100 --> 00:02:05.200\nHello, 123\n"
+	if got := sidecarVTT(input); got != want {
+		t.Fatalf("VTT was %q", got)
 	}
 }

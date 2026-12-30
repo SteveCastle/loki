@@ -783,6 +783,16 @@ export function ToastSystem() {
         refreshThumbnails(job.output_files);
       }
 
+      // Speech indexing can backfill either the library or a .vtt file.
+      // A partial job may already have restored earlier items.
+      if (
+        job.command === 'video-embed' &&
+        ['completed', 'cancelled', 'error'].includes(job.state)
+      ) {
+        queryClient.invalidateQueries(['file-metadata']);
+        queryClient.invalidateQueries(['transcript']);
+      }
+
       // Handle job completion
       if (job.state === 'completed') {
         // Completed
@@ -917,11 +927,13 @@ export function ToastSystem() {
           // is unchanged, so no preview reload or announcement.
           const paths = parseMediaChange('updated', event.data)?.paths ?? [];
           if (paths.length > 0) {
-            queryClient.invalidateQueries({
-              queryKey: ['file-metadata'],
-              predicate: (q) =>
-                paths.some((p) => samePath(p, q.queryKey[1] as string)),
-            });
+            for (const key of ['file-metadata', 'transcript']) {
+              queryClient.invalidateQueries({
+                queryKey: [key],
+                predicate: (q) =>
+                  paths.some((p) => samePath(p, q.queryKey[1] as string)),
+              });
+            }
           }
           break;
         }

@@ -6,6 +6,37 @@ import (
 	"testing"
 )
 
+func TestStoreMissingTranscriptPreservesOnlyMatchingCues(t *testing.T) {
+	ctx := t.Context()
+	db := newPeopleDB(t)
+	if err := InitializeSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	const path = "example.mp4"
+	if _, err := db.Exec("INSERT INTO media(path,transcript) VALUES(?,NULL)", path); err != nil {
+		t.Fatal(err)
+	}
+	cues := []TranscriptMoment{{StartMS: 0, EndMS: 1200, Text: "original", Vector: []float32{1, 0}}}
+	if err := SaveTranscriptMoments(ctx, db, path, "original", cues); err != nil {
+		t.Fatal(err)
+	}
+	// A changed value since the initial read must roll back the entire
+	// transaction, including the temporary move of the index.
+	if err := StoreMissingTranscript(ctx, db, path, " ", "original"); err == nil {
+		t.Fatal("accepted stale read")
+	}
+	if ok, err := TranscriptIndexed(ctx, db, path, "original"); err != nil || !ok {
+		t.Fatalf("lost index after conflict: %v", err)
+	}
+	if err := StoreMissingTranscript(ctx, db, path, "", "new captions"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM video_transcript_embedding").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("stale cues after import: %d %v", n, err)
+	}
+}
+
 func TestTranscriptIndexLifecycle(t *testing.T) {
 	ctx := t.Context()
 	db := newPeopleDB(t)

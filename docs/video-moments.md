@@ -31,7 +31,8 @@ Publication takes effect on the next search. The base encoder stays frozen. Mode
 ## Speech and previews
 
 - Speech uses the same local Clipstral text encoder as motion search. The server embeds each timed caption, preferring an edited local WebVTT sidecar over the library copy. Rerun indexing after editing sidecars. Unchanged captions are skipped.
-- Enable **Generate missing transcripts** to run local Faster-Whisper on videos without captions. Existing untimed text is preserved and skipped. Generated transcripts are saved in the library, with a new VTT sidecar where possible. Clearing the speech index keeps the subtitles.
+- Choose **Video → Options → Include → Speech only** and start indexing to repair missing transcript copies without processing visual tracks. This also works when the speech vectors are already current. Local videos with a timed transcript in only one place get the missing library or WebVTT copy. A conflicting library value and existing subtitle files are preserved. The timed sidecar takes precedence in local search. The transcript panel can display and seek through the library copy when a sidecar is unavailable. Library copies are read-only.
+- Enable **Generate missing transcripts** to run local Faster-Whisper on videos without captions. Timed speech is saved in the library before embedding and in a new local VTT file beside the source. A failed file write is logged and can be retried by indexing again. Remote S3 sources keep generated captions in the library. Existing untimed text is preserved. Clearing the speech index keeps the subtitles.
 - Hover over a speech result to read the matching phrase. Combined text search favors visual and speech hits at the same point in the same video. Playback starts at the beginning of the matching phrase.
 
 ### Video thumbnails

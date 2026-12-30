@@ -5,11 +5,14 @@ import { transcript } from '../../platform';
 import { GlobalStateContext } from '../../state';
 import { VttCue } from 'main/parse-vtt';
 import { uniqueId } from 'xstate/lib/utils';
+import { convertVTTTimestampToSeconds } from './timed-transcript';
+export { convertVTTTimestampToSeconds };
 
 type Props = {
   cue: VttCue;
   cueIndex: number;
   mediaPath: string;
+  readOnly?: boolean;
   setScrollTop: (scrollTop: number) => void;
   followVideoTime?: boolean;
   /** Substring to highlight within the cue text. Empty string disables. */
@@ -60,11 +63,6 @@ function highlightMatches(
   return <>{parts}</>;
 }
 
-export function convertVTTTimestampToSeconds(timestamp: string) {
-  const [minutes, seconds] = timestamp.split(':');
-  return parseInt(minutes) * 60 + parseFloat(seconds);
-}
-
 function usePrevious<T>(value: T): T {
   // The ref object is a generic container whose current property is mutable ...
   // ... and can hold any value, similar to an instance property on a class
@@ -81,6 +79,7 @@ export function Cue({
   cue,
   cueIndex,
   mediaPath,
+  readOnly = false,
   setScrollTop,
   followVideoTime = false,
   searchQuery = '',
@@ -94,7 +93,7 @@ export function Cue({
     (state) => state.context.videoPlayer
   );
 
-  const [isEditing, setIsEditing] = useState(autoEdit);
+  const [isEditing, setIsEditing] = useState(autoEdit && !readOnly);
   const [editStartTime, setEditStartTime] = useState(cue.startTime);
   const [editEndTime, setEditEndTime] = useState(cue.endTime);
   const [editText, setEditText] = useState(cue.text);
@@ -126,7 +125,7 @@ export function Cue({
   }, [isEditing]);
 
   const handleSave = async () => {
-    if (isSaving) return;
+    if (isSaving || readOnly) return;
 
     setIsSaving(true);
     try {
@@ -158,7 +157,7 @@ export function Cue({
 
   const handleDelete = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (isDeleting) return;
+    if (isDeleting || readOnly) return;
     setIsDeleting(true);
     try {
       await transcript.deleteTranscriptCue({ mediaPath, cueIndex });
@@ -170,6 +169,10 @@ export function Cue({
   };
 
   const handleDoubleClick = () => {
+    if (isEditing || readOnly) return;
+    setEditStartTime(cue.startTime);
+    setEditEndTime(cue.endTime);
+    setEditText(cue.text);
     setIsEditing(true);
   };
 
@@ -231,7 +234,7 @@ export function Cue({
       <div
         className="cue"
         onClick={handleCueClick}
-        onDoubleClick={handleDoubleClick}
+        onDoubleClick={readOnly ? undefined : handleDoubleClick}
       >
         <div className="cue-header">
           <div className="timestamps">
@@ -310,7 +313,7 @@ export function Cue({
           )}
         </div>
       </div>
-      {!isEditing && (
+      {!isEditing && !readOnly && (
         <>
           <button
             type="button"

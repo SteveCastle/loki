@@ -85,8 +85,7 @@ function emitMedia(type: string, payload: any) {
   });
 }
 
-function renderToasts() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderToasts(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
     <QueryClientProvider client={client}>
       <ToastSystem />
@@ -99,6 +98,31 @@ describe('job results', () => {
     streamHandler = null;
     mockSend.mockClear();
     mockOpenInNewWindow.mockClear();
+  });
+
+  it('refreshes sidecars and metadata only for the announced paths', () => {
+    const client = new QueryClient();
+    renderToasts(client);
+    const keys = ['transcript', 'file-metadata'];
+    for (const key of keys) {
+      client.setQueryData([key, 'C:/media/file.mp4'], {});
+      client.setQueryData([key, 'C:/media/other.mp4'], {});
+    }
+    emitMedia('metadata-updated', { paths: ['c:\\media\\file.mp4'] });
+    for (const key of keys) {
+      expect(client.getQueryState([key, 'C:/media/file.mp4'])?.isInvalidated).toBe(true);
+      expect(client.getQueryState([key, 'C:/media/other.mp4'])?.isInvalidated).toBe(false);
+    }
+  });
+
+  it.each(['completed', 'error', 'cancelled'])('refreshes transcript sources after a %s video index job', (state) => {
+    const client = new QueryClient();
+    renderToasts(client);
+    client.setQueryData(['transcript', 'film.mp4'], null);
+    client.setQueryData(['file-metadata', 'film.mp4'], {});
+    emitJob('update', { ...job, command: 'video-embed', state });
+    expect(client.getQueryState(['transcript', 'film.mp4'])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(['file-metadata', 'film.mp4'])?.isInvalidated).toBe(true);
   });
 
   it('refreshes only successful thumbnails on a terminal job update', () => {

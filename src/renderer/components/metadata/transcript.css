@@ -125,6 +125,13 @@
   border-color: rgba(255, 215, 0, 0.55);
 }
 
+.transcript-source {
+  color: #a6b5c6;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  padding: 0.25rem 0 0.6rem;
+}
+
 /* Actions bar at top for regenerate/generate + insert */
 .transcript-actions {
   display: flex;

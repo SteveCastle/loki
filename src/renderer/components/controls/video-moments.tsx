@@ -228,17 +228,21 @@ export default function VideoMoments({
             />
           </div>
           {speech && (
-            <label
-              className="capture-language video-transcript-mode"
-              title="Existing transcripts are used automatically. Enable this to transcribe videos without one."
-            >
-              <input
-                type="checkbox"
-                checked={generate}
-                onChange={(e) => setGenerate(e.target.checked)}
-              />
-              Generate missing transcripts
-            </label>
+            <div className="video-transcript-mode">
+              <label className="capture-language">
+                <input
+                  type="checkbox"
+                  checked={generate}
+                  onChange={(e) => setGenerate(e.target.checked)}
+                />
+                Generate missing transcripts
+              </label>
+              <div className="video-transcript-hint">
+                {generate
+                  ? 'Transcribe missing speech locally and save it in the library and beside the video as .vtt.'
+                  : 'Use existing transcripts only. Fill missing library and local .vtt copies.'}
+              </div>
+            </div>
           )}
           <div className="generate-mode-row">
             <button
@@ -251,7 +255,7 @@ export default function VideoMoments({
                   ? 'Index photos and one thumbnail per video'
                   : choice === 'video'
                   ? 'Index matching video moments'
-                  : 'Index photos, video thumbnails, frames, motion and existing speech'
+                  : 'Index photos, video thumbnails, frames, motion and speech'
               }
             >
               {busy
@@ -282,8 +286,9 @@ export default function VideoMoments({
                   <select
                     value={mode}
                     onChange={(e) => {
-                      setGenerate(false);
-                      setCustom(e.target.value as VideoScope);
+                      const next = e.target.value as VideoScope;
+                      if (!includesSpeech(next)) setGenerate(false);
+                      setCustom(next);
                     }}
                   >
                     {momentScopes.map((s) => (

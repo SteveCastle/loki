@@ -7484,7 +7484,11 @@ paths:
         motion, both (frames and motion), transcript, all (both plus speech), and
         everything (photo embeddings plus all video tracks). Speech uses existing timed
         captions unless --generate-missing is set, which enables local Faster-Whisper
-        for missing transcripts. Existing untimed text is preserved and skipped.
+        for missing transcripts. Speech indexing fills a missing library transcript from
+        timed captions or creates a missing local WebVTT sidecar from a timed library
+        transcript, even if the vectors are current. It never replaces existing
+        captions. Existing untimed text is preserved. Clear does not copy or remove
+        transcript sources.
         Choose a frame encoder with --model, a frame rate of 0.5, 1, 2 or 4
         with --fps and a clip duration of 2, 4 or 8 seconds with --window.
         Rerunning resumes partial work and skips unchanged videos. Use --overwrite

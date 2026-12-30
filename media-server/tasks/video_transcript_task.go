@@ -19,22 +19,23 @@ import (
 )
 
 type transcriptIndexer struct {
-	q        *jobqueue.Queue
-	jobID    string
-	embed    func(context.Context, string) ([]media.TranscriptMoment, error)
-	generate func(context.Context, string) (string, error) // nil unless explicitly requested
-	logf     func(string)
+	q                                                        *jobqueue.Queue
+	jobID                                                    string
+	embed                                                    func(context.Context, string) ([]media.TranscriptMoment, error)
+	generate                                                 func(context.Context, string) (string, error) // nil unless explicitly requested
+	logf                                                     func(string)
+	generated, savedDB, savedVTT, sidecarFailures, conflicts int
 }
 
 // Electron edits sidecars in place. Follow the viewer's candidate order so
 // edits supersede an older copy of the Whisper output in media.transcript.
-func transcriptSource(ctx context.Context, path, stored string) (text string, exists bool, err error) {
+func transcriptSource(ctx context.Context, path, stored string) (text string, exists, fromSidecar bool, err error) {
 	exists = strings.TrimSpace(stored) != ""
 	// S3 transcription stores the artifact in the database. Don't issue
 	// multiple network requests for every existing timed database transcript.
 	remote := strings.HasPrefix(path, "s3://")
 	if remote && len(parseTranscript(stored)) > 0 {
-		return stored, true, nil
+		return stored, true, false, nil
 	}
 	var readErr error
 	for _, candidate := range media.VttSidecarCandidates(path) {
@@ -48,15 +49,20 @@ func transcriptSource(ctx context.Context, path, stored string) (text string, ex
 		}
 		exists = true
 		if len(parseTranscript(sidecar)) > 0 {
-			return sidecar, true, nil
+			// A VTT exported from a legacy SRT database row is equivalent.
+			// Keep the original digest so the next run can reuse its vectors.
+			if stored != sidecar && stored != "" && sidecarVTT(stored) == sidecar {
+				return stored, true, true, nil
+			}
+			return sidecar, true, true, nil
 		}
 	}
 	if len(parseTranscript(stored)) > 0 {
-		return stored, true, nil
+		return stored, true, false, nil
 	}
 	// An inaccessible source isn't a missing source. Don't transcribe or
 	// clear a previously valid index when a drive is temporarily offline.
-	return "", exists, readErr
+	return "", exists, false, readErr
 }
 
 func readTranscriptSidecar(ctx context.Context, path string) (string, error) {
@@ -122,7 +128,8 @@ func (s *transcriptIndexer) index(ctx context.Context, path string, overwrite, c
 	if err != nil {
 		return false, err
 	}
-	text, exists, err := transcriptSource(ctx, path, stored)
+	text, exists, fromSidecar, err := transcriptSource(ctx, path, stored)
+	changed := false
 	if err != nil {
 		return false, err
 	}
@@ -145,14 +152,49 @@ func (s *transcriptIndexer) index(ctx context.Context, path string, overwrite, c
 			s.logf("No timestamped speech found: " + path)
 			return false, nil
 		}
-		if err := s.storeGenerated(ctx, path, stored, text); err != nil {
+		// A subtitle editor may have saved a file while Whisper was running.
+		if _, exists, _, err := transcriptSource(ctx, path, stored); err != nil {
+			return false, err
+		} else if exists {
+			return false, errors.New("captions changed during transcription, rerun indexing")
+		}
+		s.generated++
+	}
+
+	// Repair either missing copy before the digest check. A current vector
+	// index says nothing about whether the viewer can open the transcript.
+	if strings.TrimSpace(stored) == "" {
+		if err := retryLocked(ctx, func() error {
+			return media.StoreMissingTranscript(ctx, db, path, stored, text)
+		}); err != nil {
 			return false, err
 		}
+		s.savedDB++
+		changed = true
+		notifyProgress(ProgressTranscript, 1)
+	} else if fromSidecar && stored != text {
+		// Don't overwrite a separate annotation or edited DB transcript.
+		s.conflicts++
+	}
+	if !fromSidecar && !strings.HasPrefix(path, "s3://") {
+		written, err := writeNewVTT(path, text)
+		if err != nil {
+			s.sidecarFailures++
+			s.logf(fmt.Sprintf("Transcript saved in the library. Could not create a VTT sidecar for %s: %v", path, err))
+		} else if written {
+			s.savedVTT++
+			changed = true
+		}
+	}
+	if changed {
+		// Publish only after the sidecar is readable. An early invalidation
+		// could otherwise cause a mounted transcript panel to cache null.
+		broadcastMetadataUpdated(s.jobID, path, "transcript")
 	}
 	if !overwrite {
 		indexed, err := media.TranscriptIndexed(ctx, db, path, text)
 		if err != nil || indexed {
-			return false, err
+			return changed, err
 		}
 	}
 	cues, err := s.embed(ctx, text)
@@ -166,63 +208,73 @@ func (s *transcriptIndexer) index(ctx context.Context, path string, overwrite, c
 	return err == nil, err
 }
 
-// Re-check missing captions after transcription so an edit made while the
-// model was running wins. Persist generated captions even if embedding later
-// fails. A retry will index the saved transcript without transcribing again.
-func (s *transcriptIndexer) storeGenerated(ctx context.Context, path, previous, text string) error {
-	_, exists, err := transcriptSource(ctx, path, previous)
-	if err != nil {
-		return err
+// Preserve complete VTT verbatim. Older database imports can contain SubRip
+// clocks. Convert just their timing lines, keeping cue text and original ends.
+func sidecarVTT(text string) string {
+	if strings.HasPrefix(strings.TrimPrefix(text, "\ufeff"), "WEBVTT") {
+		return text
 	}
-	if exists {
-		return errors.New("captions changed during transcription, rerun indexing")
+	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"), "\n")
+	for i, line := range lines {
+		start, end, ok := strings.Cut(line, "-->")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(end)
+		if len(fields) == 0 {
+			continue
+		}
+		lo, ok1 := cueMillis(strings.TrimSpace(start))
+		hi, ok2 := cueMillis(fields[0])
+		if !ok1 || !ok2 || hi <= lo {
+			continue
+		}
+		clock := func(ms int64) string {
+			return fmt.Sprintf("%02d:%02d:%02d.%03d", ms/3600000, ms/60000%60, ms/1000%60, ms%1000)
+		}
+		fields[0] = clock(hi)
+		lines[i] = clock(lo) + " --> " + strings.Join(fields, " ")
 	}
-	err = retryLocked(ctx, func() error {
-		result, e := s.q.Db.ExecContext(ctx, "UPDATE media SET transcript=? WHERE path=? AND coalesce(transcript,'')=?", text, path, previous)
-		if e != nil {
-			return e
-		}
-		n, e := result.RowsAffected()
-		if e != nil {
-			return e
-		}
-		if n != 1 {
-			return errors.New("media or transcript changed during transcription, rerun indexing")
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	notifyProgress(ProgressTranscript, 1)
-	broadcastMetadataUpdated(s.jobID, path, "transcript")
-	if !strings.HasPrefix(path, "s3://") {
-		if err := writeNewVTT(path, text); err != nil {
-			s.logf(fmt.Sprintf("Transcript saved in the library. Could not create a VTT sidecar for %s: %v", path, err))
-		}
-	}
-	return nil
+	return "WEBVTT\n\n" + strings.Join(lines, "\n")
 }
 
-func writeNewVTT(path, text string) error {
+func writeNewVTT(path, text string) (bool, error) {
 	candidates := media.VttSidecarCandidates(path)
 	for _, candidate := range candidates {
 		if _, err := os.Lstat(candidate); err == nil {
-			return nil
+			return false, fmt.Errorf("existing subtitle left untouched: %s", candidate)
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
+			return false, err
 		}
 	}
-	f, err := os.OpenFile(candidates[0], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	dest := candidates[0]
+	// A hard link publishes the complete file without overwriting a caption
+	// created concurrently. Use exclusive creation on shares without links.
+	content := sidecarVTT(text)
+	write := func(f *os.File) error {
+		_, writeErr := io.WriteString(f, content)
+		return errors.Join(writeErr, f.Close())
+	}
+	if temp, err := os.CreateTemp(filepath.Dir(dest), ".lowkey-subtitles-*"); err == nil {
+		defer os.Remove(temp.Name())
+		if err := write(temp); err != nil {
+			return false, err
+		}
+		if err := os.Link(temp.Name(), dest); err == nil {
+			return true, nil
+		} else if errors.Is(err, os.ErrExist) {
+			return false, err
+		}
+	}
+	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, writeErr := io.WriteString(f, text)
-	if err := errors.Join(writeErr, f.Close()); err != nil {
+	if err := write(f); err != nil {
 		_ = os.Remove(f.Name())
-		return err
+		return false, err
 	}
-	return nil
+	return true, nil
 }
 
 // Whisper writes a VTT beside its input. Give it a private audio file so it
