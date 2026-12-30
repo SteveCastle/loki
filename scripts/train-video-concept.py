@@ -179,30 +179,75 @@ def save(path, text):
 
 def collect(folder):
     items, seen = [], {}
+    for name in ("positive", "negative"):
+        (folder / "review" / name).mkdir(parents=True, exist_ok=True)
     for label in ("positive", "negative", "review"):
         group = folder / label
         group.mkdir(parents=True, exist_ok=True)
         for path in sorted(group.rglob("*")):
             if not path.is_file() or path.suffix.lower() not in SUFFIXES:
                 continue
+            # Keep review groups distinct from training even when their class
+            # names match. Only the first folder under review assigns a class.
+            bucket = label
+            child = path.relative_to(group).parts[0].casefold()
+            if label == "review" and child in ("positive", "negative"):
+                bucket = "review/" + child
             with path.open("rb") as f:
                 digest = hashlib.file_digest(f, "sha256").hexdigest()
             if digest in seen:
                 previous_label, previous_path = seen[digest]
-                if previous_label != label:
+                if previous_label != bucket:
                     raise ValueError(f"same clip in different groups: {previous_path} and {path}")
                 print("Skipping duplicate", path.name)
                 continue
-            seen[digest] = (label, path)
-            items.append((label, path, digest))
+            seen[digest] = (bucket, path)
+            items.append((bucket, path, digest))
     if not any(label == "positive" for label, _, _ in items):
         raise ValueError(f"Add clips to {folder / 'positive'} and run again.")
     return items
 
 
+def evaluate(labels, scores, method):
+    """Use held-out labels only. Never choose a cutoff from the review set."""
+    from bisect import bisect_left, bisect_right
+    pos = [s for label, s in zip(labels, scores) if label == "review/positive"]
+    neg = sorted(s for label, s in zip(labels, scores) if label == "review/negative")
+    result = dict(positives=len(pos), negatives=len(neg))
+    if pos and neg:
+        # Probability that a positive outranks a negative. Ties count half.
+        wins = sum(bisect_left(neg, s) + bisect_right(neg, s) for s in pos)
+        result["roc_auc"] = wins / (2 * len(pos) * len(neg))
+    if method == "logistic" and (pos or neg):
+        tp = sum(1 for s in pos if s >= 0)
+        fp = sum(1 for s in neg if s >= 0)
+        fn, tn = len(pos) - tp, len(neg) - fp
+        result.update(tp=tp, fp=fp, tn=tn, fn=fn,
+                      accuracy=(tp + tn) / (len(pos) + len(neg)))
+        if tp + fp:
+            result["precision"] = tp / (tp + fp)
+        if pos:
+            result["recall"] = tp / len(pos)
+            result["f1"] = 2 * tp / (2 * tp + fp + fn)
+    return result
+
+
+def concept_name(folder):
+    """Name the saved classifier without changing the encoder's vocabulary."""
+    path = folder / "concept.txt"
+    if not path.exists():
+        return folder.name
+    name = path.read_text(encoding="utf-8-sig").strip()
+    if len(name.splitlines()) > 1:
+        raise ValueError(f"Use one concept name or phrase on a single line in {path}")
+    return name or folder.name
+
+
 def train(folder, temporal):
     import numpy as np
     from contextlib import ExitStack
+    concept = concept_name(folder)
+    print("Concept:", concept)
     items = collect(folder)
     cache = folder / ".cache" / MODEL_ID / PREPROCESS
     rows = []
@@ -230,6 +275,12 @@ def train(folder, temporal):
 
     models = {}
     scores = []
+    labels = [row[0] for row in rows]
+    summary = io.StringIO()
+    metrics = ("accuracy", "precision", "recall", "f1", "roc_auc")
+    evaluation = csv.DictWriter(summary, fieldnames=[
+        "mode", "method", "positives", "negatives", "tp", "fp", "tn", "fn", *metrics])
+    evaluation.writeheader()
     for mode in (["linear", "temporal"] if temporal else ["linear"]):
         features = [temporal_features(v) if mode == "temporal" else v[0] for _, _, _, v in rows]
         pos, neg = ([x for row, x in zip(rows, features) if row[0] == group]
@@ -238,27 +289,44 @@ def train(folder, temporal):
         models[mode] = dict(method=kind, weights=w.tolist(), bias=bias)
         scores.append(np.array(features) @ w + bias)
         print(f"{mode}: {kind}, {len(pos)} positive, {len(neg)} negative")
-    artifact = dict(version=1, concept=folder.name, encoder=MODEL_ID, revision=REVISION,
+        result = evaluate(labels, scores[-1], kind)
+        evaluation.writerow(dict(mode=mode, method=kind, **result))
+        if result["positives"] or result["negatives"]:
+            print(f"  Review: {result['positives']} positive, {result['negatives']} negative")
+            print("  " + ", ".join(f"{key} {result[key]:.2%}" for key in metrics if key in result))
+            if kind == "prototype":
+                print("  Ranking only. Add negative training examples for class predictions.")
+            if not result["positives"] or not result["negatives"]:
+                print("  Include both review classes for a meaningful comparison.")
+    artifact = dict(version=1, concept=concept, encoder=MODEL_ID, revision=REVISION,
                     preprocessing=PREPROCESS, dimensions=DIM, models=models)
     report = io.StringIO()
     writer = csv.writer(report)
     writer.writerow(["group", "clip", "duration_s", "used_from_s", "used_to_s",
-                     *(mode + "_score" for mode in models)])
+                     *(mode + "_score" for mode in models), "expected",
+                     *(mode + "_prediction" for mode in models)])
     for i in sorted(range(len(rows)), key=lambda i: (rows[i][0], -scores[0][i])):
         label, name, data, _ = rows[i]
         start = data["start"]
-        writer.writerow([label, name, data["seconds"], start, start + min(4., data["seconds"]),
-                         *(round(float(s[i]), 6) for s in scores)])
+        group, _, expected = label.partition("/")
+        predictions = [
+            ("positive" if s[i] >= 0 else "negative")
+            if group == "review" and model["method"] == "logistic" else ""
+            for model, s in zip(models.values(), scores)
+        ]
+        writer.writerow([group, name, data["seconds"], start, start + min(4., data["seconds"]),
+                         *(round(float(s[i]), 6) for s in scores), expected, *predictions])
     output = folder / "output"
     save(output / "scores.csv", report.getvalue())
+    save(output / "evaluation.csv", summary.getvalue())
     save(output / "model.json", json.dumps(artifact, allow_nan=False, indent=2) + "\n")
-    print("Saved model.json and scores.csv in", output)
+    print("Saved model.json, scores.csv and evaluation.csv in", output)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--folder", type=Path, default=ROOT / "video-concepts",
-                        help="Concept folder with positive, negative and optional review subfolders")
+                        help="Train on positive/ and negative/. Evaluate on review/positive/ and review/negative/.")
     parser.add_argument("--temporal", action="store_true", help="Also train from five overlapping subclips")
     args = parser.parse_args()
     python = runtime_python()

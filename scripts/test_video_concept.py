@@ -15,6 +15,36 @@ trainer = runpy.run_path(str(Path(__file__).with_name("train-video-concept.py"))
 
 
 class VideoConceptTests(unittest.TestCase):
+    def test_concept_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            name = trainer["concept_name"]
+            self.assertEqual(name(folder), folder.name)
+            path = folder / "concept.txt"
+            path.write_text("  ", encoding="utf-8")
+            self.assertEqual(name(folder), folder.name)
+            path.write_text("hand wave\n", encoding="utf-8-sig")
+            self.assertEqual(name(folder), "hand wave")
+            path.write_text("one\ntwo", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "single line"):
+                name(folder)
+
+    def test_held_out_metrics(self):
+        labels = ["review/positive", "review/negative", "review/positive",
+                  "review/negative", "positive", "negative", "review"]
+        scores = [1, 0, -1, -1, -10, 10, 0]
+        evaluate = trainer["evaluate"]
+        result = evaluate(labels, scores, "logistic")
+        for key in ("tp", "fp", "tn", "fn"):
+            self.assertEqual(result[key], 1)
+        for key in ("accuracy", "recall", "precision", "f1"):
+            self.assertEqual(result[key], .5)
+        self.assertEqual(result["roc_auc"], .625)
+        proto = evaluate(labels, scores, "prototype")
+        self.assertEqual(proto["roc_auc"], .625)
+        self.assertNotIn("accuracy", proto)
+        self.assertNotIn("roc_auc", evaluate(labels[:1], [1], "logistic"))
+
     def test_sample_order_and_short_clip(self):
         frames = [(i / 8, i) for i in range(32)]
         window = trainer["window"]
@@ -63,6 +93,27 @@ class VideoConceptTests(unittest.TestCase):
                 rows = {r["group"]: r for r in csv.DictReader(f)}
             for mode in ("linear_score", "temporal_score"):
                 self.assertGreater(float(rows["review"][mode]), float(rows["negative"][mode]))
+            (folder / "concept.txt").write_text("hand wave", encoding="utf-8")
+            add("review/positive", "held_yes.mp4", 0)
+            add("review/negative", "held_no.mp4", 1)
+            self.assertEqual(trained, train(True))
+            output = folder / "output"
+            self.assertEqual(json.loads((output / "model.json").read_text())["concept"], "hand wave")
+            with (output / "evaluation.csv").open(newline="") as f:
+                metrics = list(csv.DictReader(f))
+            self.assertEqual([r["mode"] for r in metrics], ["linear", "temporal"])
+            for r in metrics:
+                self.assertEqual((r["positives"], r["negatives"], r["accuracy"]), ("1", "1", "1.0"))
+            with (output / "scores.csv").open(newline="") as f:
+                review = {r["expected"]: r for r in csv.DictReader(f) if r["group"] == "review"}
+            self.assertEqual(set(review), {"", "positive", "negative"})
+            for expected in ("positive", "negative"):
+                for mode in ("linear", "temporal"):
+                    self.assertEqual(review[expected][mode + "_prediction"], expected)
+            add("review/negative", "held_yes.mp4", 0)
+            with self.assertRaisesRegex(ValueError, "same clip"):
+                train(True)
+            (folder / "review/negative/held_yes.mp4").unlink()
             add("review", "yes.mp4", 0)
             with self.assertRaisesRegex(ValueError, "same clip"):
                 train(True)
