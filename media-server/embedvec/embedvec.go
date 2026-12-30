@@ -30,6 +30,34 @@ func Decode(b []byte) ([]float32, error) {
 	return v, nil
 }
 
+// Valid checks the geometry required by cosine search. Zero dim means the
+// caller is discovering a space rather than validating a known model.
+func Valid(v []float32, dim int) bool {
+	if len(v) == 0 || (dim != 0 && len(v) != dim) {
+		return false
+	}
+	var norm float64
+	for _, x := range v {
+		norm += float64(x) * float64(x)
+	}
+	return norm > 0 && norm < math.Inf(1)
+}
+
+// DecodeChecked rejects a bad dimension before allocating a vector.
+func DecodeChecked(b []byte, dim int) ([]float32, error) {
+	if dim != 0 && (dim < 0 || len(b)/4 != dim) {
+		return nil, fmt.Errorf("embedvec: expected %d floats, got %d bytes", dim, len(b))
+	}
+	v, err := Decode(b)
+	if err != nil {
+		return nil, err
+	}
+	if !Valid(v, dim) {
+		return nil, fmt.Errorf("embedvec: invalid embedding norm")
+	}
+	return v, nil
+}
+
 // Normalize returns an L2-normalized copy. A zero vector is returned unchanged.
 func Normalize(v []float32) []float32 {
 	var sum float64

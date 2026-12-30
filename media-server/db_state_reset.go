@@ -22,7 +22,7 @@ func resetDBDerivedState(newDB *sql.DB) {
 	// Vector indexes (similarity + faces): a nil index makes searches
 	// brute-force against the current deps.DB — correct, just slower —
 	// until the background rebuild installs the new-DB index.
-	tasks.SetVectorIndexForModel(nil, "")
+	tasks.ResetVectorIndexForDB(newDB)
 	tasks.SetFaceIndexForModel(nil, "", nil)
 
 	// Home-page stats: the snapshot and progress deltas count the old
@@ -67,16 +67,11 @@ func rebuildIndexesAfterSwap(newDB *sql.DB) {
 	if superseded() {
 		return
 	}
-	model := tasks.ActiveEmbedModel()
-	idx, err := tasks.BuildIndexFromDB(newDB, model.ID, nil)
-	switch {
-	case err != nil:
-		log.Printf("embedding index rebuild after database switch failed (model %s): %v", model.ID, err)
-	case superseded():
-		// A newer swap landed while we were scanning; leave the index alone.
-	default:
-		tasks.SetVectorIndexForModel(idx, model.ID)
-		log.Printf("embedding index rebuilt after database switch: %d vectors (model %s)", idx.Len(), model.ID)
+	model, count, err := tasks.RebuildActiveIndex(newDB, nil)
+	if err != nil {
+		log.Printf("embedding index rebuild after database switch failed (model %s): %v", model, err)
+	} else {
+		log.Printf("embedding index rebuilt after database switch: %d vectors (model %s)", count, model)
 	}
 
 	if superseded() {

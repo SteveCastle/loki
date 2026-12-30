@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"math"
-	"sort"
 	"strings"
+
+	"github.com/stevecastle/shrike/embedvec"
 )
 
 const temporalConceptDim = 1024
@@ -42,132 +43,86 @@ func conceptWindow(frames []conceptFrame, start, length float64) [][]byte {
 	return MomentWindow(images)
 }
 
-// temporal_features() concatenates the unit full-clip embedding, mean of
-// five unit subclip embeddings and mean absolute changes at lags 1 and 2.
-// Accumulate its normalized dot product directly, without allocating the
-// concatenated feature. A shared classifier intercept cannot affect order.
-func temporalConceptScore(ctx context.Context, enc MomentEncoder, frames []conceptFrame, span float64, weights []float32) (float64, error) {
-	var clips [6][]float32
-	for i := range clips {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		start, length := 0., span
-		if i > 0 {
-			start, length = float64(i-1)*span/8, span/2
-		}
-		vec, err := enc.Video(conceptWindow(frames, start, length))
-		if err != nil {
-			return 0, err
-		}
-		clips[i], err = checkedMomentVector(vec, temporalConceptDim)
-		if err != nil {
-			return 0, err
-		}
-	}
-	var dot, featureNorm, weightNorm float64
-	for d, base := range clips[0] {
-		parts := [4]float64{float64(base)}
-		for i := 1; i <= 5; i++ {
-			x := float64(clips[i][d])
-			parts[1] += x / 5
-			if i > 1 {
-				parts[2] += math.Abs(x-float64(clips[i-1][d])) / 4
-			}
-			if i > 2 {
-				parts[3] += math.Abs(x-float64(clips[i-2][d])) / 3
-			}
-		}
-		for p, x := range parts {
-			w := float64(weights[p*temporalConceptDim+d])
-			dot += x * w
-			featureNorm += x * x
-			weightNorm += w * w
-		}
-	}
-	if weightNorm == 0 || math.IsNaN(weightNorm) || math.IsInf(weightNorm, 0) {
-		return 0, errors.New("invalid temporal concept weights")
-	}
-	return dot / math.Sqrt(featureNorm*weightNorm), nil
-}
-
-func rerankTemporalConcept(ctx context.Context, hits []MomentHit, enc MomentEncoder, weights []float32) error {
-	return rerankTemporalWith(ctx, hits, enc, weights, DecodeMoments)
-}
-
 type conceptDecoder func(context.Context, string, int64, int64, float64, func(int64, []byte) error) error
 
-// Rerank only the successful slots: a missing file cannot displace a result,
-// and temporal classifier margins are not comparable to the tail's cosines.
-func rerankTemporalWith(ctx context.Context, hits []MomentHit, enc MomentEncoder, weights []float32, decode conceptDecoder) error {
+const (
+	temporalLeaders = 8
+	temporalMisses  = 4
+)
+
+// Use exactly the training feature extractor, including full precision,
+// normalization and bias. A failed decode leaves the linear decision intact.
+// The extra pool contains rejected windows with their signed margin in Score.
+func (m *learnedMotion) rescoreTemporal(ctx context.Context, hits, near []MomentHit, enc MomentEncoder, decode conceptDecoder) ([]MomentHit, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	if len(weights) != 4*temporalConceptDim {
-		return errors.New("invalid temporal concept dimensions")
+	head := m.temporal
+	if !head.valid(4 * temporalConceptDim) {
+		return nil, errors.New("invalid temporal classifier")
 	}
+	logistic := head.Method == "logistic" && m.singleClassifier()
 	type sample struct {
 		path        string
 		start, span int64
 	}
-	type scored struct {
-		hit   MomentHit
-		score float64
-	}
-	type candidate struct {
-		slot int
-		clip sample
-	}
-	var candidates []candidate
-	for i, h := range hits[:min(5, len(hits))] {
-		if h.Path == "" || strings.Contains(h.Path, "://") || h.Photo || h.Transcript != "" || h.StartMS < 0 || h.EndMS <= h.StartMS {
-			continue
-		}
-		duration := h.EndMS - h.StartMS
-		span := min(duration, 4000)
-		start := h.StartMS + (duration-span)/2
-		candidates = append(candidates, candidate{i, sample{h.Path, start, span}})
-	}
-	if len(candidates) < 2 {
-		return nil
-	}
-
-	var ranked []scored
-	var slots []int
 	cache := make(map[sample]float64)
-	for _, c := range candidates {
+	out := make([]MomentHit, 0, len(hits)+len(near))
+	evaluate := func(h MomentHit, accepted bool) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		clip := c.clip
-		score, ok := cache[clip]
-		if !ok {
-			// A single 8 fps pass supplies the full clip and all five
-			// overlapping subclips, including VFR or very short sources.
-			frames := make([]conceptFrame, 0, 32)
-			err := decode(ctx, clip.path, clip.start, clip.span, 8, func(ms int64, image []byte) error {
-				frames = append(frames, conceptFrame{float64(ms-clip.start) / 1000, image})
-				return ctx.Err()
-			})
-			if err != nil || len(frames) < 2 {
-				continue
+		duration := h.EndMS - h.StartMS
+		if h.Path != "" && !strings.Contains(h.Path, "://") && !h.Photo && h.Transcript == "" && h.StartMS >= 0 && duration > 0 && duration <= 8000 {
+			clip := sample{h.Path, h.StartMS, duration}
+			score, ok := cache[clip]
+			if !ok {
+				row, err := conceptFeatures(ctx, clip.path, clip.start, clip.span, true, enc, decode)
+				if err == nil {
+					if logistic {
+						score = float64(embedvec.Cosine(head.Weights, row.temporal)) + head.Bias
+					} else {
+						score = float64(embedvec.CosineSim(head.Weights, row.temporal))
+					}
+					cache[clip] = score
+					ok = true
+				} else if ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
-			score, err = temporalConceptScore(ctx, enc, frames, float64(clip.span)/1000, weights)
-			if err != nil {
-				return err
+			if ok {
+				h.Temporal = true
+				if logistic {
+					if !accepted {
+						h.LinearScore = float32(1 / (1 + math.Exp(-float64(h.Score))))
+					}
+					h.ConceptScore, accepted = classifierConfidence(score)
+					h.Score = h.ConceptScore
+				} else {
+					h.Score = float32(score)
+				}
 			}
-			cache[clip] = score
 		}
-		ranked = append(ranked, scored{hits[c.slot], score})
-		slots = append(slots, c.slot)
+		if accepted {
+			out = append(out, h)
+		}
+		return nil
 	}
-	if err := ctx.Err(); err != nil {
-		return err
+	for i, h := range hits {
+		if i >= temporalLeaders {
+			out = append(out, hits[i:]...)
+			break
+		}
+		if err := evaluate(h, true); err != nil {
+			return nil, err
+		}
 	}
-	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
-	for i, slot := range slots {
-		ranked[i].hit.Score = hits[slot].Score
-		hits[slot] = ranked[i].hit
+	if logistic {
+		for _, h := range near[:min(temporalMisses, len(near))] {
+			if err := evaluate(h, false); err != nil {
+				return nil, err
+			}
+		}
 	}
-	return nil
+	return distinctMoments(out, len(out)), ctx.Err()
 }

@@ -284,23 +284,26 @@ func scoresToTags(scores []float32, opts Options) []string {
 }
 
 func loadImageAsTensor(path string, opts Options) (ort.Value, error) {
+	return decodeTensor(path, opts, false)
+}
+
+func decodeTensor(path string, opts Options, orient bool) (ort.Value, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-
-	img, _, err := image.Decode(f)
+	img, format, err := image.Decode(f)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUndecodable, err)
 	}
 
-	// Flatten transparency over white background
-	b := img.Bounds()
-	whiteBG := image.NewRGBA(b)
-	// fill white
-	draw.Draw(whiteBG, b, &image.Uniform{C: color.White}, image.Point{}, draw.Src)
-	draw.Draw(whiteBG, b, img, b.Min, draw.Over)
+	orientation := 1
+	if orient && format == "jpeg" {
+		orientation = jpegOrientation(f)
+	}
+	whiteBG := whiteImage(img, orientation)
+	b := whiteBG.Bounds()
 
 	// Either pad to square (letterbox) or center-crop
 	var src image.Image

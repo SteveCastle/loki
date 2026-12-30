@@ -17,7 +17,9 @@ func TestShouldSkipEmbedRespectsModelKey(t *testing.T) {
 	if err := media.InitializeSchema(db); err != nil {
 		t.Fatalf("schema: %v", err)
 	}
-	if err := media.UpsertEmbedding(db, "a.jpg", EmbedModelID, []float32{1, 0}, 0); err != nil {
+	v := make([]float32, EmbedDim)
+	v[0] = 1
+	if err := media.UpsertEmbedding(db, "a.jpg", EmbedModelID, v, 0); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	if !shouldSkipEmbed(db, "a.jpg", EmbedModelID) {

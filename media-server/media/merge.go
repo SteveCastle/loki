@@ -14,7 +14,7 @@ import (
 // MergeInto is the one implementation behind every "merge these items" surface:
 // the /api/media/merge-metadata endpoint (the viewer's context-palette Merge)
 // and the dedupe task. Metadata merge is additive: tag rows and per-model
-// embedding rows the target lacks are copied in (the target's own rows always
+// embedding rows the target lacks are copied only for byte-identical files (its own rows always
 // win), an empty transcript is filled from the first source that has one, and
 // that source's .vtt sidecar is moved next to the target. The sources are then
 // DELETED — local file removed (plus leftover sidecar) and every database
@@ -64,6 +64,11 @@ func MergeInto(ctx context.Context, db *sql.DB, target string, sources []string)
 	}
 	res := &MergeResult{Target: target, Sources: srcs}
 
+	rev, candidates, missing, err := mergeCandidates(ctx, db, target, srcs)
+	if err != nil {
+		return nil, err
+	}
+
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -108,28 +113,10 @@ func MergeInto(ctx context.Context, db *sql.DB, target string, sources []string)
 	}
 	res.Tags = tagsAfter - tagsBefore
 
-	embBefore, err := countRows(`SELECT COUNT(*) FROM media_embedding WHERE media_path = ?`)
+	res.Embeddings, err = transferMergeVectors(tx, target, rev, candidates, missing)
 	if err != nil {
 		return nil, err
 	}
-	for _, src := range srcs {
-		// PK (media_path, model): the target's existing per-model vectors win;
-		// earlier sources win over later ones for models it lacks.
-		if _, err := tx.Exec(
-			`INSERT OR IGNORE INTO media_embedding
-			   (media_path, model, dim, vector, created_at)
-			 SELECT ?, model, dim, vector, created_at
-			 FROM media_embedding WHERE media_path = ?`,
-			target, src,
-		); err != nil {
-			return nil, err
-		}
-	}
-	embAfter, err := countRows(`SELECT COUNT(*) FROM media_embedding WHERE media_path = ?`)
-	if err != nil {
-		return nil, err
-	}
-	res.Embeddings = embAfter - embBefore
 
 	// Transcript: fill only when the target has none — never overwrite.
 	var targetTranscript sql.NullString

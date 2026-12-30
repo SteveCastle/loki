@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"net/http"
 	"strconv"
 
@@ -67,11 +68,13 @@ func indexStatusHandler(deps *Dependencies) http.HandlerFunc {
 			WHERE e.media_path IS NULL`, active.ID).Scan(&missing)
 
 		indexedModel := tasks.IndexedModel()
+		invalid, _ := tasks.InvalidEmbeddingPaths(deps.DB, indexedModel, 0)
 		writeJSON(w, map[string]any{
 			"index": map[string]any{
 				"installed": indexedModel != "" || tasks.IndexSize() > 0,
 				"model":     indexedModel,
 				"vectors":   tasks.IndexSize(),
+				"invalid":   invalid,
 			},
 			"active_model":         active.ID,
 			"media_total":          mediaTotal,
@@ -82,6 +85,27 @@ func indexStatusHandler(deps *Dependencies) http.HandlerFunc {
 			"total_bytes":          totalBytes,
 		})
 	}
+}
+
+// A deliberate delete also withdraws pending repairs for the same scope.
+func removeStoredEmbeddings(db *sql.DB, where string, args ...any) (int64, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM embedding_repairs"+where, args...); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec("DELETE FROM media_embedding"+where, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
 }
 
 // embeddingsWipeHandler is the embeddings twin of facesWipeHandler:
@@ -98,15 +122,14 @@ func embeddingsWipeHandler(deps *Dependencies) http.HandlerFunc {
 			httpError(w, "add ?confirm=true to delete all stored embeddings", http.StatusBadRequest)
 			return
 		}
-		res, err := deps.DB.Exec(`DELETE FROM media_embedding`)
+		deleted, err := removeStoredEmbeddings(deps.DB, "")
 		if err != nil {
 			httpError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		deleted, _ := res.RowsAffected()
 		// Drop the live search index too — similarity search falls back to a
 		// brute-force scan over the (now empty) table until the next rebuild.
-		tasks.SetVectorIndexForModel(nil, "")
+		tasks.ResetVectorIndexForDB(deps.DB)
 		writeJSON(w, map[string]any{"deleted": deleted})
 	}
 }
@@ -145,7 +168,8 @@ func indexRebuildHandler(deps *Dependencies) http.HandlerFunc {
 			httpError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, map[string]any{"status": "ok", "model": model, "vectors": count})
+		invalid, _ := tasks.InvalidEmbeddingPaths(deps.DB, model, 0)
+		writeJSON(w, map[string]any{"status": "ok", "model": model, "vectors": count, "invalid": invalid})
 	}
 }
 
@@ -170,6 +194,11 @@ func indexMissingHandler(deps *Dependencies) http.HandlerFunc {
 				return
 			}
 			limit = min(n, 10000)
+		}
+		if r.URL.Query().Get("invalid") == "true" {
+			count, paths := tasks.InvalidEmbeddingPaths(deps.DB, model, limit)
+			writeJSON(w, map[string]any{"model": model, "total_invalid": count, "paths": paths})
+			return
 		}
 
 		var total int
@@ -238,7 +267,7 @@ func embeddingsHandler(deps *Dependencies) http.HandlerFunc {
 				}
 				row := map[string]any{"model": m, "dim": dim, "created_at": createdAt}
 				if includeVector {
-					if vec, err := embedvec.Decode(blob); err == nil {
+					if vec, err := embedvec.DecodeChecked(blob, dim); err == nil {
 						row["vector"] = vec
 					}
 				}
@@ -247,23 +276,20 @@ func embeddingsHandler(deps *Dependencies) http.HandlerFunc {
 			writeJSON(w, map[string]any{"path": path, "embeddings": embeddings})
 
 		case http.MethodDelete:
-			query := `DELETE FROM media_embedding WHERE media_path = ?`
+			query := ` WHERE media_path = ?`
 			args := []any{path}
 			if model != "" {
 				query += ` AND model = ?`
 				args = append(args, model)
 			}
-			res, err := deps.DB.Exec(query, args...)
+			n, err := removeStoredEmbeddings(deps.DB, query, args...)
 			if err != nil {
 				httpError(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			n, _ := res.RowsAffected()
 			// Drop the path from the live index when its vectors are gone for
 			// the indexed model (Delete tombstones; absent paths are a no-op).
-			if model == "" || model == tasks.IndexedModel() {
-				tasks.IndexDelete(path)
-			}
+			tasks.IndexDeleteForModel(deps.DB, model, path)
 			writeJSON(w, map[string]any{"deleted": n})
 
 		default:
@@ -309,7 +335,7 @@ func embeddingsPruneHandler(deps *Dependencies) http.HandlerFunc {
 		}
 		deleted, _ := res.RowsAffected()
 		for _, p := range paths {
-			tasks.IndexDelete(p)
+			tasks.IndexDeleteForDB(deps.DB, p)
 		}
 		writeJSON(w, map[string]any{"pruned_rows": deleted, "pruned_paths": len(paths)})
 	}

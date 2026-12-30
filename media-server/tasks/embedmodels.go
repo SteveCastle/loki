@@ -1,6 +1,48 @@
 package tasks
 
-import "github.com/stevecastle/shrike/appconfig"
+import (
+	"crypto/sha256"
+	"database/sql"
+	"fmt"
+
+	"github.com/stevecastle/shrike/appconfig"
+	"github.com/stevecastle/shrike/deps/models"
+	"github.com/stevecastle/shrike/media"
+)
+
+func init() {
+	for id, m := range embedModelRegistry {
+		manifest, ok := models.Lookup(id)
+		if !ok {
+			panic("missing embed manifest: " + id)
+		}
+		var digest string
+		for _, f := range manifest.EffectiveFiles() {
+			if f.RelPath == m.ImageModelFile {
+				digest = f.SHA256
+			}
+		}
+		if digest == "" {
+			panic("missing embed image checksum: " + id)
+		}
+		media.RegisterEmbeddingProfile(id, media.EncoderProfile{Dim: m.Dim, Revision: encoderRevision(m, digest)})
+	}
+	media.SetEmbeddingChangeHook(func(db *sql.DB, path string) {
+		IndexDeleteForDB(db, path)
+		for id := range embedModelRegistry {
+			if v, ok, err := media.GetEmbedding(db, path, id); err == nil && ok {
+				indexAddForDB(db, id, path, v)
+			}
+		}
+	})
+}
+
+// Include only image-space parameters. A different display name, text
+// tokenizer, or device does not make a stored image vector incompatible.
+func encoderRevision(m EmbedModel, digest string) string {
+	spec := fmt.Sprint("rgb-nchw-white-catmullrom-exif-stream-midpoint-v2 ", digest, " ", m.ImgInput, " ", m.ImgOutput, " ", m.Dim, m.Width, m.Height, m.Mean, m.Std, m.CropPct, " ", m.CropMode, " ", m.Pooling)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(spec)))
+}
 
 // EmbedModel describes one visual-embedding model: its identity, output
 // dimensionality, image preprocessing, output pooling, and (for multimodal

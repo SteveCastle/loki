@@ -327,9 +327,9 @@ func buildExportDB(deps *Dependencies, dbPath string, selected []string) (map[st
 		return nil, fmt.Errorf("mtc: %w", err)
 	}
 	if err := copyRelKeyed(src, tx, selected, relByPath,
-		`SELECT media_path, model, dim, vector, created_at FROM media_embedding WHERE media_path IN (`,
-		`INSERT OR IGNORE INTO media_embedding(media_path, model, dim, vector, created_at) VALUES(?,?,?,?,?)`,
-		5); err != nil {
+		`SELECT media_path, model, dim, vector, created_at, profile FROM media_embedding WHERE media_path IN (`,
+		`INSERT OR IGNORE INTO media_embedding(media_path, model, dim, vector, created_at, profile) VALUES(?,?,?,?,?,?)`,
+		6); err != nil {
 		return nil, fmt.Errorf("embedding: %w", err)
 	}
 	if err := copyRelKeyed(src, tx, selected, relByPath,

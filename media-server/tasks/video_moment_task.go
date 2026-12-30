@@ -457,7 +457,10 @@ func videoEmbedTask(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mutex) error {
 		var photo *ItemProcessor
 		if withPhotos && photoLoadErr == nil {
 			var indexed bool
-			err := q.Db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM media_embedding WHERE media_path=? AND model=?) FROM media WHERE path=?", path, optString(opts, "model"), path).Scan(&indexed)
+			err := q.Db.QueryRowContext(ctx, "SELECT 0 FROM media WHERE path=?", path).Scan(&indexed)
+			if err == nil && !overwrite {
+				indexed, err = media.HasEmbedding(q.Db, path, optString(opts, "model"))
+			}
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
 				logf("Skipped file outside the library: " + path)

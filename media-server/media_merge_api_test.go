@@ -55,7 +55,7 @@ func TestMediaMergeMetadataMergesAndDeletesSources(t *testing.T) {
 	mustExec(`INSERT INTO media_tag_by_category (media_path, tag_label, category_label, weight, time_stamp)
 	          VALUES (?, 'sunset', 'Scene', 1, 0), (?, 'beach', 'Scene', 1, 0)`, src, src)
 	mustExec(`INSERT INTO media_embedding (media_path, model, dim, vector) VALUES (?, 'm1', 1, x'aa')`, target)
-	mustExec(`INSERT INTO media_embedding (media_path, model, dim, vector) VALUES (?, 'm1', 1, x'bb'), (?, 'm2', 1, x'cc')`, src, src)
+	mustExec(`INSERT INTO media_embedding (media_path, model, dim, vector) VALUES (?, 'm1', 1, x'bb'), (?, 'm2', 1, x'0000803f')`, src, src)
 	mustExec(`INSERT INTO battle (winner_path, loser_path, outcome) VALUES (?, ?, 1)`, src, target)
 
 	rec := mergeReq(t, deps,

@@ -34,7 +34,7 @@ func newFindDuplicatesQueue(t *testing.T, vectors map[string][]float32) *jobqueu
 		if _, err := db.Exec(`INSERT OR IGNORE INTO media (path) VALUES (?)`, p); err != nil {
 			t.Fatal(err)
 		}
-		if err := media.UpsertEmbedding(db, p, model, unit(v), 0); err != nil {
+		if err := media.UpsertEmbedding(db, p, model, photoFixture(unit(v)), 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -162,7 +162,7 @@ func TestFindDuplicatesGroupsAtDefaultThresholdAndIsIncremental(t *testing.T) {
 	// A new copy of a.jpg embedded later JOINS the existing group through its
 	// anchor instead of seeding a second group.
 	late := filepath.Join(dir, "late.jpg")
-	if err := media.UpsertEmbedding(q.Db, late, ActiveEmbedModel().ID, unit(duplicateFixture(dir)[filepath.Join(dir, "a.jpg")]), 0); err != nil {
+	if err := media.UpsertEmbedding(q.Db, late, ActiveEmbedModel().ID, photoFixture(unit(duplicateFixture(dir)[filepath.Join(dir, "a.jpg")])), 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := q.Db.Exec(`INSERT INTO media (path) VALUES (?)`, late); err != nil {

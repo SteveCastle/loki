@@ -247,8 +247,10 @@ func TestMediaUpsertMtime(t *testing.T) {
 	upsert(5, 0)
 	check("size backfilled, unknown mtime keeps the stored one", 5, ms(1000))
 	upsert(9, 2000)
-	check("modified file: mtime refreshed, size not overwritten", 5, ms(2000))
-	if n := upsert(9, 2000); n != 0 {
+	check("modified file updates size and mtime", 9, ms(2000))
+	upsert(10, 2000)
+	check("changed size despite unchanged mtime", 10, ms(2000))
+	if n := upsert(10, 2000); n != 0 {
 		t.Errorf("unchanged row: %d rows affected; want 0 (no write, no cache invalidation)", n)
 	}
 }

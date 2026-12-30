@@ -10,7 +10,7 @@ import (
 
 func withAnchors(t *testing.T, anime, photo []float32) {
 	t.Helper()
-	SetAnchorOverrideForTest(anime, photo)
+	SetAnchorOverrideForTest(photoFixture(anime), photoFixture(photo))
 	t.Cleanup(func() { SetAnchorOverrideForTest(nil, nil) })
 }
 
@@ -68,7 +68,7 @@ func TestPartitionPathsByModel(t *testing.T) {
 		"a2.jpg": {0.9, 0.1},
 		"p1.jpg": {0.1, 0.9},
 	} {
-		if err := media.UpsertEmbedding(db, path, embedModel, vec, 0); err != nil {
+		if err := media.UpsertEmbedding(db, path, embedModel, photoFixture(vec), 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -124,7 +124,7 @@ func TestCachedRoutedFaceModelForPath(t *testing.T) {
 	// No cached anchors (and no text encoder in tests to build them): even an
 	// embedded anime item degrades to the active model rather than encoding.
 	embedModel := TextSearchModel().ID
-	if err := media.UpsertEmbedding(db, "a.jpg", embedModel, []float32{0.95, 0.05}, 0); err != nil {
+	if err := media.UpsertEmbedding(db, "a.jpg", embedModel, photoFixture([]float32{0.95, 0.05}), 0); err != nil {
 		t.Fatal(err)
 	}
 	if m := CachedRoutedFaceModelForPath(db, "a.jpg"); m.ID != "sface" {

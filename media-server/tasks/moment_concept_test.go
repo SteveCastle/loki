@@ -155,3 +155,34 @@ func TestConceptWithContext(t *testing.T) {
 		t.Fatal(fused)
 	}
 }
+
+func TestConceptSignedLabels(t *testing.T) {
+	dir := t.TempDir()
+	publishTestConcept(t, dir, "short", "hand", 0)
+	publishTestConcept(t, dir, "long", "hand wave", 1)
+	models := loadVideoConcepts(dir)
+	negative := QueryTerm{Kind: "text", Weight: -1, Value: "hand"}
+	m := matchVideoConcepts([]QueryTerm{negative}, models)
+	if len(m.names) != 0 || len(m.required) != 0 || m.weights[0] != -1 {
+		t.Fatal("negative term labeled or lost")
+	}
+	m = matchVideoConcepts([]QueryTerm{negative, {Kind: "text", Weight: 1, Value: "hand wave"}}, models)
+	if len(m.names) != 1 || m.names[0] != "hand wave" || len(m.required) != 1 || len(m.weights) != 2 {
+		t.Fatal(m.names)
+	}
+}
+
+func TestConceptEvidenceSurvivesCue(t *testing.T) {
+	frame := MomentHit{Path: "clip", TimeMS: 3200, StartMS: 3200, EndMS: 3200, HasMatch: true, MatchModel: "frame", MatchStartMS: 3000, MatchEndMS: 3000, ConceptMode: "photo", Concept: "wave", ConceptScore: .82}
+	video := MomentHit{Path: "clip", StartMS: 1000, EndMS: 5000, HasMatch: true, MatchModel: "motion", MatchStartMS: 1000, MatchEndMS: 5000, ConceptMode: "video", Concept: "motion", ConceptScore: .72, LinearScore: .4, Temporal: true}
+	cue := MomentHit{Path: "clip", Transcript: "hello", StartMS: 2000, EndMS: 4000, TimeMS: 2000}
+	for _, want := range []MomentHit{frame, video} {
+		if want.Temporal {
+			frame.ConceptScore = .6
+		}
+		hits := fuseMatches(fuseMatches([]MomentHit{frame}, []MomentHit{video}, 4, true), []MomentHit{cue}, 4, true)
+		if len(hits) != 1 || hits[0].TimeMS != 2000 || hits[0].MatchStartMS != want.MatchStartMS || hits[0].MatchEndMS != want.MatchEndMS || hits[0].MatchModel != want.MatchModel || hits[0].Temporal != want.Temporal || hits[0].LinearScore != want.LinearScore {
+			t.Fatal(hits)
+		}
+	}
+}

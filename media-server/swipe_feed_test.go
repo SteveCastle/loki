@@ -39,7 +39,7 @@ func newSwipeFeedDeps(t *testing.T) (*Dependencies, *feed.Engine) {
 			if _, err := db.Exec(`INSERT INTO media (path) VALUES (?)`, p); err != nil {
 				t.Fatal(err)
 			}
-			if err := media.UpsertEmbedding(db, p, model, vec, 0); err != nil {
+			if err := media.UpsertEmbedding(db, p, model, activeTestVector(vec...), 0); err != nil {
 				t.Fatal(err)
 			}
 		}

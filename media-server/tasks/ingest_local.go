@@ -131,11 +131,11 @@ func ingestLocalTaskWithOptions(j *jobqueue.Job, q *jobqueue.Queue, mu *sync.Mut
 		}
 	}
 	flush := func() error {
-		n, err := batch.Flush()
+		_, err := batch.Flush()
 		if err != nil {
 			return err
 		}
-		flushedInserts += n
+		flushedInserts = len(insertedFiles)
 		reportProgress()
 		return nil
 	}
@@ -162,8 +162,9 @@ scanLoop:
 	for {
 		select {
 		case <-ctx.Done():
-			n, _ := batch.Flush()
-			flushedInserts += n
+			if _, err := batch.Flush(); err == nil {
+				flushedInserts = len(insertedFiles)
+			}
 			finishPartial()
 			<-walkDone
 			q.PushJobStdout(j.ID, fmt.Sprintf("Task was canceled — %d file(s) added before cancel", len(insertedFiles)))
@@ -186,12 +187,16 @@ scanLoop:
 				break scanLoop
 			}
 			allFiles = append(allFiles, f.path)
-			if _, exists := existingPaths[f.path]; exists {
+			if prior, exists := existingPaths[f.path]; exists {
 				existingCount++
-				continue
+				if !prior.changed(f.size, f.mtimeMs) {
+					continue
+				}
+				batch.Add(f.path, f.size, f.mtimeMs)
+			} else {
+				batch.Add(f.path, f.size, f.mtimeMs)
+				insertedFiles = append(insertedFiles, f.path)
 			}
-			batch.Add(f.path, f.size, f.mtimeMs)
-			insertedFiles = append(insertedFiles, f.path)
 			if batch.Full() {
 				if err := flush(); err != nil {
 					return fail("Error writing to database", err)
@@ -329,9 +334,13 @@ func streamMediaFiles(ctx context.Context, dir string, recursive bool, out chan<
 	})
 }
 
-// getExistingMediaPaths loads existing media paths from the database
-func getExistingMediaPaths(db *sql.DB, dirPath string) (map[string]struct{}, error) {
-	query := `SELECT path FROM media`
+type ingestRevision struct{ size, mtime int64 }
+
+func (r ingestRevision) changed(size, mtime int64) bool {
+	return (size > 0 && size != r.size) || (mtime != 0 && mtime != r.mtime)
+}
+func getExistingMediaPaths(db *sql.DB, dirPath string) (map[string]ingestRevision, error) {
+	query := `SELECT path,coalesce(size,0),cast(coalesce(mtime,0) AS INTEGER) FROM media`
 	var args []interface{}
 	if dirPath != "" && dirPath != "." {
 		if absDir, err := filepath.Abs(dirPath); err == nil {
@@ -340,18 +349,23 @@ func getExistingMediaPaths(db *sql.DB, dirPath string) (map[string]struct{}, err
 		query += ` WHERE path LIKE ?`
 		args = append(args, dirPath+"%")
 	}
+	return readIngestRevisions(db, query, args...)
+}
+
+func readIngestRevisions(db *sql.DB, query string, args ...any) (map[string]ingestRevision, error) {
 	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	result := make(map[string]struct{})
+	result := make(map[string]ingestRevision)
 	for rows.Next() {
 		var path string
-		if err := rows.Scan(&path); err != nil {
+		var r ingestRevision
+		if err := rows.Scan(&path, &r.size, &r.mtime); err != nil {
 			return nil, err
 		}
-		result[path] = struct{}{}
+		result[path] = r
 	}
 	return result, nil
 }
@@ -360,16 +374,16 @@ func getExistingMediaPaths(db *sql.DB, dirPath string) (map[string]struct{}, err
 // size, mtime (ms since the epoch, 0 = unknown, stored as NULL). Existing rows
 // are left alone except for two columns, each judged on its own so a value
 // that is unknown this time never clobbers a stored one:
-//   - size is backfilled when a real size is now known and the stored one is
-//     NULL/0 (older S3 ingests never set it);
+//   - a real size from a timestamped listing supersedes a stale size.
+//     Without a timestamp only backfill a missing size.
 //   - mtime follows the file: set when missing, and refreshed when the file
 //     has been modified since, so the viewer's date sort stays true.
 const MediaUpsertSQL = `INSERT INTO media (path, size, mtime) VALUES (?, ?, NULLIF(?, 0))
 	ON CONFLICT(path) DO UPDATE SET
-		size = CASE WHEN excluded.size > 0 AND (media.size IS NULL OR media.size = 0)
+		size = CASE WHEN excluded.size > 0 AND (media.size IS NULL OR media.size = 0 OR excluded.mtime IS NOT NULL)
 			THEN excluded.size ELSE media.size END,
 		mtime = COALESCE(excluded.mtime, media.mtime)
-	WHERE (excluded.size > 0 AND (media.size IS NULL OR media.size = 0))
+	WHERE (excluded.size > 0 AND (media.size IS NULL OR media.size = 0 OR (excluded.mtime IS NOT NULL AND media.size IS NOT excluded.size)))
 		OR (excluded.mtime IS NOT NULL AND media.mtime IS NOT excluded.mtime)`
 
 // mediaInsertBatchSize bounds how many rows share one transaction. Small

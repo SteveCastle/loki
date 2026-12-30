@@ -27,18 +27,31 @@ type MomentQuery struct {
 	motionHits        []MomentHit
 	learned           *learnedMotion
 	photo             *learnedMotion
+	temporalPool      *momentHeap
 }
 
 type MomentHit struct {
-	Path, Transcript       string
-	Concept                string
-	ConceptScore           float32
-	Photo                  bool // whole-file hit without a temporal match
-	TimeMS, StartMS, EndMS int64
-	Score                  float32
+	Path, Transcript string
+	Concept          string
+	ConceptScore     float32
+	// The indexed sample survives playback refinement and transcript fusion.
+	HasMatch, Temporal, Supplemental bool
+	ConceptMode, MatchModel          string
+	MatchStartMS, MatchEndMS         int64
+	LinearScore                      float32
+	Photo                            bool // whole-file hit without a temporal match
+	TimeMS, StartMS, EndMS           int64
+	Score                            float32
 	// When rank fusion replaces Score, keep the original measurement for display.
 	SimilarityScore *float32
 	step            int64
+}
+
+func (h *MomentHit) copyEvidence(src MomentHit) {
+	h.Concept, h.ConceptScore = src.Concept, src.ConceptScore
+	h.LinearScore, h.Temporal = src.LinearScore, src.Temporal
+	h.ConceptMode, h.MatchModel = src.ConceptMode, src.MatchModel
+	h.HasMatch, h.MatchStartMS, h.MatchEndMS = src.HasMatch, src.MatchStartMS, src.MatchEndMS
 }
 
 func (h *MomentHit) setRank(rank float32) {
@@ -184,6 +197,14 @@ func (h momentHeap) Less(i, j int) bool { return betterMoment(h[j], h[i]) }
 func (h momentHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
 func (h *momentHeap) Push(v any)        { *h = append(*h, v.(MomentHit)) }
 func (h *momentHeap) Pop() any          { n := len(*h) - 1; v := (*h)[n]; *h = (*h)[:n]; return v }
+func (h *momentHeap) offer(hit MomentHit, capacity int) {
+	if len(*h) < capacity {
+		heap.Push(h, hit)
+	} else if betterMoment(hit, (*h)[0]) {
+		(*h)[0] = hit
+		heap.Fix(h, 0)
+	}
+}
 func betterMoment(a, b MomentHit) bool {
 	if a.Score != b.Score {
 		return a.Score > b.Score
@@ -211,10 +232,10 @@ func topMoments(ctx context.Context, db *sql.DB, model string, motion bool, quer
 	if model == media.TranscriptModel {
 		classifier = nil
 	}
-	// The exact Photo query and its classifier point in the same direction.
+	// The exact single-concept query and its classifier point in the same direction.
 	// Use the unscaled weights once so the learned bias stays meaningful.
-	singlePhoto := !motion && classifier != nil && classifier.singleClassifier()
-	if singlePhoto {
+	singleHead := classifier != nil && classifier.singleClassifier()
+	if singleHead {
 		query = classifier.required[0].Weights
 	}
 	var h momentHeap
@@ -222,48 +243,64 @@ func topMoments(ctx context.Context, db *sql.DB, model string, motion bool, quer
 	// Collapse a run of adjacent high-scoring samples to its local peaks
 	// before it can crowd unrelated scenes out of the candidate heap.
 	var prev MomentHit
+	var invalid, valid int
 	var left float32 = -2
 	push := func() {
 		if prev.Path == "" || prev.Score <= left {
 			return
 		}
-		if len(h) < capacity {
-			heap.Push(&h, prev)
-		} else if betterMoment(prev, h[0]) {
-			h[0] = prev
-			heap.Fix(&h, 0)
-		}
+		h.offer(prev, capacity)
 	}
 	err := media.ScanMoments(ctx, db, model, motion, q.Allowed, func(src media.MomentSource, start, end int64, b []byte, excerpt string) error {
 		if len(query) != len(b) {
-			return fmt.Errorf("incompatible %s video index, rebuild it with Video Embedding", model)
+			invalid++
+			return nil
 		}
 		var dot float32
 		var raw float64
 		var norm int64
-		if singlePhoto {
+		if singleHead {
 			raw, norm = momentDotAndNorm[float64](query, b)
 		} else {
 			dot, norm = momentDotAndNorm[float32](query, b)
 		}
 		if norm == 0 {
+			invalid++
 			return nil
 		}
+		valid++
 		step := src.WindowMS / 2
 		if !motion && src.FPS > 0 {
 			step = int64(1000 / src.FPS)
 		}
 		length := math.Sqrt(float64(norm))
 		hit := MomentHit{Path: src.Path, TimeMS: (start + end) / 2, StartMS: start, EndMS: end, Score: min(1, dot/float32(length)), step: step}
+		if model != media.TranscriptModel {
+			hit.HasMatch, hit.MatchModel = true, model
+			hit.MatchStartMS, hit.MatchEndMS = start, end
+			hit.ConceptMode = "photo"
+			if motion {
+				hit.ConceptMode = "video"
+			}
+		}
 		if classifier != nil {
 			var accepted bool
-			if singlePhoto {
-				hit.ConceptScore, accepted = classifierConfidence(raw/length + classifier.required[0].Bias)
+			if singleHead {
+				margin := raw/length + classifier.required[0].Bias
+				hit.ConceptScore, accepted = classifierConfidence(margin)
 				hit.Score = hit.ConceptScore
+				if !accepted && q.temporalPool != nil {
+					hit.Score = float32(margin)
+				}
 			} else {
 				hit.ConceptScore, accepted = classifier.classify(b, length)
 			}
+			hit.LinearScore = hit.ConceptScore
 			if !accepted {
+				if motion && q.temporalPool != nil {
+					// Keep only the rejected windows nearest the linear boundary.
+					q.temporalPool.offer(hit, temporalMisses*4)
+				}
 				// Rejected windows must neither occupy a candidate slot nor
 				// suppress an adjacent accepted clip in peak selection.
 				push()
@@ -295,6 +332,9 @@ func topMoments(ctx context.Context, db *sql.DB, model string, motion bool, quer
 	})
 	if err != nil {
 		return nil, err
+	}
+	if invalid > 0 && valid == 0 {
+		return nil, fmt.Errorf("incompatible %s video index, rebuild it with Video Embedding", model)
 	}
 	push()
 	return distinctMoments(h, q.Limit), nil
@@ -395,16 +435,14 @@ func fuseMatches(frames, clips []MomentHit, limit int, requireConcept bool) []Mo
 			// Only the highest ranked overlapping cue contributes to a visual hit.
 			if out[best].Transcript == "" {
 				c.Score += out[best].Score
-				c.Concept = out[best].Concept
-				c.ConceptScore = out[best].ConceptScore
+				c.copyEvidence(out[best])
 				c.SimilarityScore = out[best].SimilarityScore
 				out[best] = c
 			}
 		} else if out[best].EndMS == out[best].StartMS {
 			out[best].Score += c.Score
 			if c.ConceptScore > out[best].ConceptScore || out[best].Concept == "" {
-				out[best].Concept = c.Concept
-				out[best].ConceptScore = c.ConceptScore
+				out[best].copyEvidence(c)
 			}
 			out[best].StartMS, out[best].EndMS = c.StartMS, c.EndMS
 		}
@@ -618,7 +656,7 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery, every
 		if err != nil {
 			return nil, err
 		}
-		if q.Refine && enc != nil {
+		if q.Refine && enc != nil && !optionalMotion {
 			refineMoments(ctx, hits, enc, v, motion, q.photo)
 			hits = distinctMoments(hits, q.Limit)
 		}
@@ -666,7 +704,7 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery, every
 	if !available && q.Scope != "all" && q.Scope != "both" {
 		return nil, errors.New("no indexed video moments for this model yet. Choose Index videos in the context palette first")
 	}
-	if everything && q.stillReference() && q.FrameModel == ActiveEmbedModel().ID {
+	if everything && q.stillReference() {
 		q.motionHits = clips
 		return frames, nil
 	}

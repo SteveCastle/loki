@@ -290,6 +290,8 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
             path: item.path,
             momentTime,
             searchPreview: item.momentStart != null,
+            conceptMatch: item.conceptMatch,
+            momentConcept: item.momentConcept,
           },
           idx,
         });
@@ -299,7 +301,7 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
         });
       }
     },
-    [libraryService, idx, item.path, momentTime, item.momentStart]
+    [libraryService, idx, item.path, momentTime, item.momentStart, item.conceptMatch, item.momentConcept]
   );
 
   // Touch-only corner control (see list-item.css): opens this item
@@ -362,12 +364,16 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
           : item.momentConcept
           ? [
               `Concept match · ${item.momentConcept}`,
-              badge && `Classifier score · ${badge}`,
+              badge && `${item.momentTemporal ? 'Temporal' : 'Linear'} classifier score · ${badge}`,
+              item.momentTemporal &&
+                `Linear score · ${Math.round((item.momentLinearScore ?? 0) * 100)}/100`,
               badge && 'The match cutoff is 50/100. This score does not estimate probability.',
               item.momentTranscript,
             ]
               .filter(Boolean)
               .join('\n')
+          : item.supplemental
+          ? 'Different model · No comparable indexed frame was available.'
           : item.momentTranscript || undefined
       }
       onClick={handleClick}
@@ -414,8 +420,13 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
       {item.photoFallback ? (
         <div className="moment-badge">Photo match</div>
       ) : item.momentStart != null && item.timeStamp != null && (
-        <div className={item.momentConcept ? 'moment-badge has-concept' : 'moment-badge'}>
+        <div className={item.momentConcept || item.supplemental ? 'moment-badge has-concept' : 'moment-badge'}>
           {timeLabel(item.timeStamp)}
+          {item.supplemental && (
+            <span className="moment-concept">
+              {item.conceptMatch?.mode === 'video' ? 'Motion' : 'Alternate frame'}
+            </span>
+          )}
           {item.momentConcept && (
             <span className="moment-concept">{item.momentConcept}</span>
           )}
@@ -440,6 +451,10 @@ export const ListItem = React.memo(
       prevProps.item.momentTranscript === nextProps.item.momentTranscript &&
       prevProps.item.momentConcept === nextProps.item.momentConcept &&
       prevProps.item.momentConceptScore === nextProps.item.momentConceptScore &&
+      prevProps.item.momentTemporal === nextProps.item.momentTemporal &&
+      prevProps.item.momentLinearScore === nextProps.item.momentLinearScore &&
+      prevProps.item.conceptMatch === nextProps.item.conceptMatch &&
+      prevProps.item.supplemental === nextProps.item.supplemental &&
       prevProps.item.photoFallback === nextProps.item.photoFallback &&
       prevProps.item.elo === nextProps.item.elo &&
       prevProps.item.weight === nextProps.item.weight &&

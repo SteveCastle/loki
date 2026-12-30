@@ -34,7 +34,7 @@ func EmbedImage(modelPath, imagePath string, opts Options, outputDim int) ([]flo
 	}
 	defer ort.DestroyEnvironment()
 
-	imgTensor, err := loadImageAsTensor(imagePath, opts)
+	imgTensor, err := decodeTensor(imagePath, opts, true)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +94,7 @@ func EmbedImageCLS(modelPath, imagePath string, opts Options, outputDim int) ([]
 	}
 	defer ort.DestroyEnvironment()
 
-	imgTensor, err := loadImageAsTensor(imagePath, opts)
+	imgTensor, err := decodeTensor(imagePath, opts, true)
 	if err != nil {
 		return nil, err
 	}

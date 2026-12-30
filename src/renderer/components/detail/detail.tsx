@@ -184,6 +184,8 @@ export function Detail({ offset = 0 }: { offset?: number }) {
     (a, b) =>
       a?.path === b?.path &&
       a?.timeStamp === b?.timeStamp &&
+      a?.conceptMatch === b?.conceptMatch &&
+      a?.momentConcept === b?.momentConcept &&
       a?.momentStart === b?.momentStart
   ) as Item;
   // A peek (detail-peek.ts) shows another file in place of the cursor's,
@@ -496,6 +498,8 @@ export function Detail({ offset = 0 }: { offset?: number }) {
                     type: 'file',
                     path: item.path,
                     searchPreview: item.momentStart != null,
+                    conceptMatch: item.conceptMatch,
+                    momentConcept: item.momentConcept,
                     momentTime: mediaRef.current instanceof HTMLVideoElement
                       ? mediaRef.current.currentTime
                       : undefined,

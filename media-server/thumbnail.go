@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -484,22 +483,7 @@ func encodeVideoPreview(ctx context.Context, ffmpegPath, ffprobePath, mediaPath,
 		cmd := exec.CommandContext(probeCtx, ffprobePath, probeArgs...)
 		platform.HideSubprocessWindow(cmd)
 		if output, err := cmd.Output(); err == nil {
-			type timing struct {
-				Duration string `json:"duration"`
-			}
-			var result struct {
-				Streams []timing `json:"streams"`
-				Format  timing   `json:"format"`
-			}
-			if json.Unmarshal(output, &result) == nil {
-				// Audio can outlast the video. Prefer the selected video stream.
-				for _, source := range append(result.Streams, result.Format) {
-					if d, err := strconv.ParseFloat(source.Duration, 64); err == nil && d > 0 {
-						durationSec = d
-						break
-					}
-				}
-			}
+			durationSec = mediaext.VideoDuration(output)
 		} else if ctx.Err() != nil {
 			return ctx.Err()
 		} else if probeCtx.Err() == context.DeadlineExceeded {

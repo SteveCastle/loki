@@ -41,7 +41,7 @@ func newSwipeSimilarDeps(t *testing.T) *Dependencies {
 		"/lib/d.jpg":      {0, 1},
 	}
 	for p, v := range vecs {
-		if err := media.UpsertEmbedding(db, p, model, v, 0); err != nil {
+		if err := media.UpsertEmbedding(db, p, model, activeTestVector(v...), 0); err != nil {
 			t.Fatal(err)
 		}
 	}

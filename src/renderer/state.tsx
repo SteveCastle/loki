@@ -17,6 +17,7 @@ import {
 } from './platform';
 import { getAccess, initAccess } from './access';
 import type { Query, Predicate } from './query/types';
+import type { ConceptMatch } from './query/tag-concepts';
 import { predicateKey } from './query/types';
 import {
   addOrMergeSimilarityPredicate,
@@ -77,6 +78,10 @@ export type Item = {
   momentTranscript?: string;
   momentConcept?: string;
   momentConceptScore?: number;
+  conceptMatch?: ConceptMatch;
+  momentTemporal?: boolean;
+  momentLinearScore?: number;
+  supplemental?: boolean;
   photoFallback?: boolean;
   elo?: number | null;
   // Battles fought (from the battle log); drives anchor selection in
@@ -191,7 +196,7 @@ type LibraryState = {
     position: { x: number; y: number };
     target:
       | { type: 'library' }
-      | { type: 'file'; path: string; momentTime?: number; searchPreview?: boolean }
+      | { type: 'file'; path: string; momentTime?: number; searchPreview?: boolean; conceptMatch?: ConceptMatch; momentConcept?: string }
       | { type: 'tag'; tag: string }
       | { type: 'category'; category: string };
     // Multi-item selection built while the palette is open (shift+right-click

@@ -38,7 +38,9 @@ func TestResetDBDerivedState(t *testing.T) {
 	if _, err := newDB.Exec(`INSERT INTO media (path) VALUES ('/new/x.jpg')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := media.UpsertEmbedding(newDB, "/new/x.jpg", embedModel, []float32{0.6, 0.8}, 0); err != nil {
+	vec := make([]float32, tasks.ActiveEmbedModel().Dim)
+	vec[0], vec[1] = .6, .8
+	if err := media.UpsertEmbedding(newDB, "/new/x.jpg", embedModel, vec, 0); err != nil {
 		t.Fatal(err)
 	}
 

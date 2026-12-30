@@ -95,11 +95,24 @@ func ingestBackendTaskWithOptions(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mu
 
 	var allPaths []string
 	var newFiles []storage.FileInfo
+	updates := newMediaInsertBatch(ctx, q.Db)
 	for _, f := range files {
 		allPaths = append(allPaths, f.Path)
-		if _, ok := existingPaths[f.Path]; !ok {
+		if prior, ok := existingPaths[f.Path]; !ok {
 			newFiles = append(newFiles, f)
+		} else if prior.changed(f.Size, int64(f.MtimeMs)) {
+			updates.Add(f.Path, f.Size, int64(f.MtimeMs))
+			if updates.Full() {
+				if _, err := updates.Flush(); err != nil {
+					q.ErrorJob(j.ID)
+					return err
+				}
+			}
 		}
+	}
+	if _, err := updates.Flush(); err != nil {
+		q.ErrorJob(j.ID)
+		return err
 	}
 
 	q.PushJobStdout(j.ID, fmt.Sprintf("Found %d new files to ingest", len(newFiles)))
@@ -174,19 +187,6 @@ func ingestBackendTaskWithOptions(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mu
 // getExistingMediaPathsByPrefix returns media paths that start with prefix,
 // matched literally against the stored path (no filepath.Abs normalization —
 // storage paths like "s3://bucket/key" must not be touched).
-func getExistingMediaPathsByPrefix(db *sql.DB, prefix string) (map[string]struct{}, error) {
-	rows, err := db.Query(`SELECT path FROM media WHERE path LIKE ?`, prefix+"%")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := make(map[string]struct{})
-	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
-			return nil, err
-		}
-		result[p] = struct{}{}
-	}
-	return result, rows.Err()
+func getExistingMediaPathsByPrefix(db *sql.DB, prefix string) (map[string]ingestRevision, error) {
+	return readIngestRevisions(db, `SELECT path,coalesce(size,0),cast(coalesce(mtime,0) AS INTEGER) FROM media WHERE path LIKE ?`, prefix+"%")
 }

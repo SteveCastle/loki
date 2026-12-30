@@ -85,6 +85,15 @@ func expandMoments(items []mediaItemJSON, hits []tasks.MomentHit, scores map[str
 		}
 		for _, h := range matches {
 			item.SimilarityScore = h.SimilarityScore
+			item.Supplemental = h.Supplemental
+			item.MomentConcept, item.MomentTranscript = h.Concept, h.Transcript
+			item.MomentConceptScore = h.ConceptScore
+			item.MomentTemporal, item.MomentLinearScore = h.Temporal, h.LinearScore
+			item.ConceptMatch = nil
+			item.PhotoFallback = false
+			if h.HasMatch && !h.Photo {
+				item.ConceptMatch = &tasks.ConceptMatch{Mode: h.ConceptMode, Model: h.MatchModel, StartMS: h.MatchStartMS, EndMS: h.MatchEndMS}
+			}
 			if h.Photo {
 				item.PhotoFallback = mediaext.IsVideo(h.Path)
 				item.TimeStamp, item.MomentStart, item.MomentEnd = nil, nil, nil
@@ -93,8 +102,6 @@ func expandMoments(items []mediaItemJSON, hits []tasks.MomentHit, scores map[str
 				continue
 			}
 			t, start, end := float64(h.TimeMS)/1000, float64(h.StartMS)/1000, float64(h.EndMS)/1000
-			item.MomentConcept, item.MomentTranscript = h.Concept, h.Transcript
-			item.MomentConceptScore = h.ConceptScore
 			item.TimeStamp, item.MomentStart, item.MomentEnd, item.Score = &t, &start, &end, &h.Score
 			out = append(out, item)
 		}

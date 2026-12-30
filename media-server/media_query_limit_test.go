@@ -40,11 +40,11 @@ func TestMediaQueryVisualLimitWidens(t *testing.T) {
 		path := fmt.Sprintf("item-%04d.jpg", i)
 		// Monotonically less similar to the anchor (item-0000) as i grows.
 		angle := 0.0005 * float64(i)
-		vec := embedvec.Normalize([]float32{float32(math.Cos(angle)), float32(math.Sin(angle))})
+		vec := embedvec.Normalize(activeTestVector(float32(math.Cos(angle)), float32(math.Sin(angle))))
 		if _, err := media.Exec(path); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := emb.Exec(path, model, 2, embedvec.Encode(vec)); err != nil {
+		if _, err := emb.Exec(path, model, len(vec), embedvec.Encode(vec)); err != nil {
 			t.Fatal(err)
 		}
 	}

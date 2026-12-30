@@ -1,6 +1,20 @@
 import { mediaServerBase } from '../platform';
 
 export type ConceptMode = 'photo' | 'video';
+export type ConceptMatch = {
+  mode: ConceptMode;
+  model: string;
+  startMs: number;
+  endMs: number;
+};
+
+export type FeedbackSource = {
+  path: string;
+  timeStamp?: number;
+  conceptMatch?: ConceptMatch;
+  momentConcept?: string;
+};
+
 export type ConceptSample = {
   path: string;
   timeStamp: number | null;
@@ -10,6 +24,7 @@ export type ConceptSample = {
   manual?: boolean;
   /** Explicitly chosen non-match, kept across random draws. */
   pinned?: boolean;
+  match?: ConceptMatch;
 };
 export type ConceptSelection = {
   label: string;
@@ -115,17 +130,25 @@ export function addConceptExamples(
   mode: ConceptMode,
   label: string,
   positive: boolean,
-  samples: { path: string; timeStamp?: number }[],
+  samples: FeedbackSource[],
   token: Token
 ) {
   return conceptRequest<TagConcept>(mode, token, {
     action: 'add',
     label,
     positive,
-    samples: samples.map(({ path, timeStamp }) => ({
-      path,
-      timeStamp: mode === 'video' ? timeStamp ?? null : null,
-    })),
+    samples: samples.map(({ path, timeStamp, conceptMatch }) => {
+      // Preserve the exact classified sample independently of the playback
+      // position, which can point at a nearby frame or transcript cue.
+      if (conceptMatch?.mode === mode) {
+        return {
+          path,
+          timeStamp: (conceptMatch.startMs + conceptMatch.endMs) / 2000,
+          match: conceptMatch,
+        };
+      }
+      return { path, timeStamp: mode === 'video' ? timeStamp ?? null : null };
+    }),
   });
 }
 

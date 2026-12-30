@@ -127,7 +127,7 @@ func extractVideoFrame(ctx context.Context, videoPath string, outputPath string)
 	}
 
 	err := runFFmpegSingleFrame(ctx, videoPath, outputPath, seekTime)
-	if err != nil && seekTime > 0 && ctx.Err() == nil {
+	if errors.Is(err, errNoFrame) && seekTime > 0 && ctx.Err() == nil {
 		// Mid-seek produced no frame (stream shorter than the container claims,
 		// single-frame animations, etc.) — retry from the start.
 		err = runFFmpegSingleFrame(ctx, videoPath, outputPath, 0)
@@ -156,8 +156,11 @@ func runFFmpegSingleFrame(ctx context.Context, videoPath, outputPath string, see
 	if seekTime > 0 {
 		args = append(args, "-ss", fmt.Sprintf("%.3f", seekTime))
 	}
+	args = append(args, "-i", videoPath)
+	if mediaext.IsVideo(videoPath) {
+		args = append(args, "-map", "0:V:0")
+	}
 	args = append(args,
-		"-i", videoPath,
 		"-frames:v", "1",
 		"-q:v", "2",
 		"-y",
@@ -191,29 +194,21 @@ func runFFmpegSingleFrame(ctx context.Context, videoPath, outputPath string, see
 // errNoFrame is runFFmpegSingleFrame's "ffmpeg exited 0 but wrote nothing".
 var errNoFrame = errors.New("ffmpeg completed but output file not found")
 
-// probeVideoDuration returns the container duration in seconds from a
+// probeVideoDuration returns the selected video duration in seconds from a
 // header-only ffprobe (no frame decoding), or 0 when it can't be determined.
 func probeVideoDuration(ctx context.Context, videoPath string) float64 {
 	cmd := exec.CommandContext(ctx, deps.MustBundled("ffprobe"),
 		"-v", "error",
 		"-protocol_whitelist", "file", "-format_whitelist", localMediaFormats,
-		"-show_entries", "format=duration",
-		"-of", "default=noprint_wrappers=1:nokey=1",
+		"-select_streams", "V:0", "-show_entries", "stream=duration:format=duration",
+		"-of", "json",
 		videoPath)
 	platform.HideSubprocessWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return 0
 	}
-	s := strings.TrimSpace(string(out))
-	if s == "" || s == "N/A" {
-		return 0
-	}
-	d, err := strconv.ParseFloat(s, 64)
-	if err != nil || d < 0 {
-		return 0
-	}
-	return d
+	return mediaext.VideoDuration(out)
 }
 
 // describeFile describes one media file with the text model.

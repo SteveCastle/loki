@@ -18,9 +18,13 @@ func TestBuildIndexFromDBAndSimilarUsesIt(t *testing.T) {
 	if err := media.InitializeSchema(db); err != nil {
 		t.Fatal(err)
 	}
-	_ = media.UpsertEmbedding(db, "q.jpg", EmbedModelID, embedvecNormalize([]float32{1, 0}), 0)
-	_ = media.UpsertEmbedding(db, "a.jpg", EmbedModelID, embedvecNormalize([]float32{0.9, 0.1}), 0)
-	_ = media.UpsertEmbedding(db, "b.jpg", EmbedModelID, embedvecNormalize([]float32{-1, 0}), 0)
+	for path, prefix := range map[string][]float32{"q.jpg": {1, 0}, "a.jpg": {.9, .1}, "b.jpg": {-1, 0}} {
+		v := make([]float32, EmbedDim)
+		copy(v, prefix)
+		if err := media.UpsertEmbedding(db, path, EmbedModelID, embedvecNormalize(v), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	idx, err := BuildIndexFromDB(db, EmbedModelID, nil)
 	if err != nil {

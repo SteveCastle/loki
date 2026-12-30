@@ -7,6 +7,8 @@ import (
 	"log"
 	"net/http"
 	"sort"
+
+	"github.com/stevecastle/shrike/tasks"
 )
 
 // mediaItemJSON is one library item as the renderer's Item type expects it:
@@ -16,24 +18,28 @@ import (
 // at a fraction of the allocation (a map per row plus key sorting on encode
 // made a million-row result cost gigabytes).
 type mediaItemJSON struct {
-	MomentConceptScore float32  `json:"momentConceptScore,omitempty"`
-	MomentConcept      string   `json:"momentConcept,omitempty"`
-	PhotoFallback      bool     `json:"photoFallback,omitempty"`
-	MomentTranscript   string   `json:"momentTranscript,omitempty"`
-	MomentStart        *float64 `json:"momentStart,omitempty"`
-	MomentEnd          *float64 `json:"momentEnd,omitempty"`
-	Path               string   `json:"path"`
-	ModifiedMs         int64    `json:"modifiedMs"`
-	MtimeMs            int64    `json:"mtimeMs"`
-	Elo                *float64 `json:"elo,omitempty"`
-	Battles            *int64   `json:"battles,omitempty"`
-	Height             *int64   `json:"height,omitempty"`
-	Width              *int64   `json:"width,omitempty"`
-	Weight             *float64 `json:"weight,omitempty"`
-	TagLabel           *string  `json:"tagLabel,omitempty"`
-	TimeStamp          *float64 `json:"timeStamp,omitempty"`
-	Score              *float32 `json:"score,omitempty"`
-	SimilarityScore    *float32 `json:"similarityScore,omitempty"`
+	ConceptMatch       *tasks.ConceptMatch `json:"conceptMatch,omitempty"`
+	MomentTemporal     bool                `json:"momentTemporal,omitempty"`
+	MomentLinearScore  float32             `json:"momentLinearScore,omitempty"`
+	Supplemental       bool                `json:"supplemental,omitempty"`
+	MomentConceptScore float32             `json:"momentConceptScore,omitempty"`
+	MomentConcept      string              `json:"momentConcept,omitempty"`
+	PhotoFallback      bool                `json:"photoFallback,omitempty"`
+	MomentTranscript   string              `json:"momentTranscript,omitempty"`
+	MomentStart        *float64            `json:"momentStart,omitempty"`
+	MomentEnd          *float64            `json:"momentEnd,omitempty"`
+	Path               string              `json:"path"`
+	ModifiedMs         int64               `json:"modifiedMs"`
+	MtimeMs            int64               `json:"mtimeMs"`
+	Elo                *float64            `json:"elo,omitempty"`
+	Battles            *int64              `json:"battles,omitempty"`
+	Height             *int64              `json:"height,omitempty"`
+	Width              *int64              `json:"width,omitempty"`
+	Weight             *float64            `json:"weight,omitempty"`
+	TagLabel           *string             `json:"tagLabel,omitempty"`
+	TimeStamp          *float64            `json:"timeStamp,omitempty"`
+	Score              *float32            `json:"score,omitempty"`
+	SimilarityScore    *float32            `json:"similarityScore,omitempty"`
 }
 
 func nullF(v sql.NullFloat64) *float64 {

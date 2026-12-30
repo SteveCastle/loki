@@ -53,6 +53,7 @@ func TestVideoThumbnailFallback(t *testing.T) {
 	model := ActiveEmbedModel().ID
 	idx := embedindex.New()
 	for path, vec := range map[string][]float32{"query.jpg": {1, 0}, "a.mp4": {0, 1}, "b.mov": {1, 0}} {
+		vec = photoFixture(vec)
 		if err := media.UpsertEmbedding(db, path, model, vec, 0); err != nil {
 			t.Fatal(err)
 		}

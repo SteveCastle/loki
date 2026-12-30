@@ -9,9 +9,13 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// embedvecNormalize wraps embedvec.Normalize so later task tests (11, 13)
-// in this package can reuse the helper without importing embedvec directly.
-func embedvecNormalize(v []float32) []float32 { return embedvec.Normalize(v) }
+// Place synthetic test directions in the registered image model's space.
+func photoFixture(v []float32) []float32 {
+	out := make([]float32, EmbedDim)
+	copy(out, v)
+	return out
+}
+func embedvecNormalize(v []float32) []float32 { return embedvec.Normalize(photoFixture(v)) }
 
 func norm(t *testing.T, v []float32) []float32 {
 	t.Helper()

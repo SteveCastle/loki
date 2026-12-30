@@ -43,14 +43,14 @@ func TestMediaQueryVisualFiltersFirst(t *testing.T) {
 
 	insertMedia("anchor.jpg", true)
 	if err := media.UpsertEmbedding(db, "anchor.jpg", model,
-		embedvec.Normalize([]float32{1, 0}), 0); err != nil {
+		activeTestVector(1, 0), 0); err != nil {
 		t.Fatal(err)
 	}
 	// The tagged item the old behavior lost: similarity 0 to the anchor, so it
 	// ranks behind every decoy.
 	insertMedia("wanted.jpg", true)
 	if err := media.UpsertEmbedding(db, "wanted.jpg", model,
-		embedvec.Normalize([]float32{0, 1}), 0); err != nil {
+		activeTestVector(0, 1), 0); err != nil {
 		t.Fatal(err)
 	}
 	// 1000 untagged decoys, every one more similar to the anchor than wanted.jpg
@@ -67,8 +67,8 @@ func TestMediaQueryVisualFiltersFirst(t *testing.T) {
 	}
 	for i := 0; i < 1000; i++ {
 		angle := 0.1 + 0.001*float64(i) // decoy cosines ~0.995..0.45, all > 0
-		vec := embedvec.Normalize([]float32{float32(math.Cos(angle)), float32(math.Sin(angle))})
-		if _, err := stmt.Exec(fmt.Sprintf("decoy-%04d.jpg", i), model, 2, embedvec.Encode(vec)); err != nil {
+		vec := embedvec.Normalize(activeTestVector(float32(math.Cos(angle)), float32(math.Sin(angle))))
+		if _, err := stmt.Exec(fmt.Sprintf("decoy-%04d.jpg", i), model, len(vec), embedvec.Encode(vec)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -138,7 +138,7 @@ func TestMediaQueryVisualEmptyFilterSkipsScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := media.UpsertEmbedding(db, "anchor.jpg", model,
-		embedvec.Normalize([]float32{1, 0}), 0); err != nil {
+		activeTestVector(1, 0), 0); err != nil {
 		t.Fatal(err)
 	}
 

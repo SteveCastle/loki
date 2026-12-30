@@ -152,6 +152,10 @@ func prepareEmbedOp(run *ItemRun) (*ItemProcessor, error) {
 	return &ItemProcessor{
 		SkipExisting: func(path string) (bool, error) { return media.HasEmbedding(db, path, model.ID) },
 		Process: func(ctx context.Context, path, localPath string) (*ItemCommit, error) {
+			source, err := media.CaptureEmbeddingSource(db, path)
+			if err != nil {
+				return nil, err
+			}
 			imagePath, tempFrame, ferr := extractFrameForFile(ctx, localPath, timeout)
 			if ferr != nil {
 				if errors.Is(ferr, errUndecodable) {
@@ -186,10 +190,10 @@ func prepareEmbedOp(run *ItemRun) (*ItemProcessor, error) {
 			}
 			return &ItemCommit{
 				Commit: func() error {
-					if err := media.UpsertEmbedding(db, path, model.ID, vec, 0); err != nil {
+					if err := media.UpsertEmbeddingForSource(db, path, model.ID, vec, source); err != nil {
 						return err
 					}
-					indexAdd(model.ID, path, vec) // index normalizes internally
+					indexAddForDB(db, model.ID, path, vec) // index normalizes internally
 					if countsForStats {
 						notifyProgress(ProgressEmbedding, 1)
 					}

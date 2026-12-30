@@ -258,6 +258,13 @@ describe('context palette scope toggle', () => {
 
   it('retains distinct search hits from one video as separate training examples', () => {
     const path = 'C:/media/film.mp4';
+    const frame = { mode: 'photo', model: 'siglip', startMs: 0, endMs: 0 };
+    const clip = { mode: 'video', model: 'clipstral', startMs: 10000, endMs: 14000 };
+    mockContext.query.predicates.push({ type: 'visual', value: 'wave', exclude: false });
+    mockContext.library = [
+      { path, timeStamp: 0, momentStart: 0, conceptMatch: frame, momentConcept: 'wave' },
+      { path, timeStamp: 12.5, momentStart: 10, conceptMatch: clip },
+    ];
     Object.assign(mockContext.contextPalette, {
       target: { type: 'file', path, momentTime: 0, searchPreview: true },
       selection: [path],
@@ -266,8 +273,8 @@ describe('context palette scope toggle', () => {
     renderPalette();
     choose('Train');
     expect(JSON.parse(screen.getByTestId('concept-samples').textContent!)).toEqual([
-      { path, timeStamp: 0, searchPreview: true },
-      { path, timeStamp: 12.5, searchPreview: true },
+      { path, timeStamp: 0, searchPreview: true, conceptMatch: frame, momentConcept: 'wave' },
+      { path, timeStamp: 12.5, searchPreview: true, conceptMatch: clip },
     ]);
   });
 

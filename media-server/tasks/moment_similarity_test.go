@@ -12,23 +12,48 @@ import (
 )
 
 func TestImageSimilarityMixedModels(t *testing.T) {
-	for _, same := range []bool{true, false} {
-		photos := []MomentHit{{Photo: true, Path: "ref.jpg", Score: 1}, {Photo: true, Path: "copy.jpg", Score: 1}, {Photo: true, Path: "other.jpg", Score: .4}}
-		frames := []MomentHit{{Path: "a.mp4", TimeMS: 100, Score: .75}}
-		motion := []MomentHit{{Path: "a.mp4", EndMS: 4000, Score: .7}}
-		hits := mergeImageMatches(photos, frames, motion, same, 4)
-		if len(hits) != 4 || hits[0].Path != "ref.jpg" || hits[1].Path != "copy.jpg" {
-			t.Fatal(hits)
+	ctx := t.Context()
+	db := newMomentTestDB(t)
+	const model = "test"
+	if _, err := db.Exec("INSERT INTO media(path) VALUES ('a.mp4')"); err != nil {
+		t.Fatal(err)
+	}
+	id, _, _, err := media.BeginMomentIndex(ctx, db, "a.mp4", model, 1, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := media.SaveMoments(ctx, db, id, []media.Moment{
+		{StartMS: 0, EndMS: 0, Vector: []float32{.6, .8}},
+		{StartMS: 1000, EndMS: 1000, Vector: []float32{.8, .6}},
+		{StartMS: 4000, EndMS: 4000, Vector: []float32{1, 0}},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	search := func() []MomentHit {
+		photos := []MomentHit{{Photo: true, Path: "ref.jpg", Score: 1}, {Photo: true, Path: "copy.jpg", Score: 1}, {Photo: true, Path: "near.jpg", Score: .999876}}
+		frames := []MomentHit{{Path: "frame.mp4", Score: .386}}
+		motion := []MomentHit{{Path: "a.mp4", TimeMS: 2000, EndMS: 4000, Score: 1}, {Path: "frame.mp4", TimeMS: 1000, EndMS: 3000, Score: .98}, {Path: "missing.mp4", EndMS: 4000, Score: .96}}
+		hits, err := mergeImageMatches(ctx, db, model, []float32{1, 0}, photos, frames, motion, 8)
+		if err != nil {
+			t.Fatal(err)
 		}
-		for _, h := range hits[2:] {
-			want := float32(.75)
-			if h.Photo {
-				want = .4
-			}
-			if h.SimilarityScore == nil || *h.SimilarityScore != want {
-				t.Fatalf("lost raw similarity: %+v", h)
-			}
-		}
+		return hits
+	}
+	hits := search()
+	if len(hits) != 6 || hits[0].Path != "ref.jpg" || hits[1].Path != "copy.jpg" || hits[2].Path != "near.jpg" || hits[4].Path != "frame.mp4" {
+		t.Fatal(hits)
+	}
+	if h := hits[3]; h.Path != "a.mp4" || h.MatchStartMS != 1000 || h.TimeMS != 1000 || h.MatchModel != model || h.SimilarityScore == nil || math.Abs(float64(*h.SimilarityScore)-.8) > .01 {
+		t.Fatal(h)
+	}
+	if h := hits[5]; !h.Supplemental || h.SimilarityScore == nil || *h.SimilarityScore != .96 {
+		t.Fatal(h)
+	}
+	if _, err := db.Exec("UPDATE media SET size=123 WHERE path='a.mp4'"); err != nil {
+		t.Fatal(err)
+	}
+	if hits := search(); !hits[4].Supplemental || hits[4].Path != "a.mp4" {
+		t.Fatal(hits)
 	}
 }
 

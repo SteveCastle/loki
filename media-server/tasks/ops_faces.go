@@ -439,6 +439,11 @@ func (st *facesOpState) routingPool(ctx context.Context, run *ItemRun) (*servePo
 // the persistent routing pool and persists it (same contract as the old
 // on-the-fly path: the next lookup — search or a later scan — is free).
 func (st *facesOpState) routeEmbed(ctx context.Context, run *ItemRun, path, localPath string) ([]float32, error) {
+	db := run.Queue.Db
+	source, err := media.CaptureEmbeddingSource(db, path)
+	if err != nil {
+		return nil, err
+	}
 	pool, perr := st.routingPool(ctx, run)
 	if perr != nil {
 		return nil, perr
@@ -468,10 +473,10 @@ func (st *facesOpState) routeEmbed(ctx context.Context, run *ItemRun, path, loca
 	if err != nil {
 		return nil, err
 	}
-	db := run.Queue.Db
-	if uerr := media.UpsertEmbedding(db, path, st.embedModel.ID, vec, 0); uerr == nil {
-		indexAdd(st.embedModel.ID, path, vec) // index normalizes internally
+	if err = media.UpsertEmbeddingForSource(db, path, st.embedModel.ID, vec, source); err != nil {
+		return nil, err
 	}
+	indexAddForDB(db, st.embedModel.ID, path, vec)
 	return vec, nil
 }
 

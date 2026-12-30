@@ -246,6 +246,7 @@ func mergeImport(ctx context.Context, deps *Dependencies, workDir string, dest s
 	mrows.Close()
 
 	// --- copy file bytes for newly-imported items ---
+	uploaded := map[string]string{}
 	for rel := range newPaths {
 		// Keys are flat filenames; reject anything else from an untrusted
 		// archive so a crafted key can't escape the extract dir.
@@ -267,15 +268,16 @@ func mergeImport(ctx context.Context, deps *Dependencies, workDir string, dest s
 		}
 		f.Close()
 		res.Files++
+		uploaded[rel] = abs
 	}
 
 	// --- per-item referencing rows (only for newly-imported items) ---
 	mergeRelKeyed(src, dst, newPaths, absByRel,
 		`SELECT media_path, tag_label, category_label, weight, time_stamp, created_at FROM media_tag_by_category`,
 		`INSERT OR IGNORE INTO media_tag_by_category(media_path, tag_label, category_label, weight, time_stamp, created_at) VALUES(?,?,?,?,?,?)`, 6)
-	mergeRelKeyed(src, dst, newPaths, absByRel,
-		`SELECT media_path, model, dim, vector, created_at FROM media_embedding`,
-		`INSERT OR IGNORE INTO media_embedding(media_path, model, dim, vector, created_at) VALUES(?,?,?,?,?)`, 5)
+	if err := importEmbeddings(src, dst, uploaded, res); err != nil {
+		return nil, err
+	}
 	mergeRelKeyed(src, dst, newPaths, absByRel,
 		`SELECT media_path, model, face_count, scanned_at FROM face_scan`,
 		`INSERT OR IGNORE INTO face_scan(media_path, model, face_count, scanned_at) VALUES(?,?,?,?)`, 4)
@@ -374,6 +376,55 @@ func mergeImport(ctx context.Context, deps *Dependencies, workDir string, dest s
 		`INSERT OR IGNORE INTO face_cannot_link(face_a, face_b) VALUES(?,?)`, false)
 
 	return res, nil
+}
+
+func importEmbeddings(src, dst *sql.DB, uploaded map[string]string, res *importResult) error {
+	var hasTable, hasProfile bool
+	if err := src.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_embedding'),
+	 EXISTS(SELECT 1 FROM pragma_table_info('media_embedding') WHERE name='profile')`).Scan(&hasTable, &hasProfile); err != nil || !hasTable {
+		return err
+	}
+	profileColumn := "''"
+	if hasProfile {
+		profileColumn = "profile"
+	}
+	rows, err := src.Query("SELECT media_path,model,dim,vector,created_at," + profileColumn + " FROM media_embedding")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	skipped := 0
+	for rows.Next() {
+		var rel, model, profile string
+		var dim int
+		var data []byte
+		var at sql.NullInt64
+		if err := rows.Scan(&rel, &model, &dim, &data, &at, &profile); err != nil {
+			skipped++
+			continue
+		}
+		path, ok := uploaded[rel]
+		if !ok {
+			continue
+		}
+		if !media.TransferableEmbedding(model, profile, dim, data) {
+			skipped++
+			continue
+		}
+		source, err := media.CaptureEmbeddingSource(dst, path)
+		if err != nil {
+			skipped++
+			continue
+		}
+		if _, err := dst.Exec(`INSERT OR IGNORE INTO media_embedding(media_path,model,dim,vector,created_at,profile,source_size,source_ns)
+		 VALUES(?,?,?,?,?,?,?,?)`, path, model, dim, data, at, profile, source.Size, source.ModifiedNS); err != nil {
+			return err
+		}
+	}
+	if skipped > 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("Skipped %d invalid or incompatible embeddings. Reindex the affected files.", skipped))
+	}
+	return rows.Err()
 }
 
 func mergeSimple(src, dst *sql.DB, query, insert string, ncol int) {

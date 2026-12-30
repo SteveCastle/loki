@@ -283,7 +283,7 @@ func TestDuplicatesCheckPreviewThenRecord(t *testing.T) {
 		if _, err := db.Exec(`INSERT INTO media (path, width, height) VALUES (?, 640, 480)`, p); err != nil {
 			t.Fatal(err)
 		}
-		if err := media.UpsertEmbedding(db, p, model, v, 0); err != nil {
+		if err := media.UpsertEmbedding(db, p, model, activeTestVector(v...), 0); err != nil {
 			t.Fatal(err)
 		}
 	}

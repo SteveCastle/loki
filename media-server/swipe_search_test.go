@@ -47,13 +47,13 @@ func newSwipeTextDeps(t *testing.T, query string) *Dependencies {
 		"/lib/d.jpg":      {0, 1},
 	}
 	for p, v := range vecs {
-		if err := media.UpsertEmbedding(db, p, model, v, 0); err != nil {
+		if err := media.UpsertEmbedding(db, p, model, activeTestVector(v...), 0); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	swipeTextVecMu.Lock()
-	swipeTextVecs[query] = swipeTextVec{vec: []float32{1, 0}, model: model, at: time.Now()}
+	swipeTextVecs[query] = swipeTextVec{vec: activeTestVector(1, 0), model: model, at: time.Now()}
 	swipeTextVecMu.Unlock()
 	t.Cleanup(func() {
 		swipeTextVecMu.Lock()

@@ -1,4 +1,5 @@
 import { Database } from './database';
+import { prepareMergedEmbeddings } from './merge-embeddings';
 import path from 'path';
 import crypto from 'crypto';
 import * as clipboard from './clipboard';
@@ -922,6 +923,11 @@ export async function eraseMediaReferences(
         'forgetMedia:embeddings'
       );
       result.embeddings = embeddings.changes;
+      if (embeddings.changes && (await tableExists(db, 'embedding_changes'))) {
+        await db.run('INSERT INTO embedding_changes(media_path) VALUES(?)', [
+          filePath,
+        ]);
+      }
     }
 
     if (hasFaces) {
@@ -1014,7 +1020,7 @@ const forgetMedia =
 // mergeItemMetadata: consolidate a multi-selection into its FIRST item — the
 // synchronous client-side "Merge" action behind the context palette's
 // discrete selection. Metadata merge is additive (tag rows and per-model
-// embedding rows the target lacks are copied in; the target's own rows always
+// verified identical files may supply missing vectors. The target's own rows always
 // win; an empty transcript is filled from the first source that has one, and
 // that source's .vtt sidecar file is moved to sit next to the target). The
 // sources are then DELETED: file trashed (unlink fallback), leftover .vtt
@@ -1081,6 +1087,9 @@ const mergeItemMetadata =
     // Embedding table belongs to the Go server's schema — a viewer-only
     // library may not have it (same guard as eraseMediaReferences above).
     const hasEmbeddings = await tableExists(db, 'media_embedding');
+    const mergeVectors = hasEmbeddings
+      ? await prepareMergedEmbeddings(db, target, sources)
+      : null;
 
     await db.withTransaction(async () => {
       const countRows = async (sql: string) =>
@@ -1118,31 +1127,9 @@ const mergeItemMetadata =
           `SELECT COUNT(*) AS n FROM media_tag_by_category WHERE media_path = ?`
         )) - tagsBefore;
 
-      if (hasEmbeddings) {
-        const embBefore = await countRows(
-          `SELECT COUNT(*) AS n FROM media_embedding WHERE media_path = ?`
-        );
-        for (const src of sources) {
-          // PK (media_path, model): the target's existing per-model vectors
-          // win; earlier sources win over later ones for models it lacks.
-          // eslint-disable-next-line no-await-in-loop
-          await db.run(
-            `INSERT OR IGNORE INTO media_embedding
-               (media_path, model, dim, vector, created_at)
-             SELECT ?, model, dim, vector, created_at
-             FROM media_embedding WHERE media_path = ?`,
-            [target, src],
-            'mergeItemMetadata:embeddings'
-          );
-        }
-        result.embeddings =
-          (await countRows(
-            `SELECT COUNT(*) AS n FROM media_embedding WHERE media_path = ?`
-          )) - embBefore;
-      }
+      if (mergeVectors) result.embeddings = await mergeVectors();
 
-      // Transcript column: fill only when the target has none — never
-      // overwrite.
+      // Only fill the transcript if the target has none.
       const targetRow = await db.get(
         `SELECT transcript FROM media WHERE path = ?`,
         [target],

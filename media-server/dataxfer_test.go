@@ -16,6 +16,7 @@ import (
 
 	"github.com/stevecastle/shrike/media"
 	"github.com/stevecastle/shrike/storage"
+	"github.com/stevecastle/shrike/tasks"
 	_ "modernc.org/sqlite"
 )
 
@@ -76,6 +77,12 @@ func xferSchema(t *testing.T) *sql.DB {
 	}
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { db.Close() })
+	// Import publishes both indexes. Detach them before this test's
+	// temporary database closes so the next library can build its own.
+	t.Cleanup(func() {
+		tasks.SetVectorIndex(nil)
+		tasks.SetFaceIndexForModel(nil, "", nil)
+	})
 	if err := media.InitializeSchema(db); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +109,7 @@ func TestExportImportRoundTrip_LocalToS3(t *testing.T) {
 	srcDB.Exec(`INSERT INTO tag(label, category_label, weight) VALUES('beach','Places',0)`)
 	srcDB.Exec(`INSERT INTO media_tag_by_category(media_path, tag_label, category_label, weight, time_stamp) VALUES(?, 'beach','Places',0,0)`, aPath)
 	vec := []byte{1, 2, 3, 4}
-	srcDB.Exec(`INSERT INTO media_embedding(media_path, model, dim, vector, created_at) VALUES(?, 'siglip2-base-patch16-224', 1, ?, 0)`, aPath, vec)
+	srcDB.Exec(`INSERT INTO media_embedding(media_path, model, dim, vector, created_at) VALUES(?, 'siglip2-base-patch16-224', 768, ?, 0)`, aPath, append(vec, make([]byte, 767*4)...))
 	srcDB.Exec(`INSERT INTO person(name) VALUES('Alice')`)
 	var personID int64
 	srcDB.QueryRow(`SELECT id FROM person WHERE name='Alice'`).Scan(&personID)

@@ -82,7 +82,7 @@ func TestDedupeMergesDuplicatesAndDeletesZeroByte(t *testing.T) {
 	          VALUES (?, 'sunset', 'Scene', 1, 0)`, keep)
 	mustSeed(`INSERT INTO media_tag_by_category (media_path, tag_label, category_label, weight, time_stamp)
 	          VALUES (?, 'beach', 'Scene', 1, 0)`, dup)
-	mustSeed(`INSERT INTO media_embedding (media_path, model, dim, vector) VALUES (?, 'm1', 1, x'aa')`, dup)
+	mustSeed(`INSERT INTO media_embedding (media_path, model, dim, vector) VALUES (?, 'm1', 1, x'0000803f')`, dup)
 
 	var mu sync.Mutex
 	if err := dedupeTask(j, q, &mu); err != nil {

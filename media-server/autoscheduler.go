@@ -241,6 +241,7 @@ func startAutoScheduler(deps *Dependencies) {
 			ticker := time.NewTicker(schedTick)
 			defer ticker.Stop()
 			for {
+				queueEmbeddingRepairs(deps.Queue)
 				autoSched.tick()
 				<-ticker.C
 			}

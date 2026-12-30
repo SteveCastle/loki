@@ -15,6 +15,28 @@ import (
 	"github.com/stevecastle/shrike/tasks"
 )
 
+func TestConceptMatchExpansion(t *testing.T) {
+	const path = "a.mp4"
+	items := expandMoments([]mediaItemJSON{{Path: path}}, []tasks.MomentHit{
+		{Path: path, Score: 1, TimeMS: 700, HasMatch: true, ConceptMode: "video", MatchModel: "model", MatchStartMS: 0, MatchEndMS: 4000, Concept: "wave", ConceptScore: .8, Temporal: true, LinearScore: .4},
+		{Path: path, Score: .5, TimeMS: 5500, Supplemental: true, HasMatch: true, ConceptMode: "photo", MatchModel: "frame", MatchStartMS: 5000, MatchEndMS: 5000},
+		{Path: path, Score: .2, TimeMS: 12000, Transcript: "only text"},
+	}, nil)
+	if len(items) != 3 {
+		t.Fatal(items)
+	}
+	a, b, c := items[0], items[1], items[2]
+	if *a.TimeStamp != .7 || !a.MomentTemporal || a.MomentLinearScore != .4 || a.ConceptMatch == nil || a.ConceptMatch.EndMS != 4000 || a.ConceptMatch.StartMS != 0 {
+		t.Fatal(a)
+	}
+	if b.MomentTemporal || b.MomentConcept != "" || !b.Supplemental || b.ConceptMatch == nil || b.ConceptMatch.Mode != "photo" || b.ConceptMatch.StartMS != 5000 {
+		t.Fatal(b)
+	}
+	if c.ConceptMatch != nil || c.Supplemental {
+		t.Fatal(c)
+	}
+}
+
 // Exercise the same endpoint as Electron without touching a real library.
 // Use known scores to check the filter, order, and path-to-moments expansion.
 func TestMomentQueryInstalled(t *testing.T) {

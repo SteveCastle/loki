@@ -1,12 +1,13 @@
 import { useContext, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { GlobalStateContext } from '../../state';
-import { isMomentSource, timeLabel } from '../../query/moments';
+import { isMomentSource, SIGLIP, timeLabel } from '../../query/moments';
 import { followConceptJob } from '../../query/concept-refresh';
 import {
   addConceptExamples,
   listTrainedConcepts,
   type ConceptMode,
+  type FeedbackSource,
   type TrainedConcept,
 } from '../../query/tag-concepts';
 import { isIndexableImage, isIndexableVideo } from './context-query';
@@ -14,7 +15,7 @@ import './concept-actions.css';
 
 type Props = {
   authToken?: string | null;
-  samples: { path: string; timeStamp?: number }[];
+  samples: FeedbackSource[];
   onClose: () => void;
 };
 
@@ -23,7 +24,10 @@ function suggestedConcept(concepts: TrainedConcept[], terms: string[]) {
   // Match the server's conceptWords boundaries, including punctuation in
   // natural language. Leave ambiguous searches for the user to disambiguate.
   const words = (text: string) =>
-    text.toLowerCase().replace(/[^\p{L}\p{Nd}\p{M}]+/gu, ' ').trim();
+    text
+      .toLowerCase()
+      .replace(/[^\p{L}\p{Nd}\p{M}]+/gu, ' ')
+      .trim();
   const queries = terms.map((term) => ' ' + words(term) + ' ');
   const matched = concepts.filter(({ phrase }) =>
     queries.some((term) => term.includes(' ' + words(phrase) + ' '))
@@ -34,14 +38,24 @@ function suggestedConcept(concepts: TrainedConcept[], terms: string[]) {
 export default function ConceptActions({ authToken, samples, onClose }: Props) {
   const { libraryService } = useContext(GlobalStateContext);
   const client = useQueryClient();
-  const [chosenMode, setMode] = useState<ConceptMode>('video');
+  const [chosenMode, setMode] = useState<ConceptMode>();
   const [choice, setChoice] = useState<string>();
   const [pending, setPending] = useState<boolean>();
   const [error, setError] = useState('');
-  const photos = samples.filter((s) => isIndexableImage(s.path));
+  const photos = samples.filter(
+    (s) =>
+      isIndexableImage(s.path) ||
+      (s.conceptMatch?.mode === 'photo' && s.conceptMatch.model === SIGLIP)
+  );
   const videos = samples.filter((s) => isIndexableVideo(s.path));
   const mixed = photos.length > 0 && videos.length > 0;
-  const mode = mixed ? chosenMode : videos.length ? 'video' : 'photo';
+  const sourceMode = samples.find((s) => s.momentConcept && s.conceptMatch)
+    ?.conceptMatch?.mode;
+  const mode = mixed
+    ? chosenMode ?? sourceMode ?? 'video'
+    : videos.length
+    ? 'video'
+    : 'photo';
   const targets = mode === 'video' ? videos : photos;
   const key = ['trained-concepts', mode];
   const list = useQuery(
@@ -65,20 +79,45 @@ export default function ConceptActions({ authToken, samples, onClose }: Props) {
       ...(p.nodes ?? []).filter((n) => n.kind === 'text').map((n) => n.value),
     ])
     .filter(Boolean);
+  const origins = new Set(
+    targets
+      .map((s) =>
+        s.conceptMatch && s.conceptMatch.mode !== mode
+          ? undefined
+          : s.momentConcept
+      )
+      .filter(Boolean)
+  );
   const selected =
-    choice === undefined
-      ? suggestedConcept(concepts, terms)
-      : concepts.find((c) => c.label === choice);
+    choice !== undefined
+      ? concepts.find((c) => c.label === choice)
+      : origins.size === 1
+      ? concepts.find((c) => origins.has(c.phrase))
+      : origins.size
+      ? undefined
+      : suggestedConcept(concepts, terms);
   const busy = pending !== undefined;
   const video = mode === 'video';
+  const match = targets[0].conceptMatch;
   const description =
     targets.length === 1
-      ? video
+      ? match?.mode === mode
+        ? video
+          ? `Clip ${timeLabel(match.startMs / 1000)}–${timeLabel(
+              match.endMs / 1000
+            )}`
+          : 'Frame at ' + timeLabel(match.startMs / 1000)
+        : video
         ? targets[0].timeStamp == null
           ? 'Video midpoint'
           : 'Clip at ' + timeLabel(targets[0].timeStamp)
         : '1 photo'
-      : targets.length.toLocaleString() + (video ? ' clips' : ' photos');
+      : targets.length.toLocaleString() +
+        (video
+          ? ' clips'
+          : targets.some((t) => t.conceptMatch)
+          ? ' visual examples'
+          : ' photos');
 
   const add = async (positive: boolean) => {
     if (!selected || selected.busy || busy) return;
@@ -136,10 +175,7 @@ export default function ConceptActions({ authToken, samples, onClose }: Props) {
   };
 
   return (
-    <section
-      className="concept-actions"
-      aria-label="Add concept examples"
-    >
+    <section className="concept-actions" aria-label="Add concept examples">
       <div className="generate-mode-row">
         <span className="action-group-title">Train concept</span>
         {mixed ? (

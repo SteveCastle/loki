@@ -242,7 +242,9 @@ func TestEverythingTaskSelection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := media.UpsertEmbedding(db, image, "dinov2-base", []float32{1}, 0); err != nil {
+	v := make([]float32, EmbedDim)
+	v[0] = 1
+	if err := media.UpsertEmbedding(db, image, "dinov2-base", v, 0); err != nil {
 		t.Fatal(err)
 	}
 	query := "--query64=" + base64.StdEncoding.EncodeToString([]byte(`path:"*chosen.*"`))

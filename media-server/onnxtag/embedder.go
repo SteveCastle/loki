@@ -121,7 +121,7 @@ func newSessionOptionsFor(provider EmbedProvider, threads, device int) (*ort.Ses
 // "none" → the pooled [1,Dim] output is the vector; "cls" → token 0 of the
 // [1,N,Dim] sequence is the first row. The caller L2-normalizes.
 func (e *Embedder) Embed(imagePath string) ([]float32, error) {
-	imgTensor, err := loadImageAsTensor(imagePath, e.opts)
+	imgTensor, err := decodeTensor(imagePath, e.opts, true)
 	if err != nil {
 		return nil, err
 	}

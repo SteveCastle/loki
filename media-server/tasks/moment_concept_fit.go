@@ -10,13 +10,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/stevecastle/shrike/deps"
 	"github.com/stevecastle/shrike/embedvec"
 	"github.com/stevecastle/shrike/media"
+	"github.com/stevecastle/shrike/mediaext"
 	"github.com/stevecastle/shrike/platform"
 )
 
@@ -142,26 +142,28 @@ func collectConceptClips(ctx context.Context, samples []ConceptSample, paths []s
 			// Distinct timestamps at the ends of a video (or anywhere on a
 			// very short video) can clamp to the same four-second clip. The
 			// explicit choice for that clip overrides tag membership.
-			overrides := make(map[int64]bool)
+			type clipRange struct{ start, span int64 }
+			overrides := make(map[clipRange]bool)
 			for _, i := range indices {
 				if samples[i].Manual {
-					start, _ := conceptRange(duration, samples[i].TimeStamp)
-					overrides[start] = true
+					start, span := sampleRange(duration, samples[i])
+					overrides[clipRange{start, span}] = true
 				}
 			}
-			seen := make(map[int64]bool)
+			seen := make(map[clipRange]bool)
 			for _, i := range indices {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
 				s := samples[i]
-				start, span := conceptRange(duration, s.TimeStamp)
-				if overrides[start] && !s.Manual {
+				start, span := sampleRange(duration, s)
+				key := clipRange{start, span}
+				if overrides[key] && !s.Manual {
 					duplicates++
 					done++
 					continue
 				}
-				if label, ok := seen[start]; ok {
+				if label, ok := seen[key]; ok {
 					if label != s.Positive {
 						return fmt.Errorf("the same clip at %.3fs is both positive and negative", float64(start)/1000)
 					}
@@ -169,7 +171,7 @@ func collectConceptClips(ctx context.Context, samples []ConceptSample, paths []s
 					done++
 					continue
 				}
-				seen[start] = s.Positive
+				seen[key] = s.Positive
 				report(done, fmt.Sprintf("Encoding clip %d of %d", done+1, len(samples)))
 				row, err := conceptFeatures(ctx, local, start, span, temporal, enc, decode)
 				if ctx.Err() != nil {
@@ -230,7 +232,7 @@ func groupConceptSamples(ctx context.Context, samples []ConceptSample, phrase, m
 		}
 		if groups[s.Path] == nil {
 			paths = append(paths, s.Path)
-		} else if mode == "photo" && samples[groups[s.Path][0]].Positive != s.Positive {
+		} else if mode == "photo" && s.Match == nil && samples[groups[s.Path][0]].Positive != s.Positive {
 			return nil, nil, fmt.Errorf("%s: the same photo is both positive and negative", filepath.Base(s.Path))
 		}
 		groups[s.Path] = append(groups[s.Path], i)
@@ -262,6 +264,34 @@ func fitPhotoConcept(ctx context.Context, db *sql.DB, samples []ConceptSample, p
 	}
 	model := TextSearchModel()
 	rows := make([]conceptExample, 0, len(paths))
+	// A frame is a separate training example even if other frames from
+	// the same path were assigned to a different class. Never use its poster.
+	stills := paths[:0]
+	for _, path := range paths {
+		indices := groups[path]
+		if samples[indices[0]].Match == nil {
+			stills = append(stills, path)
+			continue
+		}
+		seen := make(map[int64]bool)
+		for _, idx := range indices {
+			s := samples[idx]
+			done++
+			if previous, ok := seen[s.Match.StartMS]; ok {
+				if previous != s.Positive {
+					return nil, errors.New("the same frame is both positive and negative")
+				}
+				continue
+			}
+			seen[s.Match.StartMS] = s.Positive
+			v, err := indexedConceptVector(ctx, db, s)
+			if err != nil {
+				return nil, err
+			}
+			rows = append(rows, conceptExample{positive: s.Positive, linear: v})
+		}
+	}
+	paths = stills
 	for lo := 0; lo < len(paths); lo += 500 {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -288,7 +318,7 @@ func fitPhotoConcept(ctx context.Context, db *sql.DB, samples []ConceptSample, p
 			done += len(indices)
 		}
 	}
-	return conceptArtifact(ctx, rows, phrase, false, func(step int, message string) { done = len(samples) + step; report(message) }, model.ID, model.ID, "media-embedding-v1", model.Dim)
+	return conceptArtifact(ctx, rows, phrase, false, func(step int, message string) { done = len(samples) + step; report(message) }, model.ID, media.EmbeddingProfile(model.ID), "media-embedding-v1", model.Dim)
 }
 
 func conceptArtifact(ctx context.Context, rows []conceptExample, phrase string, temporal bool, report func(int, string), encoder, revision, preprocessing string, dim int) ([]byte, error) {
@@ -339,23 +369,17 @@ func conceptDuration(ctx context.Context, path string) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("could not probe original video: %w", err)
 	}
-	type source struct{ Duration string }
-	var info struct {
-		Streams []source
-		Format  source
-	}
-	if err := json.Unmarshal(out, &info); err != nil {
-		return 0, err
-	}
-	if len(info.Streams) == 0 {
-		return 0, errors.New("no video track")
-	}
-	for _, s := range []source{info.Streams[0], info.Format} {
-		if d, err := strconv.ParseFloat(s.Duration, 64); err == nil && d > 0 && d <= 1e9 {
-			return max(1, int64(math.Round(d*1000))), nil
-		}
+	if d := mediaext.VideoDuration(out); d > 0 && d <= 1e9 {
+		return max(1, int64(math.Round(d*1000))), nil
 	}
 	return 0, errors.New("could not determine video duration")
+}
+
+func sampleRange(duration int64, sample ConceptSample) (int64, int64) {
+	if m := sample.Match; m != nil {
+		return m.StartMS, m.EndMS - m.StartMS
+	}
+	return conceptRange(duration, sample.TimeStamp)
 }
 
 func conceptRange(duration int64, ts *float64) (int64, int64) {

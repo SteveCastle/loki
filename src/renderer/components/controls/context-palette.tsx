@@ -23,7 +23,12 @@ import { TEXT_CAPTURE_LANGUAGES } from '../metadata/text-capture';
 import { subscribeStream, streamConnected } from '../../stream-bus';
 import { onIdleAfterFirstPaint } from '../../first-paint';
 import { displayTagLabel } from '../../tag-display';
-import { previewSeconds, previewSource } from '../../context-selection';
+import {
+  previewKey,
+  previewSeconds,
+  previewSource,
+} from '../../context-selection';
+import type { FeedbackSource } from '../../query/tag-concepts';
 import type { Predicate } from '../../query/types';
 import useOnClickOutside from '../../hooks/useOnClickOutside';
 import { absorbNextClick } from '../../absorb-next-click';
@@ -42,7 +47,7 @@ import {
   LEGACY_PREFIX,
 } from './context-query';
 import { groupSimilarPredicate } from '../../query/reducer';
-import { referenceQuery } from '../../query/moments';
+import { isMomentSource, referenceQuery } from '../../query/moments';
 import {
   referenceOptions,
   searchOptions,
@@ -168,7 +173,11 @@ function loadSelectedTypes(): string[] {
 
 type ContextTarget =
   | { type: 'library' }
-  | { type: 'file'; path: string; momentTime?: number; searchPreview?: boolean }
+  | ({
+      type: 'file';
+      momentTime?: number;
+      searchPreview?: boolean;
+    } & FeedbackSource)
   | { type: 'tag'; tag: string }
   | { type: 'category'; category: string };
 
@@ -840,7 +849,10 @@ export default function ContextPalette() {
     (target.type === 'file' && target.path === referencePath
       ? target.momentTime ??
         (anchor != null && items[anchor]?.path === referencePath
-          ? previewSeconds(items[anchor].timeStamp, items[anchor].momentStart != null)
+          ? previewSeconds(
+              items[anchor].timeStamp,
+              items[anchor].momentStart != null
+            )
           : undefined)
       : undefined);
   const handleFindSimilar = () => {
@@ -1582,24 +1594,68 @@ export default function ContextPalette() {
 
   // The detail player supplies its current time, including zero. List
   // selections carry each picked moment separately, even within one file.
-  const samples = useMemo(() => {
+  const samples = useMemo<FeedbackSource[]>(() => {
     if (!display || !canWrite || !serverAvailable || !authToken) return [];
     const selected = previewTargets.filter(
       ({ path }) => isIndexableImage(path) || isIndexableVideo(path)
     );
     if (!selected.length && isIndexableImage(referencePath)) {
-      return [{ path: referencePath }];
+      return [
+        {
+          path: referencePath,
+          momentConcept:
+            target.type === 'file' ? target.momentConcept : undefined,
+        },
+      ];
     }
-    if (selected.length > 1 || !isIndexableVideo(referencePath)) {
-      return selected;
+    // Preview keys address playback, while training uses the original
+    // indexed frame/window. Keep pin, copy and regeneration payloads intact.
+    if (
+      selected.length > 1 ||
+      (selected.length &&
+        target.type === 'file' &&
+        (target.path !== selected[0].path ||
+          (target.momentTime !== selected[0].timeStamp && previews?.length)))
+    ) {
+      if (!predicates.some(isMomentSource)) return selected;
+      const byPreview = new Map<string, FeedbackSource>();
+      for (const row of items) {
+        if (!row.conceptMatch && !row.momentConcept) continue;
+        byPreview.set(
+          previewKey(
+            row.path,
+            previewSeconds(row.timeStamp, row.momentStart != null),
+            row.momentStart != null
+          ),
+          row
+        );
+      }
+      return selected.map((sample) => {
+        const row = byPreview.get(
+          previewKey(sample.path, sample.timeStamp, sample.searchPreview)
+        );
+        return row
+          ? {
+              ...sample,
+              conceptMatch: row.conceptMatch,
+              momentConcept: row.momentConcept,
+            }
+          : sample;
+      });
     }
+    if (target.type !== 'file') return selected;
+    if (!isIndexableVideo(referencePath))
+      return selected.map((s) => ({
+        ...s,
+        momentConcept: target.momentConcept,
+      }));
     return [
       {
         path: referencePath,
+        conceptMatch: target.conceptMatch,
+        momentConcept: target.momentConcept,
         timeStamp: selected[0]?.timeStamp ?? referenceTime,
-        searchPreview:
-          selected[0]?.searchPreview ??
-          (target.type === 'file' ? target.searchPreview : undefined),
+        searchPreview: selected[0]?.searchPreview ?? target.searchPreview,
       },
     ];
   }, [
@@ -1608,8 +1664,11 @@ export default function ContextPalette() {
     serverAvailable,
     authToken,
     previewTargets,
+    previews,
     referencePath,
     referenceTime,
+    predicates,
+    items,
     target,
   ]);
 

@@ -267,6 +267,16 @@ type sampleMoment struct {
 
 func checkedMoment(mode string, s ConceptSample) (sampleMoment, error) {
 	k := sampleMoment{s.Path, -1}
+	if m := s.Match; m != nil {
+		if !mediaext.IsVideo(s.Path) || strings.ContainsRune(s.Path, 0) ||
+			m.Mode != mode || m.StartMS < 0 || m.EndMS < m.StartMS || m.EndMS > 1e12 ||
+			(mode == "photo" && (m.Model != TextSearchModel().ID || m.StartMS != m.EndMS)) ||
+			(mode == "video" && (m.Model != MomentMotionModel || m.EndMS == m.StartMS || m.EndMS-m.StartMS > 8000)) {
+			return k, errors.New("invalid indexed training example")
+		}
+		k.time = float64(m.StartMS+m.EndMS) / 2000
+		return k, nil
+	}
 	if mode == "photo" {
 		if !mediaext.IsImage(s.Path) || s.TimeStamp != nil || strings.ContainsRune(s.Path, 0) {
 			return k, errors.New("invalid photo selection")
@@ -307,11 +317,14 @@ func resolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, 
 	manual := make(map[sampleMoment]bool)
 	var additions []ConceptSample
 	split := func(rows []ConceptSample, positive bool) ([]ConceptSample, error) {
-		if !slices.ContainsFunc(rows, func(s ConceptSample) bool { return s.Manual }) {
+		if !slices.ContainsFunc(rows, func(s ConceptSample) bool { return s.Manual || s.Match != nil }) {
 			return rows, nil
 		}
 		var ordinary []ConceptSample
 		for _, s := range rows {
+			if s.Match != nil && !s.Manual {
+				return nil, errors.New("indexed feedback must be an explicit example")
+			}
 			if !s.Manual {
 				ordinary = append(ordinary, s)
 				continue
@@ -337,6 +350,12 @@ func resolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, 
 			manual[k] = positive
 			sample := conceptSample(path, "", k.time, positive)
 			sample.Manual = true
+			if s.Match != nil {
+				if _, err := indexedConceptVector(ctx, tx, s); err != nil {
+					return nil, err
+				}
+				sample.Match = s.Match
+			}
 			additions = append(additions, sample)
 		}
 		return ordinary, nil

@@ -248,7 +248,8 @@ func TestFitPhotoConceptBatches(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || data != nil {
 		t.Fatal("expected cancellation before fitting", err)
 	}
-	if err := media.UpsertEmbedding(db, samples[500].Path, model.ID, make([]float32, model.Dim), 2); err != nil {
+	// Simulate a corrupt legacy row. UpsertEmbedding rejects zero vectors.
+	if _, err := db.Exec("UPDATE media_embedding SET vector=zeroblob(length(vector)) WHERE media_path=? AND model=?", samples[500].Path, model.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := fitPhotoConcept(t.Context(), db, samples, "example", nil); err == nil {

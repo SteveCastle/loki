@@ -163,6 +163,9 @@ func projectAllChoices(ctx context.Context, db *sql.DB, mode string, sel *Concep
 		if err != nil {
 			return k, false, err
 		}
+		if mode == "photo" && s.Match != nil {
+			return k, false, nil
+		}
 		var tagged, embedded bool
 		err = stmt.QueryRowContext(ctx, sel.Label, mode == "photo", k.time, TextSearchModel().ID, k.path).Scan(&tagged, &embedded)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -185,7 +188,7 @@ func projectAllChoices(ctx context.Context, db *sql.DB, mode string, sel *Concep
 		if err != nil {
 			return err
 		}
-		if !auto {
+		if !auto || s.Match != nil {
 			pos = append(pos, s)
 		}
 	}
@@ -241,8 +244,18 @@ func mergeConceptExamples(ctx context.Context, db *sql.DB, mode string, sel *Con
 		ordinary := conceptSample(k.path, sel.Label, k.time, true)
 		manual := conceptSample(k.path, "", k.time, positive)
 		manual.Manual = true
+		if s.Match != nil {
+			if _, err := indexedConceptVector(ctx, tx, s); err != nil {
+				return err
+			}
+			manual.Match = s.Match
+			// A tag on a video never makes it an ordinary photo.
+			if mode == "photo" {
+				tagged = false
+			}
+		}
 		if positive {
-			if !tagged || mode == "photo" && !embedded {
+			if s.Match != nil || !tagged || mode == "photo" && !embedded {
 				pos = append(pos, manual)
 			} else if !sel.All {
 				pos = append(pos, ordinary)
@@ -268,7 +281,7 @@ func prepareManualPhotos(ctx context.Context, db *sql.DB, samples []ConceptSampl
 	model := TextSearchModel()
 	ready := false
 	for _, s := range samples {
-		if !s.Manual {
+		if !s.Manual || s.Match != nil {
 			continue
 		}
 		if err := ctx.Err(); err != nil {

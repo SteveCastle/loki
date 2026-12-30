@@ -66,6 +66,7 @@ func SetVectorIndex(idx embedindex.VectorIndex) {
 // was built for. Searches whose model differs skip the index (brute-force).
 func SetVectorIndexForModel(idx embedindex.VectorIndex, model string) {
 	vectorIndexMu.Lock()
+	clearVectorBuildLocked(nil)
 	vectorIndex = idx
 	vectorIndexModel = model
 	vectorIndexMu.Unlock()
@@ -95,12 +96,14 @@ func IndexSize() int {
 // non-nil. ok is false when no index is installed or the index holds a
 // different model's vectors (caller brute-forces).
 func indexSearch(model string, query []float32, k int, allow PathSet, s embedindex.Scoring) ([]embedindex.SearchHit, bool) {
+	return indexSearchForDB(nil, model, query, k, allow, s)
+}
+
+func indexSearchForDB(db *sql.DB, model string, query []float32, k int, allow PathSet, s embedindex.Scoring) ([]embedindex.SearchHit, bool) {
+	media.SyncEmbeddingChanges(db, model)
 	vectorIndexMu.Lock()
 	defer vectorIndexMu.Unlock()
-	if vectorIndex == nil {
-		return nil, false
-	}
-	if vectorIndexModel != "" && vectorIndexModel != model {
+	if !indexMatchesDB(db, model) {
 		return nil, false
 	}
 	return vectorIndex.SearchScored(query, k, allow, s), true
@@ -109,13 +112,11 @@ func indexSearch(model string, query []float32, k int, allow PathSet, s embedind
 // indexSearchShared runs a locked shared-concept search for model, restricted
 // to allow when non-nil. ok is false when no index is installed or the index
 // holds a different model's vectors (caller brute-forces).
-func indexSearchShared(model string, spec embedindex.SharedSpec, k int, allow PathSet, s embedindex.Scoring) ([]embedindex.SearchHit, bool, error) {
+func indexSearchShared(db *sql.DB, model string, spec embedindex.SharedSpec, k int, allow PathSet, s embedindex.Scoring) ([]embedindex.SearchHit, bool, error) {
+	media.SyncEmbeddingChanges(db, model)
 	vectorIndexMu.Lock()
 	defer vectorIndexMu.Unlock()
-	if vectorIndex == nil {
-		return nil, false, nil
-	}
-	if vectorIndexModel != "" && vectorIndexModel != model {
+	if !indexMatchesDB(db, model) {
 		return nil, false, nil
 	}
 	hits, err := vectorIndex.SearchSharedScored(spec, k, allow, s)
@@ -125,24 +126,39 @@ func indexSearchShared(model string, spec embedindex.SharedSpec, k int, allow Pa
 // indexAdd inserts one vector into the active index under lock, but only when
 // the index holds the same model (or is a wildcard). No-op if no index.
 func indexAdd(model, path string, vec []float32) {
+	indexAddForDB(nil, model, path, vec)
+}
+
+func indexAddForDB(db *sql.DB, model, path string, vec []float32) {
 	vectorIndexMu.Lock()
 	defer vectorIndexMu.Unlock()
-	if vectorIndex == nil {
-		return
+	recordVectorChange(db, model, path)
+	if indexMatchesDB(db, model) {
+		if vectorIndexDB != nil && !embedvec.Valid(vec, media.EmbeddingDimension(model)) {
+			return
+		}
+		vectorIndex.Add(path, vec)
+		delete(invalidEmbeddings, path)
 	}
-	if vectorIndexModel != "" && vectorIndexModel != model {
-		return
-	}
-	vectorIndex.Add(path, vec)
 }
 
 // IndexDelete removes a path from the active index under lock (no-op if none).
 // It is exported so loki_api.go (package main) can call it on single-item deletion.
 func IndexDelete(path string) {
+	IndexDeleteForDB(nil, path)
+}
+
+func IndexDeleteForDB(db *sql.DB, path string) {
+	IndexDeleteForModel(db, "", path)
+}
+
+func IndexDeleteForModel(db *sql.DB, model, path string) {
 	vectorIndexMu.Lock()
 	defer vectorIndexMu.Unlock()
-	if vectorIndex != nil {
+	recordVectorChange(db, model, path)
+	if indexMatchesDB(db, model) {
 		vectorIndex.Delete(path)
+		delete(invalidEmbeddings, path)
 	}
 }
 
@@ -153,7 +169,10 @@ func IndexDelete(path string) {
 // path rather than carried across, so this is also correct when the row was
 // re-embedded in between. No-op when nothing is indexed for the model.
 func IndexRenamePath(db *sql.DB, from, to string) {
-	IndexDelete(from)
+	IndexDeleteForDB(db, from)
+	vectorIndexMu.Lock()
+	recordVectorChange(db, "", to)
+	vectorIndexMu.Unlock()
 	model := IndexedModel()
 	if model == "" {
 		// Wildcard/no index installed: fall back to the configured model, the
@@ -164,7 +183,7 @@ func IndexRenamePath(db *sql.DB, from, to string) {
 	if err != nil || !ok {
 		return
 	}
-	indexAdd(model, to, vec)
+	indexAddForDB(db, model, to, vec)
 }
 
 // IndexProgress is called during a build with the number of vectors added so
@@ -177,38 +196,15 @@ type IndexProgress func(done, total int)
 // index builds. Returns the installed model ID and vector count, or an error (in
 // which case the previous index is left untouched).
 func RebuildActiveIndex(db *sql.DB, onProgress IndexProgress) (string, int, error) {
-	model := ActiveEmbedModel()
-	idx, err := BuildIndexFromDB(db, model.ID, onProgress)
-	if err != nil {
-		return model.ID, 0, err
-	}
-	SetVectorIndexForModel(idx, model.ID)
-	return model.ID, idx.Len(), nil
+	return rebuildVectorIndex(db, onProgress)
 }
 
 // BuildIndexFromDB constructs an ANN index from all stored vectors for model,
 // reporting progress to onProgress (may be nil) as vectors are inserted.
 func BuildIndexFromDB(db *sql.DB, model string, onProgress IndexProgress) (embedindex.VectorIndex, error) {
-	all, err := media.LoadAllEmbeddings(db, model)
-	if err != nil {
-		return nil, err
-	}
-	// Centered: media similarity is ranking-only, so it benefits from the
-	// hub-suppressing mean subtraction. Face indexes must NOT use this — their
-	// calibrated absolute thresholds assume plain cosine (embedindex.New).
-	idx := embedindex.NewCentered()
-	total := len(all)
-	if onProgress != nil {
-		onProgress(0, total) // start the bar (covers the empty-DB case too)
-	}
-	for i, e := range all {
-		idx.Add(e.Path, e.Vec) // Add L2-normalizes internally
-		// Throttle callback frequency; always fire on the last item.
-		if onProgress != nil && ((i+1)%512 == 0 || i+1 == total) {
-			onProgress(i+1, total)
-		}
-	}
-	return idx, nil
+	b := newVectorBuild(db, model)
+	err := b.scan(onProgress)
+	return b.index, err
 }
 
 // PathSet restricts a similarity search to a subset of media paths (nil = no
@@ -241,37 +237,22 @@ func searchByVectorCrossModal(db *sql.DB, model string, query []float32, limit i
 }
 
 func searchByVectorScored(db *sql.DB, model string, query []float32, limit int, allow PathSet, s embedindex.Scoring) ([]SimilarHit, error) {
-	if raw, ok := indexSearch(model, query, limit, allow, s); ok {
+	if !embedvec.Valid(query, 0) {
+		return nil, errors.New("invalid query vector")
+	}
+	if raw, ok := indexSearchForDB(db, model, query, limit, allow, s); ok {
 		hits := make([]SimilarHit, 0, len(raw))
 		for _, h := range raw {
 			hits = append(hits, SimilarHit{Path: h.Path, Score: h.Score})
 		}
 		return hits, nil
 	}
-	all, err := media.LoadAllEmbeddings(db, model)
-	if err != nil {
-		return nil, err
-	}
-	// The fallback always scores plain cosine — which is exactly right for
-	// ScorePlain, and (unlike searchSharedWithin) does NOT mirror the centered
-	// index for ScoreDefault. Image rankings therefore shift slightly while no
-	// index is installed; see the note in searchSharedWithin.
-	hits := make([]SimilarHit, 0, len(all))
-	for _, e := range all {
-		if allow != nil {
-			if _, ok := allow[e.Path]; !ok {
-				continue
-			}
-		}
-		// CosineSim (not raw dot) so legacy rows stored before the embed binary
-		// normalized its output still rank correctly.
-		hits = append(hits, SimilarHit{Path: e.Path, Score: embedvec.CosineSim(query, e.Vec)})
-	}
-	sortSimilar(hits)
-	if limit > 0 && len(hits) > limit {
-		hits = hits[:limit]
-	}
-	return hits, nil
+	// Preserve plain cosine for the ordinary SQLite fallback. Centering a
+	// cold image search would require a second full pass and change the
+	// established ordering of filtered and widened queries.
+	return streamSimilar(db, model, len(query), limit, allow, func(v []float32) float32 {
+		return embedvec.CosineSim(query, v)
+	})
 }
 
 // sortSimilar orders hits the same way embedindex does — score descending,
@@ -286,28 +267,59 @@ func sortSimilar(hits []SimilarHit) {
 	})
 }
 
-// libraryCenter returns the mean of the already-normalized vecs, or nil when
-// there are fewer than embedindex.MinCenterCount of them — the same gate the
-// centered index applies, below which the mean is a statistic of almost
-// nothing.
-func libraryCenter(vecs [][]float32) []float32 {
-	if len(vecs) < embedindex.MinCenterCount || len(vecs[0]) == 0 {
-		return nil
+// Match the warm index's centering policy without retaining a second copy
+// of every vector. Cross-modal queries need only the ranking pass.
+func coldIndexCenter(db *sql.DB, model string, dim int, s embedindex.Scoring) ([]float32, error) {
+	if s == embedindex.ScorePlain {
+		return nil, nil
 	}
-	mu := make([]float32, len(vecs[0]))
-	for _, v := range vecs {
-		if len(v) != len(mu) {
-			continue
+	sum := make([]float64, dim)
+	count := 0
+	err := media.StreamEmbeddings(db, model, dim, func(_ string, v []float32) {
+		if v == nil {
+			return
 		}
-		for d, s := range v {
-			mu[d] += s / float32(len(vecs))
+		count++
+		for i, x := range embedvec.Normalize(v) {
+			sum[i] += float64(x)
 		}
+	})
+	if err != nil || count < embedindex.MinCenterCount {
+		return nil, err
 	}
-	return mu
+	mu := make([]float32, dim)
+	for i, x := range sum {
+		mu[i] = float32(x / float64(count))
+	}
+	return mu, nil
 }
 
-// centerBy returns normalize(v − mu), the unit vector v moved into centered
-// scoring space. v is returned unchanged when its dimensionality doesn't match.
+// Keep a bounded set of contenders instead of retaining all embeddings.
+func streamSimilar(db *sql.DB, model string, dim, limit int, allow PathSet, score func([]float32) float32) ([]SimilarHit, error) {
+	hits := make([]SimilarHit, 0)
+	err := media.StreamEmbeddings(db, model, dim, func(path string, v []float32) {
+		if v == nil {
+			return
+		}
+		if _, ok := allow[path]; allow != nil && !ok {
+			return
+		}
+		hits = append(hits, SimilarHit{Path: path, Score: score(v)})
+		if limit > 0 && len(hits)-limit >= max(1024, limit) {
+			sortSimilar(hits)
+			hits = hits[:limit]
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	sortSimilar(hits)
+	if limit > 0 && len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits, nil
+}
+
 func centerBy(v, mu []float32) []float32 {
 	if len(v) != len(mu) {
 		return v
@@ -324,11 +336,10 @@ func centerBy(v, mu []float32) []float32 {
 // when none matches the model. For an image-only query the brute-force path
 // mirrors the centered index: above embedindex.MinCenterCount vectors it
 // subtracts the library mean before scoring, so rankings don't depend on
-// whether the index happened to be installed. (searchByVectorScored's fallback
-// does NOT do this — the two disagree on that point.) A cross-modal query
+// whether the index happened to be installed. A cross-modal query
 // (ScorePlain) is never centered on either path.
 func searchSharedWithin(db *sql.DB, model string, spec embedindex.SharedSpec, limit int, allow PathSet, s embedindex.Scoring) ([]SimilarHit, error) {
-	if raw, ok, err := indexSearchShared(model, spec, limit, allow, s); ok {
+	if raw, ok, err := indexSearchShared(db, model, spec, limit, allow, s); ok {
 		if err != nil {
 			return nil, err
 		}
@@ -338,20 +349,13 @@ func searchSharedWithin(db *sql.DB, model string, spec embedindex.SharedSpec, li
 		}
 		return hits, nil
 	}
-	all, err := media.LoadAllEmbeddings(db, model)
+	if len(spec.Pos) == 0 {
+		return nil, errors.New("shared search requires at least one positive example")
+	}
+	dim := len(spec.Pos[0])
+	mu, err := coldIndexCenter(db, model, dim, s)
 	if err != nil {
 		return nil, err
-	}
-	// Normalize once (legacy rows may predate normalized embed output), then
-	// center when the library is big enough for the mean to be meaningful and
-	// the query isn't cross-modal.
-	vecs := make([][]float32, len(all))
-	for i, e := range all {
-		vecs[i] = embedvec.Normalize(e.Vec)
-	}
-	var mu []float32
-	if s != embedindex.ScorePlain {
-		mu = libraryCenter(vecs)
 	}
 	center := func(v []float32) []float32 {
 		if mu == nil {
@@ -372,20 +376,7 @@ func searchSharedWithin(db *sql.DB, model string, spec embedindex.SharedSpec, li
 		return nil, err
 	}
 	score := sq.Scorer()
-	hits := make([]SimilarHit, 0, len(all))
-	for i, e := range all {
-		if allow != nil {
-			if _, ok := allow[e.Path]; !ok {
-				continue
-			}
-		}
-		hits = append(hits, SimilarHit{Path: e.Path, Score: score(center(vecs[i]))})
-	}
-	sortSimilar(hits)
-	if limit > 0 && len(hits) > limit {
-		hits = hits[:limit]
-	}
-	return hits, nil
+	return streamSimilar(db, model, dim, limit, allow, func(v []float32) float32 { return score(center(embedvec.Normalize(v))) })
 }
 
 // SimilarByPath returns the top-limit most similar media to path, INCLUDING the
@@ -457,13 +448,18 @@ func embedAndPersist(ctx context.Context, db *sql.DB, m EmbedModel, path string)
 // indexes) the vector under dbPath — the two differ for s3:// media, where
 // the item is downloaded to a temp file first.
 func embedAndPersistAt(ctx context.Context, db *sql.DB, m EmbedModel, dbPath, filePath string) ([]float32, error) {
+	source, err := media.CaptureEmbeddingSource(db, dbPath)
+	if err != nil {
+		return nil, err
+	}
 	fresh, err := embedFileWithModel(ctx, filePath, m)
 	if err != nil {
 		return nil, fmt.Errorf("embed query item %q: %w", dbPath, err)
 	}
-	if uerr := media.UpsertEmbedding(db, dbPath, m.ID, fresh, 0); uerr == nil {
-		indexAdd(m.ID, dbPath, fresh) // index normalizes internally
+	if err := media.UpsertEmbeddingForSource(db, dbPath, m.ID, fresh, source); err != nil {
+		return nil, err
 	}
+	indexAddForDB(db, m.ID, dbPath, fresh)
 	return fresh, nil
 }
 

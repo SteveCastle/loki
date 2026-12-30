@@ -41,18 +41,22 @@ function Preview({
   const { path, timeStamp } = sample;
   // Photo training includes GIFs. The thumbnail service renders animated
   // GIFs as MP4, just as it does for video list thumbnails.
-  const video = mode === 'video' || /\.gif$/i.test(path);
+  const video =
+    mode === 'video' || sample.match?.mode === 'photo' || /\.gif$/i.test(path);
   const cache = 'thumbnail_path_600';
   const time = timeStamp === 0 ? -1 : timeStamp ?? 0;
+  const searchPreview = !!sample.match;
   const revision = useThumbnailRevision(path);
   const [failed, setFailed] = useState<string>();
   const [ready, setReady] = useState<string>();
   const preview = useQuery(
     video
-      ? ['media', 'preview', path, cache, time, revision, false]
+      ? ['media', 'preview', path, cache, time, revision, searchPreview]
       : ['media', 'preview', path, cache, revision],
     ({ signal }) =>
-      fetchMediaPreview(path, cache, video ? time : undefined, signal),
+      searchPreview
+        ? fetchMediaPreview(path, cache, time, signal, true)
+        : fetchMediaPreview(path, cache, video ? time : undefined, signal),
     { staleTime: 30000, retry: 1 }
   );
   if (preview.isLoading) return <ConceptLoader label="Loading preview" />;
@@ -61,12 +65,14 @@ function Preview({
   if (failed === src) return <span>Preview unavailable</span>;
   const loaded = () => {
     setReady(src);
-    reportThumbnailAccess?.(path, cache, video ? time : 0, false);
+    reportThumbnailAccess?.(path, cache, video ? time : 0, searchPreview);
   };
   return (
     <>
       {ready !== src && <ConceptLoader label="Loading preview" />}
-      {mode === 'video' || /\.mp4$/i.test(preview.data) ? (
+      {mode === 'video' ||
+      sample.match?.mode === 'photo' ||
+      /\.mp4$/i.test(preview.data) ? (
         <video
           src={src}
           muted
@@ -111,6 +117,7 @@ export default function ConceptExamples({
           const when =
             sample.timeStamp == null ? 'Midpoint' : timeLabel(sample.timeStamp);
           const selected = checked(sample);
+          const timed = mode === 'video' || !!sample.match;
           return (
             <button
               key={sampleId(sample)}
@@ -119,10 +126,15 @@ export default function ConceptExamples({
               title={sample.path}
               aria-pressed={selected}
               onClick={() => toggle(sample)}
-              aria-label={mode === 'video' ? `${title} at ${when}` : title}
+              aria-label={timed ? `${title} at ${when}` : title}
             >
               <Preview mode={mode} sample={sample} />
-              {mode === 'video' && <span className="example-time">{when}</span>}
+              {timed && (
+                <span className="example-time">
+                  {sample.match?.mode === 'photo' ? 'Frame · ' : ''}
+                  {when}
+                </span>
+              )}
               <span className="example-check" aria-hidden>
                 {selected && '✓'}
               </span>

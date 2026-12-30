@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/stevecastle/shrike/embedvec"
+	"github.com/stevecastle/shrike/media"
 )
 
 type conceptHead struct {
@@ -36,7 +37,7 @@ func (h conceptHead) valid(dim int) bool {
 	for _, w := range h.Weights {
 		norm += float64(w) * float64(w)
 	}
-	return norm > 1e-12 && !math.IsInf(norm, 0)
+	return norm > 1e-12 && !math.IsInf(norm, 0) && !math.IsInf(h.Bias, 0) && !math.IsNaN(h.Bias)
 }
 
 func conceptWords(text string) []string {
@@ -58,7 +59,7 @@ func (c videoConcept) compatible(mode string) bool {
 	}
 	if mode == "photo" {
 		m := TextSearchModel()
-		return c.Encoder == m.ID && c.Revision == m.ID && c.Dimensions == m.Dim && c.Preprocessing == "media-embedding-v1"
+		return c.Encoder == m.ID && (c.Revision == m.ID || c.Revision != "" && c.Revision == media.EmbeddingProfile(m.ID)) && c.Dimensions == m.Dim && c.Preprocessing == "media-embedding-v1"
 	}
 	return c.Encoder == MomentMotionModel && c.Revision == clipstralRevision && c.Dimensions == 1024 && c.Preprocessing == "center4-8fps-v1"
 }
@@ -98,7 +99,7 @@ type learnedMotion struct {
 	vectors   [][]float32
 	weights   []float32
 	remaining []QueryTerm
-	temporal  []float32
+	temporal  conceptHead
 	required  []conceptHead
 }
 
@@ -174,16 +175,14 @@ func matchVideoConcepts(terms []QueryTerm, concepts []videoConcept) *learnedMoti
 			m.remaining = append(m.remaining, t)
 		}
 		for _, c := range found {
-			if !slices.Contains(m.names, c.Concept) {
+			if share > 0 && c.Models.Linear.Method == "logistic" && !slices.Contains(m.names, c.Concept) {
 				m.names = append(m.names, c.Concept)
-			}
-			if share > 0 && c.Models.Linear.Method == "logistic" {
 				m.required = append(m.required, c.Models.Linear)
 			}
 			m.vectors = append(m.vectors, c.Models.Linear.Weights)
 			m.weights = append(m.weights, share/float32(len(found)))
 			if share > 0 && c.Models.Temporal.valid(4096) {
-				m.temporal = c.Models.Temporal.Weights
+				m.temporal = c.Models.Temporal
 			}
 		}
 	}
@@ -191,7 +190,7 @@ func matchVideoConcepts(terms []QueryTerm, concepts []videoConcept) *learnedMoti
 		return nil
 	}
 	if len(m.remaining) > 0 || len(m.vectors) != 1 {
-		m.temporal = nil
+		m.temporal = conceptHead{}
 	}
 	return &m
 }
@@ -221,20 +220,33 @@ func (m *learnedMotion) exactSearch(ctx context.Context, db *sql.DB, q MomentQue
 	if err != nil {
 		return nil, err
 	}
+	limit := q.Limit
+	var near momentHeap
+	refine := q.Refine && len(m.temporal.Weights) > 0 && MomentMotionReady()
+	if refine {
+		q.Limit = max(q.Limit, temporalLeaders)
+		if m.singleClassifier() && m.temporal.Method == "logistic" {
+			q.temporalPool = &near
+		}
+	}
 	hits, err := topMoments(ctx, db, MomentMotionModel, true, v, q)
 	if err != nil {
 		return nil, err
 	}
-	if q.Refine && len(hits) > 1 && len(m.temporal) > 0 && MomentMotionReady() {
+	if refine && (len(hits) > 0 || len(near) > 0) {
 		enc, err := NewMomentEncoder(ctx, MomentMotionModel, false)
-		if err != nil {
-			return nil, err
-		}
-		defer enc.Close()
-		if err := rerankTemporalConcept(ctx, hits, enc, m.temporal); err != nil {
-			return nil, err
+		if err == nil {
+			defer enc.Close()
+			hits, err = m.rescoreTemporal(ctx, hits, distinctMoments(near, temporalMisses), enc, DecodeMoments)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	hits = hits[:min(limit, len(hits))]
 	m.label(hits)
 	return hits, nil
 }

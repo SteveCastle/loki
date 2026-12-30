@@ -9,6 +9,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import ConceptActions from '../renderer/components/controls/concept-actions';
 import { followConceptJob } from '../renderer/query/concept-refresh';
 import type { Query } from '../renderer/query/types';
+import type { FeedbackSource } from '../renderer/query/tag-concepts';
+import { SIGLIP } from '../renderer/query/moments';
 
 const mockSend = jest.fn();
 const mockClose = jest.fn();
@@ -83,13 +85,13 @@ const samples = [
   { path: 'one.mp4', timeStamp: 2.4 },
   { path: 'two.jpg', timeStamp: 32 },
 ];
-function setup() {
+function setup(sources: FeedbackSource[] = samples) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <QueryClientProvider client={client}>
-      <ConceptActions authToken="abc" samples={samples} onClose={mockClose} />
+      <ConceptActions authToken="abc" samples={sources} onClose={mockClose} />
     </QueryClientProvider>
   );
 }
@@ -129,6 +131,76 @@ it('targets the matching phrase, preserves distinct moments, then refreshes exac
     [{ type: 'APPLY_QUERY_STATE', data: mockQuery }],
   ]);
   expect(mockOff).toHaveBeenCalledTimes(1);
+});
+
+it('corrects the exact classified frame at zero and refreshes the active search', async () => {
+  const match = { mode: 'photo' as const, model: SIGLIP, startMs: 0, endMs: 0 };
+  mockQuery.predicates[0].value = 'nod';
+  setup([
+    {
+      path: 'one.mp4',
+      timeStamp: 7.5,
+      momentConcept: 'hand wave',
+      conceptMatch: match,
+    },
+  ]);
+  expect(
+    ((await screen.findByLabelText('Concept')) as HTMLSelectElement).value
+  ).toBe('Wave');
+  screen.getByText(/Frame at 0:00.000/);
+  fireEvent.click(screen.getByRole('button', { name: /Negative/ }));
+  await waitFor(() => expect(mockClose).toHaveBeenCalled());
+  expect(sent()).toEqual({
+    action: 'add',
+    mode: 'photo',
+    label: 'Wave',
+    positive: false,
+    samples: [{ path: 'one.mp4', timeStamp: 0, match }],
+  });
+  update('completed');
+  expect(searches()).toEqual([
+    [{ type: 'APPLY_QUERY_STATE', data: mockQuery }],
+  ]);
+});
+
+it('uses the original motion window independent of playback position', async () => {
+  const match = {
+    mode: 'video' as const,
+    model: 'clipstral',
+    startMs: 7000,
+    endMs: 9500,
+  };
+  setup([
+    {
+      path: 'one.mp4',
+      timeStamp: 2.5,
+      momentConcept: 'hand wave',
+      conceptMatch: match,
+    },
+  ]);
+  await screen.findByLabelText('Concept');
+  screen.getByText(/Clip 0:07.000–0:09.500/);
+  fireEvent.click(screen.getByRole('button', { name: /Positive/ }));
+  await waitFor(() => expect(mockClose).toHaveBeenCalled());
+  expect(sent().samples).toEqual([{ path: 'one.mp4', timeStamp: 8.25, match }]);
+  update('completed');
+});
+
+it('can use an unclassified frame for ordinary video feedback', async () => {
+  const match = {
+    mode: 'photo' as const,
+    model: SIGLIP,
+    startMs: 2000,
+    endMs: 2000,
+  };
+  setup([{ path: 'one.mp4', timeStamp: 2.5, conceptMatch: match }]);
+  await screen.findByLabelText('Concept');
+  screen.getByRole('button', { name: 'Photo' });
+  fireEvent.click(screen.getByRole('button', { name: /Positive/ }));
+  await waitFor(() => expect(mockClose).toHaveBeenCalled());
+  expect(sent().mode).toBe('video');
+  expect(sent().samples).toEqual([{ path: 'one.mp4', timeStamp: 2.5 }]);
+  update('completed');
 });
 
 it.each(['cancelled', 'error', 'changed search'])(

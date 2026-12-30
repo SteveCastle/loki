@@ -57,7 +57,7 @@ const tagRow = (db: Database, p: string, tag: string, ts: number | null = 0) =>
 const embRow = (db: Database, p: string, model: string, byte: number) =>
   db.run(
     `INSERT INTO media_embedding (media_path, model, dim, vector) VALUES (?, ?, 1, ?)`,
-    [p, model, Buffer.from([byte])]
+    [p, model, Buffer.from([byte, 0, 128, 63])]
   );
 
 const call = (db: Database, paths: string[]) =>
@@ -87,6 +87,7 @@ describe('mergeItemMetadata', () => {
   });
 
   it('merges metadata onto the first item, moves the sidecar, and deletes sources', async () => {
+    fs.copyFileSync(keep, dup);
     fs.writeFileSync(path.join(dir, 'dup.vtt'), 'WEBVTT dup');
     const db = await makeDb();
     await db.run(`INSERT INTO media (path) VALUES (?)`, [keep]);
@@ -156,6 +157,32 @@ describe('mergeItemMetadata', () => {
         dup,
       ])
     ).toBe(0);
+    await db.close();
+  });
+
+  it('requests a replacement embedding when equally sized files have different pixels', async () => {
+    fs.writeFileSync(dup, 'edit-bytes');
+    const db = await makeDb();
+    await db.run(
+      'ALTER TABLE media_embedding ADD COLUMN profile TEXT DEFAULT ""'
+    );
+    await db.run('ALTER TABLE media_embedding ADD COLUMN source_size INTEGER');
+    await db.run('ALTER TABLE media_embedding ADD COLUMN source_ns INTEGER');
+    await db.run(
+      'CREATE TABLE embedding_profiles (model TEXT,dim INTEGER, profile TEXT)'
+    );
+    await db.run("INSERT INTO embedding_profiles VALUES ('m',1,'profile-v1')");
+    await db.run('CREATE TABLE embedding_repairs (media_path TEXT,model TEXT)');
+    await db.run('CREATE TABLE embedding_changes (media_path TEXT)');
+    await db.run('INSERT INTO media(path) VALUES (?),(?)', [keep, dup]);
+    await embRow(db, dup, 'm', 1);
+    const result = await call(db, [keep, dup]);
+    expect(result.embeddings).toBe(0);
+    expect(await count(db, 'media_embedding')).toBe(0);
+    expect(await db.get('SELECT * FROM embedding_repairs')).toEqual({
+      media_path: keep,
+      model: 'm',
+    });
     await db.close();
   });
 

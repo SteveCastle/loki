@@ -27,7 +27,7 @@ import (
 // leaves ‖v−mu‖ — atypicality — as the dominant term. Returns the query.
 func seedCommonComponentDB(t *testing.T, db *sql.DB, idx embedindex.VectorIndex) []float32 {
 	t.Helper()
-	const dim = 8
+	const dim = EmbedDim
 	add := func(path string, v []float32) {
 		if err := media.UpsertEmbedding(db, path, EmbedModelID, embedvec.Normalize(v), 0); err != nil {
 			t.Fatal(err)

@@ -40,6 +40,7 @@
 package embedindex
 
 import (
+	"errors"
 	"math"
 	"runtime"
 	"sort"
@@ -126,6 +127,7 @@ type VectorIndex interface {
 // cache-friendly scanning) plus a path→slot map for O(1) update and delete
 // (delete swap-removes the last slot into the hole).
 type exactIndex struct {
+	dim   int
 	paths []string
 	vecs  [][]float32
 	slot  map[string]int
@@ -143,6 +145,7 @@ type exactIndex struct {
 	muN2      float64
 	cnorm     []float32
 	nCentered int
+	changes   int
 }
 
 // New returns a fresh, empty exact-scan VectorIndex that scores plain cosine.
@@ -180,6 +183,12 @@ func (x *exactIndex) sumSub(v []float32) {
 }
 
 func (x *exactIndex) Add(path string, vec []float32) {
+	// Invalid updates must leave the original vector and mean intact.
+	if !embedvec.Valid(vec, x.dim) {
+		return
+	}
+	x.dim = len(vec)
+	x.changes++
 	v := embedvec.Normalize(vec)
 	if i, ok := x.slot[path]; ok {
 		x.sumSub(x.vecs[i])
@@ -205,6 +214,7 @@ func (x *exactIndex) Delete(path string) {
 		return
 	}
 	x.sumSub(x.vecs[i])
+	x.changes++
 	last := len(x.paths) - 1
 	if i != last {
 		x.paths[i] = x.paths[last]
@@ -214,6 +224,7 @@ func (x *exactIndex) Delete(path string) {
 			x.cnorm[i] = x.cnorm[last]
 		}
 	}
+	x.paths[last], x.vecs[last] = "", nil
 	x.paths = x.paths[:last]
 	x.vecs = x.vecs[:last]
 	if x.cnorm != nil {
@@ -251,7 +262,7 @@ func (x *exactIndex) maybeRecenter() {
 		if drift < 0 {
 			drift = -drift
 		}
-		if drift <= x.nCentered/10+32 {
+		if drift <= x.nCentered/10+32 && x.changes <= x.nCentered/10+32 {
 			return
 		}
 	}
@@ -271,6 +282,7 @@ func (x *exactIndex) maybeRecenter() {
 	})
 	x.cnorm = cn
 	x.nCentered = n
+	x.changes = 0
 }
 
 // centerFor reports the center to score against under s: the library mean when
@@ -322,6 +334,9 @@ func (x *exactIndex) SearchFiltered(query []float32, k int, allow map[string]str
 }
 
 func (x *exactIndex) SearchWhere(query []float32, k int, keep func(string) bool, s Scoring) []SearchHit {
+	if !embedvec.Valid(query, x.dim) {
+		return nil
+	}
 	x.maybeRecenter()
 	var slots []int
 	for i, path := range x.paths {
@@ -355,6 +370,9 @@ func (x *exactIndex) SearchRanked(k int, keep func(string) bool, scorer func() f
 }
 
 func (x *exactIndex) SearchScored(query []float32, k int, allow map[string]struct{}, s Scoring) []SearchHit {
+	if !embedvec.Valid(query, x.dim) {
+		return nil
+	}
 	x.maybeRecenter()
 	var slots []int
 	if allow != nil {
@@ -375,6 +393,13 @@ func (x *exactIndex) SearchShared(spec SharedSpec, k int, allow map[string]struc
 }
 
 func (x *exactIndex) SearchSharedScored(spec SharedSpec, k int, allow map[string]struct{}, s Scoring) ([]SearchHit, error) {
+	for _, terms := range [][][]float32{spec.Pos, spec.Neg} {
+		for _, term := range terms {
+			if !embedvec.Valid(term, x.dim) {
+				return nil, errors.New("invalid shared query vector")
+			}
+		}
+	}
 	x.maybeRecenter()
 	mu := x.centerFor(s)
 	// Move the query vectors into scoring space: normalized, and centered when

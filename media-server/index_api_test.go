@@ -12,6 +12,14 @@ import (
 	"github.com/stevecastle/shrike/tasks"
 )
 
+// Use a low-dimensional subspace of the real model so fixtures exercise
+// dimension checks without changing any angles or expected similarities.
+func activeTestVector(prefix ...float32) []float32 {
+	v := make([]float32, tasks.ActiveEmbedModel().Dim)
+	copy(v, prefix)
+	return v
+}
+
 func newIndexTestDeps(t *testing.T) *Dependencies {
 	t.Helper()
 	db, err := sql.Open("sqlite", ":memory:")
@@ -21,6 +29,7 @@ func newIndexTestDeps(t *testing.T) *Dependencies {
 	t.Cleanup(func() { db.Close() })
 	for _, stmt := range []string{
 		`CREATE TABLE media (path TEXT PRIMARY KEY)`,
+		`CREATE TABLE embedding_repairs(media_path TEXT,model TEXT)`,
 		`CREATE TABLE media_embedding (
 			media_path TEXT NOT NULL, model TEXT NOT NULL, dim INTEGER NOT NULL,
 			vector BLOB NOT NULL, created_at INTEGER,
@@ -49,10 +58,13 @@ func seedEmbedding(t *testing.T, deps *Dependencies, path, model string, withMed
 			t.Fatalf("insert media: %v", err)
 		}
 	}
-	blob := embedvec.Encode([]float32{1, 0, 0})
+	m, _ := tasks.EmbedModelByID(model)
+	vec := make([]float32, m.Dim)
+	vec[0] = 1
+	blob := embedvec.Encode(vec)
 	if _, err := deps.DB.Exec(
-		`INSERT INTO media_embedding (media_path, model, dim, vector, created_at) VALUES (?, ?, 3, ?, 42)`,
-		path, model, blob); err != nil {
+		`INSERT INTO media_embedding (media_path, model, dim, vector, created_at) VALUES (?, ?, ?, ?, 42)`,
+		path, model, len(vec), blob); err != nil {
 		t.Fatalf("insert embedding: %v", err)
 	}
 }
@@ -191,6 +203,29 @@ func TestIndexMissing(t *testing.T) {
 	}
 }
 
+func TestIndexInvalidRepairList(t *testing.T) {
+	deps := newIndexTestDeps(t)
+	t.Cleanup(func() { tasks.SetVectorIndex(nil) })
+	m := tasks.ActiveEmbedModel()
+	seedEmbedding(t, deps, "ok", m.ID, true)
+	seedEmbedding(t, deps, "bad", m.ID, true)
+	if _, err := deps.DB.Exec("UPDATE media_embedding SET vector=x'ff' WHERE media_path='bad'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, n, err := tasks.RebuildActiveIndex(deps.DB, nil); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	rr := httptest.NewRecorder()
+	indexMissingHandler(deps).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/index/missing?invalid=true", nil))
+	var result struct {
+		Invalid int      `json:"total_invalid"`
+		Paths   []string `json:"paths"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &result); err != nil || result.Invalid != 1 || len(result.Paths) != 1 || result.Paths[0] != "bad" {
+		t.Fatal(result, err)
+	}
+}
+
 func TestEmbeddingsGetAndDelete(t *testing.T) {
 	deps := newIndexTestDeps(t)
 	activeModel := tasks.ActiveEmbedModel().ID
@@ -213,8 +248,8 @@ func TestEmbeddingsGetAndDelete(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil || len(resp.Embeddings) != 2 {
 		t.Fatalf("embeddings = %+v, err = %v", resp.Embeddings, err)
 	}
-	if len(resp.Embeddings[0].Vector) != 3 {
-		t.Errorf("vector len = %d, want 3", len(resp.Embeddings[0].Vector))
+	if len(resp.Embeddings[0].Vector) != tasks.ActiveEmbedModel().Dim {
+		t.Errorf("vector len = %d, want %d", len(resp.Embeddings[0].Vector), tasks.ActiveEmbedModel().Dim)
 	}
 
 	// DELETE one model only
@@ -271,5 +306,21 @@ func TestEmbeddingsPrune(t *testing.T) {
 	}
 	if got := tasks.IndexSize(); got != 1 {
 		t.Errorf("IndexSize() after prune = %d, want 1", got)
+	}
+}
+
+func TestIndexRemovePendingRepairs(t *testing.T) {
+	deps := newIndexTestDeps(t)
+	if _, err := deps.DB.Exec("INSERT INTO embedding_repairs VALUES('a','one'),('a','two'),('b','two')"); err != nil {
+		t.Fatal(err)
+	}
+	for i, where := range []string{" WHERE media_path = 'a' AND model='one'", " WHERE media_path='a'", ""} {
+		if _, err := removeStoredEmbeddings(deps.DB, where); err != nil {
+			t.Fatal(err)
+		}
+		var got int
+		if err := deps.DB.QueryRow("SELECT COUNT(*) FROM embedding_repairs").Scan(&got); err != nil || got != 2-i {
+			t.Fatal(got, err)
+		}
 	}
 }

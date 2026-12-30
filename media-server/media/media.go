@@ -2358,6 +2358,9 @@ func InitializeSchema(db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("failed to create media_embedding table: %w", err)
 	}
+	if err := initializeEmbeddingRevisions(db); err != nil {
+		return fmt.Errorf("initialize embedding revisions: %w", err)
+	}
 	if _, err := db.Exec(
 		`CREATE INDEX IF NOT EXISTS idx_media_embedding_model ON media_embedding(model)`,
 	); err != nil {
