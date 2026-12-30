@@ -42,7 +42,7 @@ const modeButton = (name: string) => screen.getByRole('button', { name });
 const openOptions = () =>
   fireEvent.click(screen.getByRole('button', { name: /^Search options,/ }));
 
-it('shows classifier strength separately from the rank of a learned motion match', () => {
+it('shows classifier strength separately from the rank of a concept match', () => {
   const hit = { momentConcept: 'turning', score: 0.27 };
   expect(similarityBadge({ ...hit, momentConceptScore: 0.8 })).toBe('80/100');
   expect(similarityBadge({ ...hit, momentConceptScore: 0.5 })).toBe('50/100');
@@ -71,7 +71,7 @@ it('defaults to Everything and submits an unscoped Photo search only when select
   expect(props.onSubmitVisual).toHaveBeenLastCalledWith('walking', 'all');
 });
 
-it.each(['transcript', 'all'])(
+it.each(['transcript', 'all', 'frames'])(
   'runs one text search for %s and keeps it in history',
   (scope) => {
     const query = { predicates: [] };
@@ -96,6 +96,7 @@ it.each(['transcript', 'all'])(
     });
     const [next] = props.onScopeQuery.mock.calls[0][0];
     expect(next).toMatchObject({ type: 'visual', value: 'walking', scope });
+    if (scope === 'frames') expect(next.frameModel).toBe(SIGLIP);
     expect(queryStateKey({ predicates: [next] })).not.toBe(
       queryStateKey({ predicates: [text] })
     );

@@ -38,10 +38,37 @@ func (m *learnedMotion) photoSearch(ctx context.Context, db *sql.DB, limit int, 
 
 type photoRanker func() func([]float32) (float32, bool)
 
+func (m *learnedMotion) singleClassifier() bool {
+	return len(m.required) == 1 && len(m.vectors) == 1 && len(m.remaining) == 0
+}
+
+// Full-precision equivalent of classify for normalized photos and refined
+// video frames. Preserve the decision boundary even in a blended query.
+func (m *learnedMotion) classifyPhoto(x []float32) (float32, bool) {
+	if len(m.required) == 0 {
+		return 0, true
+	}
+	margin := math.Inf(1)
+	for _, head := range m.required {
+		if len(head.Weights) != len(x) {
+			return 0, false
+		}
+		value := float64(embedvec.Cosine(head.Weights, x)) + head.Bias
+		if value < 0 {
+			return 0, false
+		}
+		margin = min(margin, value)
+	}
+	return classifierConfidence(margin)
+}
+
 func (q MomentQuery) classifiedPhotos(ctx context.Context, db *sql.DB, m *learnedMotion, keep func(string) bool, shared bool) ([]MomentHit, error) {
 	vecs, weights := m.vectors, m.weights
 	model := TextSearchModel()
-	if len(m.remaining) > 0 {
+	// Everything already encoded the entire prompt in this space, including
+	// any timestamped reference. Don't encode the description a second time.
+	reuse := !shared && q.frameQuery != nil && model.ID == q.FrameModel
+	if !reuse && len(m.remaining) > 0 {
 		// Reference paths without text must still be resolved in the same
 		// multimodal space as the trained classifier.
 		for _, t := range m.remaining {
@@ -81,9 +108,13 @@ func (q MomentQuery) classifiedPhotos(ctx context.Context, db *sql.DB, m *learne
 		}
 		score = sq.Scorer
 	} else {
-		v, err := embedvec.Combine(vecs, weights)
-		if err != nil {
-			return nil, err
+		v := q.frameQuery
+		if !reuse {
+			var err error
+			v, err = embedvec.Combine(vecs, weights)
+			if err != nil {
+				return nil, err
+			}
 		}
 		score = func() func([]float32) float32 { return func(x []float32) float32 { return embedvec.Cosine(v, x) } }
 	}
@@ -95,14 +126,8 @@ func (q MomentQuery) classifiedPhotos(ctx context.Context, db *sql.DB, m *learne
 			if len(x) != model.Dim {
 				return 0, false
 			}
-			for _, head := range m.required {
-				margin := float64(embedvec.Cosine(head.Weights, x)) + head.Bias
-				if margin < 0 {
-					return 0, false
-				}
-				if len(vecs) == 1 {
-					return float32(1 / (1 + math.Exp(-margin))), true
-				}
+			if confidence, ok := m.classifyPhoto(x); !ok || m.singleClassifier() {
+				return confidence, ok
 			}
 			return similarity(x), true
 		}

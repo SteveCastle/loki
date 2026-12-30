@@ -360,8 +360,8 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
           ? 'Matched the video thumbnail using Photo search. No timestamp is available.'
           : item.momentConcept
           ? [
-              badge && `Motion classifier score · ${badge}`,
-              `Learned motion match · ${item.momentConcept}`,
+              `Concept match · ${item.momentConcept}`,
+              badge && `Classifier score · ${badge}`,
               badge && 'The match cutoff is 50/100. This score does not estimate probability.',
               item.momentTranscript,
             ]

@@ -122,7 +122,14 @@ func (m *learnedMotion) classify(b []byte, length float64) (float32, bool) {
 		}
 		margin = min(margin, value)
 	}
-	// A bounded model score, not a calibrated probability of correctness.
+	return classifierConfidence(margin)
+}
+
+// A bounded model score, not a calibrated probability of correctness.
+func classifierConfidence(margin float64) (float32, bool) {
+	if margin < 0 {
+		return 0, false
+	}
 	return float32(1 / (1 + math.Exp(-margin))), true
 }
 

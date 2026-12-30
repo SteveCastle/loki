@@ -667,7 +667,7 @@ export default function TagConceptEditor({
                       : ' from other tags'}
                   </span>
                 </div>
-                {video && (
+                {video ? (
                   <>
                     <label className="ts-check">
                       <input
@@ -684,6 +684,11 @@ export default function TagConceptEditor({
                         : 'Five extra windows per clip help recognize repeated motion. Training and search refinement take longer.'}
                     </p>
                   </>
+                ) : (
+                  <p>
+                    This concept can find photos and video frames indexed with
+                    the same model.
+                  </p>
                 )}
                 <p>
                   Training saves your examples for retraining.

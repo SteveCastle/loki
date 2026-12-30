@@ -17,22 +17,10 @@ import (
 // moment exists. Specific requests like speech-only must never do that.
 func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit, error) {
 	everything := q.Scope == "everything"
-	var photo *learnedMotion
-	if everything && q.Limit > 0 {
-		photo = learnedPhoto(q.Terms)
-		if photo != nil {
-			video := q.learnedMotion()
-			var indexed bool
-			if video != nil {
-				if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM video_index_state WHERE model=? AND samples>0)", MomentMotionModel).Scan(&indexed); err != nil {
-					return nil, err
-				}
-			}
-			// An untrained motion encoder can't interpret a photo-only phrase.
-			if !indexed && len(photo.required) > 0 {
-				return q.classifiedPhotos(ctx, db, photo, func(path string) bool { return q.Allowed == nil || q.Allowed(path) }, false)
-			}
-		}
+	// Match once per query so a concurrent retrain cannot give the still
+	// images and the frame scan different versions of the classifier.
+	if everything || q.Scope == "frames" || q.Scope == "both" || q.Scope == "all" {
+		q.photo = learnedPhoto(q.Terms)
 	}
 	if everything {
 		q.Scope = "all"
@@ -43,14 +31,14 @@ func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit,
 			}
 		}
 	}
-	moments, err := searchIndexedMoments(ctx, db, &q)
+	moments, err := searchIndexedMoments(ctx, db, &q, everything)
 	if err != nil {
 		return nil, err
 	}
-	if photo == nil && q.learned != nil && (len(q.learned.remaining) == 0 || len(q.learned.required) > 0) {
+	if q.photo == nil && q.learned != nil && (len(q.learned.remaining) == 0 || len(q.learned.required) > 0) {
 		return moments, nil
 	}
-	if !everything && (len(moments) > 0 || (q.Scope != "all" && q.Scope != "both")) {
+	if !everything && (q.photo != nil || len(moments) > 0 || (q.Scope != "all" && q.Scope != "both")) {
 		return moments, nil
 	}
 	skip := make(map[string]bool, len(moments))
@@ -61,8 +49,8 @@ func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit,
 		return !skip[path] && (everything || mediaext.IsVideo(path)) && (q.Allowed == nil || q.Allowed(path))
 	}
 	var photos []MomentHit
-	if photo != nil {
-		photos, err = q.classifiedPhotos(ctx, db, photo, keep, false)
+	if q.photo != nil {
+		photos, err = q.classifiedPhotos(ctx, db, q.photo, keep, false)
 	} else {
 		photos, err = q.photoMatches(ctx, db, keep)
 	}

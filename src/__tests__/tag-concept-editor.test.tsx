@@ -314,6 +314,7 @@ it('keeps photo and video training independent with no temporal option for photo
   await screen.findByText('Selected (2)');
   click(/Review training/);
   expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.getByText(/photos and video frames indexed/)).toBeTruthy();
   click('Train concept');
   await screen.findByText('Training queued');
   expect(mockTrain).toHaveBeenCalledWith(
