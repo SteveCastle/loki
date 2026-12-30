@@ -1,4 +1,15 @@
 import type { Predicate } from './types';
+import type { Item } from '../state';
+
+// The fused rank orders search results. It carries no information about
+// classifier strength, even on older servers that only send a concept name.
+export function similarityBadge(
+  item: Pick<Item, 'score' | 'momentConcept' | 'momentConceptScore'>
+): string | undefined {
+  const score = item.momentConcept ? item.momentConceptScore : item.score;
+  if (score == null || !Number.isFinite(score)) return undefined;
+  return `${Math.round(score * 100)}${item.momentConcept ? '/100' : '%'}`;
+}
 
 export const SIGLIP = 'siglip2-base-patch16-224';
 export const DINO = 'dinov2-base';

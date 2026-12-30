@@ -24,6 +24,8 @@ For a narrower search or indexing job, open **Video** and its options. Choose **
 
 The server recognizes whole words regardless of capitalization and prefers the longest matching phrase. A name by itself ranks indexed video clips with the learned linear weights. With refinement on and a temporal model available, it also reranks up to five leading local clips using the original videos. In a longer description such as `hand wave outdoors`, the learned motion and the remaining words share the motion query with weights of 65% and 35%. The other indexes still search the full description. A synonym that does not include the trained phrase uses ordinary semantic search.
 
+When a concept has positive and negative training examples, the server uses the trainer's zero decision boundary. A clip must pass each requested positive classifier. Other words, frames and speech can change the ranking among those matches. Whole-file thumbnails cannot substitute for a missing motion match. The badge shows the linear score on a 0–100 scale with a cutoff of 50. It is an uncalibrated model score. A prototype trained on positives alone has no learned boundary and only provides a ranking.
+
 Publication takes effect on the next search. The base encoder stays frozen. Models belong to the server account and are available across its libraries. Remove a published JSON file to disable that concept.
 
 ## Speech and previews

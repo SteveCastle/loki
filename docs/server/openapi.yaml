@@ -1868,6 +1868,15 @@ components:
         momentConcept:
           type: string
           description: Name or names of trained motion concepts used to rank this result.
+        momentConceptScore:
+          type: number
+          minimum: 0.5
+          maximum: 1
+          description: >-
+            Sigmoid of the linear motion classifier margin, taking the minimum
+            for multiple required concepts. This is an uncalibrated score.
+            A positive trained classifier must accept the motion window.
+            Omitted for prototypes. The separate score field orders results.
         momentStart:
           type: number
           description: Start of a video match in seconds. Zero is a valid match.

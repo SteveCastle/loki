@@ -18,6 +18,7 @@ import (
 type conceptHead struct {
 	Method  string
 	Weights []float32
+	Bias    float64
 }
 type videoConcept struct {
 	Version, Dimensions                       int
@@ -83,6 +84,31 @@ type learnedMotion struct {
 	weights   []float32
 	remaining []QueryTerm
 	temporal  []float32
+	required  []conceptHead
+}
+
+// The trainer fits w·x + b on unit-length inputs. Cosine alone orders a
+// single head correctly, but drops both its scale and its decision boundary.
+// Require each positive classifier to accept the same window. Prototypes
+// and negative blend terms only provide ranking information.
+func (m *learnedMotion) classify(b []byte, length float64) (float32, bool) {
+	if len(m.required) == 0 {
+		return 0, true
+	}
+	margin := math.Inf(1)
+	for _, head := range m.required {
+		var dot float64
+		for i, w := range head.Weights {
+			dot += float64(w) * float64(int8(b[i]))
+		}
+		value := dot/length + head.Bias
+		if value < 0 {
+			return 0, false
+		}
+		margin = min(margin, value)
+	}
+	// A bounded model score, not a calibrated probability of correctness.
+	return float32(1 / (1 + math.Exp(-margin))), true
 }
 
 func matchVideoConcepts(terms []QueryTerm, concepts []videoConcept) *learnedMotion {
@@ -129,8 +155,9 @@ func matchVideoConcepts(terms []QueryTerm, concepts []videoConcept) *learnedMoti
 			if !slices.Contains(m.names, c.Concept) {
 				m.names = append(m.names, c.Concept)
 			}
-			// The intercept is constant across clips. The unit weight direction
-			// ranks normalized motion vectors in the same order as the trained head.
+			if share > 0 && c.Models.Linear.Method == "logistic" {
+				m.required = append(m.required, c.Models.Linear)
+			}
 			m.vectors = append(m.vectors, c.Models.Linear.Weights)
 			m.weights = append(m.weights, share/float32(len(found)))
 			if share > 0 && c.Models.Temporal.valid(4096) {

@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import QueryInput from '../renderer/components/query-input/QueryInput';
 import { queryStateKey } from '../renderer/query/history';
 import { addBlendNode } from '../renderer/query/reducer';
-import { DINO, SIGLIP, referenceQuery } from '../renderer/query/moments';
+import { DINO, SIGLIP, referenceQuery, similarityBadge } from '../renderer/query/moments';
 import { predicateKey, type Predicate } from '../renderer/query/types';
 
 jest.mock('../renderer/hooks/useMeaningMode', () => ({
@@ -26,6 +26,14 @@ const props = {
 beforeEach(() => jest.clearAllMocks());
 
 const modeButton = (name: string) => screen.getByRole('button', { name });
+
+it('shows classifier strength separately from the rank of a learned motion match', () => {
+  const hit = { momentConcept: 'turning', score: 0.27 };
+  expect(similarityBadge({ ...hit, momentConceptScore: 0.8 })).toBe('80/100');
+  expect(similarityBadge({ ...hit, momentConceptScore: 0.5 })).toBe('50/100');
+  expect(similarityBadge(hit)).toBeUndefined();
+  expect(similarityBadge({ score: 0.27 })).toBe('27%');
+});
 
 it('defaults to Everything and submits an unscoped Photo search only when selected', () => {
   render(<QueryInput {...props} query={{ predicates: [] }} />);

@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -21,6 +22,39 @@ func publishTestConcept(t *testing.T, dir, file, name string, dim int) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, file+".json"), b, 0600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestConceptDecisionBoundary(t *testing.T) {
+	// Two windows with positive cosine similarity. Only one lies above
+	// the learned decision boundary. Magnitude and intercept both matter.
+	m := learnedMotion{required: []conceptHead{{Method: "logistic", Weights: []float32{2, 0}, Bias: -1}}}
+	if score, ok := m.classify([]byte{3, 4}, 5); !ok || math.Abs(float64(score)-1/(1+math.Exp(-.2))) > 1e-6 {
+		t.Fatal(score, ok)
+	}
+	if _, ok := m.classify([]byte{1, 4}, math.Sqrt(17)); ok {
+		t.Fatal("accepted classifier negative")
+	}
+	if _, ok := m.classify([]byte{255, 0}, 1); ok {
+		t.Fatal("failed to decode signed negative")
+	}
+	if score, ok := m.classify([]byte{1, 1}, 2); !ok || score != .5 {
+		t.Fatal("zero logit must match trainer")
+	}
+	if score, ok := (&learnedMotion{}).classify([]byte{1, 4}, math.Sqrt(17)); !ok || score != 0 {
+		t.Fatal("prototype given classifier score")
+	}
+}
+
+func TestConceptRejectsUnrelatedModalities(t *testing.T) {
+	frames := []MomentHit{{Path: "unrelated"}, {Path: "match", TimeMS: 1000, StartMS: 1000, EndMS: 1000}}
+	visual := fuseMatches(frames, []MomentHit{{Path: "match", EndMS: 4000, ConceptScore: .8, Concept: "wave"}}, 10, true)
+	hits := fuseMatches(visual, []MomentHit{{Path: "unrelated", Transcript: "words", EndMS: 2000}, {Path: "match", Transcript: "hi", EndMS: 2000}}, 10, true)
+	if len(hits) != 1 || hits[0].ConceptScore != .8 || hits[0].Transcript != "hi" || hits[0].Path != "match" {
+		t.Fatal(hits)
+	}
+	if hits := fuseMatches(nil, frames, 5, true); len(hits) != 0 {
+		t.Fatal("fallback bypassed classifier")
 	}
 }
 

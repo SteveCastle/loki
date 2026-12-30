@@ -89,6 +89,7 @@ func expandMoments(items []mediaItemJSON, hits []tasks.MomentHit, scores map[str
 			}
 			t, start, end := float64(h.TimeMS)/1000, float64(h.StartMS)/1000, float64(h.EndMS)/1000
 			item.MomentConcept, item.MomentTranscript = h.Concept, h.Transcript
+			item.MomentConceptScore = h.ConceptScore
 			item.TimeStamp, item.MomentStart, item.MomentEnd, item.Score = &t, &start, &end, &h.Score
 			out = append(out, item)
 		}

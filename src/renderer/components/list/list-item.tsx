@@ -19,7 +19,7 @@ import useTagDrop from 'renderer/hooks/useTagDrop';
 import './list-item.css';
 import Tags from '../metadata/tags';
 import FilePathInfo from '../metadata/file-path-info';
-import { timeLabel } from '../../query/moments';
+import { similarityBadge, timeLabel } from '../../query/moments';
 import { previewKey } from '../../context-selection';
 
 type Props = {
@@ -342,6 +342,7 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
     ]
   );
 
+  const badge = similarityBadge(item);
   return (
     <div
       ref={containerRef}
@@ -353,7 +354,12 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
         item.photoFallback
           ? 'Matched the video thumbnail using Photo search. No timestamp is available.'
           : item.momentConcept
-          ? [`Learned motion match · ${item.momentConcept}`, item.momentTranscript]
+          ? [
+              badge && `Motion classifier score · ${badge}`,
+              `Learned motion match · ${item.momentConcept}`,
+              badge && 'The match cutoff is 50/100. This score does not estimate probability.',
+              item.momentTranscript,
+            ]
               .filter(Boolean)
               .join('\n')
           : item.momentTranscript || undefined
@@ -409,8 +415,8 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
           )}
         </div>
       )}
-      {sortBy === 'similarity' && Number.isFinite(item.score) ? (
-        <div className="score-badge">{Math.round((item.score as number) * 100)}%</div>
+      {sortBy === 'similarity' && badge ? (
+        <div className="score-badge">{badge}</div>
       ) : null}
     </div>
   );
@@ -427,6 +433,7 @@ export const ListItem = React.memo(
       prevProps.item.momentStart === nextProps.item.momentStart &&
       prevProps.item.momentTranscript === nextProps.item.momentTranscript &&
       prevProps.item.momentConcept === nextProps.item.momentConcept &&
+      prevProps.item.momentConceptScore === nextProps.item.momentConceptScore &&
       prevProps.item.photoFallback === nextProps.item.photoFallback &&
       prevProps.item.elo === nextProps.item.elo &&
       prevProps.item.weight === nextProps.item.weight &&

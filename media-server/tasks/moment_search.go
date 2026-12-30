@@ -30,6 +30,7 @@ type MomentQuery struct {
 type MomentHit struct {
 	Path, Transcript       string
 	Concept                string
+	ConceptScore           float32
 	Photo                  bool // whole-file hit without a temporal match
 	TimeMS, StartMS, EndMS int64
 	Score                  float32
@@ -201,7 +202,20 @@ func topMoments(ctx context.Context, db *sql.DB, model string, motion bool, quer
 		if !motion && src.FPS > 0 {
 			step = int64(1000 / src.FPS)
 		}
-		hit := MomentHit{Path: src.Path, TimeMS: (start + end) / 2, StartMS: start, EndMS: end, Score: dot / float32(math.Sqrt(float64(norm))), step: step}
+		length := math.Sqrt(float64(norm))
+		hit := MomentHit{Path: src.Path, TimeMS: (start + end) / 2, StartMS: start, EndMS: end, Score: dot / float32(length), step: step}
+		if motion && q.learned != nil {
+			score, accepted := q.learned.classify(b, length)
+			if !accepted {
+				// Rejected windows must neither occupy a candidate slot nor
+				// suppress an adjacent accepted clip in peak selection.
+				push()
+				prev = MomentHit{}
+				left = -2
+				return nil
+			}
+			hit.ConceptScore = score
+		}
 		// Cues are independent phrases. Keep their starts even when adjacent
 		// phrases have very similar scores, then apply the usual time grouping.
 		if model == media.TranscriptModel {
@@ -271,11 +285,15 @@ func absMillis(t int64) int64 {
 // visual ranking with speech. A cue must contain the visual timestamp on
 // the same path. Use its start so playback includes the whole phrase.
 func fuseMoments(frames, clips []MomentHit, limit int) []MomentHit {
+	return fuseMatches(frames, clips, limit, false)
+}
+
+func fuseMatches(frames, clips []MomentHit, limit int, requireConcept bool) []MomentHit {
 	if len(frames) == 0 {
-		return clips
+		return acceptedMatches(clips, requireConcept)
 	}
 	if len(clips) == 0 {
-		return frames
+		return acceptedMatches(frames, requireConcept)
 	}
 	type key struct {
 		path   string
@@ -322,15 +340,32 @@ func fuseMoments(frames, clips []MomentHit, limit int) []MomentHit {
 			if out[best].Transcript == "" {
 				c.Score += out[best].Score
 				c.Concept = out[best].Concept
+				c.ConceptScore = out[best].ConceptScore
 				out[best] = c
 			}
 		} else if out[best].EndMS == out[best].StartMS {
 			out[best].Score += c.Score
 			out[best].Concept = c.Concept
+			out[best].ConceptScore = c.ConceptScore
 			out[best].StartMS, out[best].EndMS = c.StartMS, c.EndMS
 		}
 	}
-	return distinctMoments(out, limit)
+	return distinctMoments(acceptedMatches(out, requireConcept), limit)
+}
+
+// With a named classifier, frame and speech evidence may boost a matching
+// clip but cannot introduce standalone hits that bypass the classifier.
+func acceptedMatches(hits []MomentHit, required bool) []MomentHit {
+	if !required {
+		return hits
+	}
+	out := hits[:0]
+	for _, hit := range hits {
+		if hit.ConceptScore > 0 {
+			out = append(out, hit)
+		}
+	}
+	return out
 }
 
 // Only re-decode the leading candidates, and only for local sources. A
@@ -499,6 +534,7 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery) ([]Mo
 	if !available && q.Scope != "all" && q.Scope != "both" {
 		return nil, errors.New("no indexed video moments for this model yet. Choose Index videos in the context palette first")
 	}
-	visual := fuseMoments(frames, clips, q.Limit)
-	return fuseMoments(visual, cues, q.Limit), nil
+	required := q.learned != nil && len(q.learned.required) > 0
+	visual := fuseMatches(frames, clips, q.Limit, required)
+	return fuseMatches(visual, cues, q.Limit, required), nil
 }

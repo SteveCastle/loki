@@ -125,7 +125,12 @@ func TestTrainedConceptAPI(t *testing.T) {
 	}
 	var model struct {
 		Concept string
-		Models  struct{ Linear struct{ Weights []float32 } }
+		Models  struct {
+			Linear struct {
+				Weights []float32
+				Method  string
+			}
+		}
 	}
 	if err := json.Unmarshal(raw, &model); err != nil {
 		t.Fatal(err)
@@ -172,7 +177,11 @@ func TestTrainedConceptAPI(t *testing.T) {
 		rec := httptest.NewRecorder()
 		lokiMediaQueryHandler(&Dependencies{DB: db})(rec, req)
 		var found []mediaItemJSON
-		if err := json.Unmarshal(rec.Body.Bytes(), &found); err != nil || len(found) != 2 || found[0].Path != "first.mp4" || found[0].MomentConcept != model.Concept || found[0].TimeStamp == nil || *found[0].TimeStamp != 10 {
+		want := 2
+		if model.Models.Linear.Method == "logistic" {
+			want = 1
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &found); err != nil || len(found) != want || found[0].Path != "first.mp4" || found[0].MomentConcept != model.Concept || found[0].TimeStamp == nil || *found[0].TimeStamp != 10 || (want == 1 && found[0].MomentConceptScore < .5) {
 			if rec.Code != 200 {
 				t.Log(strings.ReplaceAll(rec.Body.String(), model.Concept, "[name]"))
 			}
