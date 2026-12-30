@@ -182,13 +182,17 @@ def save(path, text):
         Path(tmp.name).unlink(missing_ok=True)
 
 
-def collect(folder):
+def collect(folder, *, training_only=False):
     items, seen = [], {}
-    for name in ("positive", "negative"):
-        (folder / "review" / name).mkdir(parents=True, exist_ok=True)
-    for label in ("positive", "negative", "review"):
+    groups = ("positive", "negative")
+    if not training_only:
+        for name in groups:
+            (folder / "review" / name).mkdir(parents=True, exist_ok=True)
+        groups += ("review",)
+    for label in groups:
         group = folder / label
-        group.mkdir(parents=True, exist_ok=True)
+        if not training_only:
+            group.mkdir(parents=True, exist_ok=True)
         for path in sorted(group.rglob("*")):
             if not path.is_file() or path.suffix.lower() not in SUFFIXES:
                 continue
@@ -204,7 +208,8 @@ def collect(folder):
                 previous_label, previous_path = seen[digest]
                 if previous_label != bucket:
                     raise ValueError(f"same clip in different groups: {previous_path} and {path}")
-                print("Skipping duplicate", path.name)
+                if not training_only:
+                    print("Skipping duplicate", path.name)
                 continue
             seen[digest] = (bucket, path)
             items.append((bucket, path, digest))
@@ -246,6 +251,79 @@ def concept_name(folder):
     if not name and (folder == DEFAULT_FOLDER or not folder.name):
         raise ValueError(f"Write a nonempty search phrase on one line in {path}")
     return name or folder.name
+
+
+def model_path(concept):
+    key = hashlib.sha256(concept.strip().casefold().encode("utf-8")).hexdigest()
+    return data_dir() / "video-concepts" / (key + ".json")
+
+
+def metadata(concept):
+    return dict(version=1, concept=concept, encoder=MODEL_ID, revision=REVISION,
+                preprocessing=PREPROCESS, dimensions=DIM)
+
+
+def training_example(label, vectors, temporal):
+    example = dict(positive=label == "positive", linear=vectors[0].tolist())
+    if temporal:
+        example["temporal"] = temporal_features(vectors).tolist()
+    return example
+
+
+def save_examples(concept, model_bytes, examples):
+    """Keep only the features used by the classifier. Never publish filenames."""
+    model = model_path(concept)
+    directory = model.parent / "examples"
+    if directory.resolve() != model.parent.resolve() / "examples":
+        raise ValueError("invalid examples directory")
+    payload = dict(**metadata(concept), modelSha256=hashlib.sha256(model_bytes).hexdigest(),
+                   examples=examples)
+    text = json.dumps(payload, separators=(",", ":"), allow_nan=False) + "\n"
+    # The model may have been replaced while we were verifying the cache.
+    if model.read_bytes() != model_bytes:
+        raise ValueError("installed model changed")
+    save(directory / model.name, text)
+
+
+def export_examples(folder):
+    """Verify a legacy publication without loading the encoder or writing training outputs."""
+    import numpy as np
+    concept = concept_name(folder)
+    installed = model_path(concept).read_bytes()
+    if installed != (folder / "output/model.json").read_bytes():
+        raise ValueError("installed model differs from local output")
+    artifact = json.loads(installed)
+    if any(artifact.get(k) != v for k, v in metadata(concept).items()):
+        raise ValueError("incompatible model")
+    heads = artifact["models"]
+    if set(heads) not in ({"linear"}, {"linear", "temporal"}):
+        raise ValueError("unexpected model heads")
+    temporal = "temporal" in heads
+    cache = folder / ".cache" / MODEL_ID / PREPROCESS
+    examples = []
+    for label, _, digest in collect(folder, training_only=True):
+        data = json.loads((cache / (digest + ".json")).read_bytes())
+        vectors = np.asarray(data["vectors"], dtype=float)
+        if (vectors.shape not in ((1, DIM), (6, DIM)) or (temporal and len(vectors) != 6)
+                or not np.isfinite(vectors).all()
+                or not np.allclose(np.linalg.norm(vectors, axis=1), 1, rtol=1e-6)):
+            raise ValueError("invalid cached vectors")
+        examples.append(training_example(label, vectors, temporal))
+
+    # Old artifacts have no input manifest. Verify both the assignments and
+    # feature space by reproducing the parameters in memory only. The fit
+    # results never replace the installed classifier or the training output.
+    for mode, head in heads.items():
+        pos, neg = ([e[mode] for e in examples if e["positive"] == positive]
+                    for positive in (True, False))
+        method, weights, bias = fit(pos, neg)
+        expected = np.asarray(head["weights"], dtype=float)
+        if (head["method"] != method or expected.shape != weights.shape
+                or not np.allclose(weights, expected, rtol=1e-8, atol=1e-10)
+                or not math.isclose(bias, head["bias"], rel_tol=1e-8, abs_tol=1e-10)):
+            raise ValueError("cached examples do not reproduce the installed classifier")
+    save_examples(concept, installed, examples)
+    return len(examples)
 
 
 def train(folder, temporal):
@@ -303,8 +381,7 @@ def train(folder, temporal):
                 print("  Ranking only. Add negative training examples for class predictions.")
             if not result["positives"] or not result["negatives"]:
                 print("  Include both review classes for a meaningful comparison.")
-    artifact = dict(version=1, concept=concept, encoder=MODEL_ID, revision=REVISION,
-                    preprocessing=PREPROCESS, dimensions=DIM, models=models)
+    artifact = dict(**metadata(concept), models=models)
     report = io.StringIO()
     writer = csv.writer(report)
     writer.writerow(["group", "clip", "duration_s", "used_from_s", "used_to_s",
@@ -327,31 +404,48 @@ def train(folder, temporal):
     model_json = json.dumps(artifact, allow_nan=False, indent=2) + "\n"
     save(output / "model.json", model_json)
     print("Saved model.json, scores.csv and evaluation.csv in", output)
-    return concept, model_json
+    examples = [training_example(label, vectors, temporal) for label, _, _, vectors in rows
+                if label in ("positive", "negative")]
+    return concept, model_json, examples
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
-        "Run as the media server account. After successful training, only model.json "
-        "is published to the server's video-concepts data directory. Retraining the "
+        "Run as the media server account. After successful training, the classifier "
+        "and its labeled training vectors are saved locally. Retraining the "
         "same phrase replaces its model, ignoring case. Clips and reports stay in the training folder."))
     parser.add_argument("--folder", type=Path, default=DEFAULT_FOLDER, help=(
         "Train on positive/ and negative/. Evaluate on review/positive/ and review/negative/. "
         "In the default video-concepts folder, write the search phrase in concept.txt "
         "on one line. Custom folders use their folder name when concept.txt is missing or blank."))
-    parser.add_argument("--temporal", action="store_true", help="Also train from five overlapping subclips")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--temporal", action="store_true", help="Also train from five overlapping subclips")
+    action.add_argument("--export-examples", action="store_true", help=(
+        "Verify and export existing cached training vectors for the installed model. "
+        "Infer its temporal setting automatically. No clips are decoded and no model changes."))
     args = parser.parse_args()
+    if args.export_examples:
+        try:
+            count = export_examples(args.folder.resolve())
+        except ImportError:
+            parser.exit(1, "Export requires NumPy. Run with the moments runtime's Python.\n")
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RuntimeError, OSError):
+            # File errors and duplicate detection can include private clip names.
+            parser.exit(1, "Export stopped. Check that the installed model, local output "
+                           "and cached training examples match and are accessible.\n")
+        print(f"Exported {count} verified training examples.")
+        return 0
     python = runtime_python()
     if not python.is_file() or not (snapshot_path() / "model.safetensors").is_file():
         parser.error("Install the local runtime first with python scripts/setup-video-moments.py")
     if Path(sys.executable).parent != python.parent:
         return subprocess.call([str(python), "-B", str(Path(__file__).resolve()), *sys.argv[1:]])
     try:
-        concept, model_json = train(args.folder.resolve(), args.temporal)
+        concept, model_json, examples = train(args.folder.resolve(), args.temporal)
         # Use the exact artifact just trained. Never copy reports or paths,
         # or trust the contents of an existing output directory.
-        key = hashlib.sha256(concept.strip().casefold().encode("utf-8")).hexdigest()
-        save(data_dir() / "video-concepts" / (key + ".json"), model_json)
+        save(model_path(concept), model_json)
+        save_examples(concept, model_json.encode("utf-8"), examples)
         print("Published video concept for search:", concept)
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"Training stopped. {exc}\n")

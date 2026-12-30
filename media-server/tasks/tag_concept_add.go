@@ -22,13 +22,14 @@ type TrainedTagConcept struct {
 
 func conceptBusy(s TagConcept) bool { return s.State != nil && !s.State.IsTerminal() }
 
-// A portable search artifact may come from another library or the standalone
-// trainer. Only offer models with a matching, editable local selection.
+// Only offer models with editable local examples, either a tag selection
+// belonging to this library or a feature archive from the standalone trainer.
 func ListTrainedTagConcepts(ctx context.Context, q *jobqueue.Queue, mode string) ([]TrainedTagConcept, error) {
 	if mode != "photo" && mode != "video" {
 		return nil, errors.New("choose photo or video")
 	}
 	result := []TrainedTagConcept{}
+	var scripts []TrainedTagConcept
 	dir := conceptDirectory(mode)
 	for _, model := range loadConcepts(dir, mode) {
 		if err := ctx.Err(); err != nil {
@@ -36,6 +37,19 @@ func ListTrainedTagConcepts(ctx context.Context, q *jobqueue.Queue, mode string)
 		}
 		name := filepath.Base(model.file)
 		if !strings.HasPrefix(name, "tag-") {
+			if mode == "video" {
+				source, ok, err := scriptSource(ctx, q.Db, model)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					status, err := source.files.read(q)
+					if err != nil {
+						return nil, err
+					}
+					scripts = append(scripts, TrainedTagConcept{model.Concept, model.Concept, conceptBusy(status), source.temporal})
+				}
+			}
 			continue
 		}
 		files := conceptFiles{filepath.Join(dir, "selections", name), model.file}
@@ -57,6 +71,13 @@ func ListTrainedTagConcepts(ctx context.Context, q *jobqueue.Queue, mode string)
 		}
 		if exists {
 			result = append(result, TrainedTagConcept{sel.Label, sel.Phrase, conceptBusy(saved), sel.Temporal})
+		}
+	}
+	for _, script := range scripts {
+		// Older clients identify a selection by its label. Never make two
+		// entries address the same target.
+		if !slices.ContainsFunc(result, func(c TrainedTagConcept) bool { return c.Label == script.Label }) {
+			result = append(result, script)
 		}
 	}
 	slices.SortFunc(result, func(a, b TrainedTagConcept) int {
@@ -85,6 +106,13 @@ func AddConceptExamples(ctx context.Context, q *jobqueue.Queue, mode, label stri
 	}
 	sel := saved.Selection
 	if sel == nil || saved.JobID == "" || sel.Label != label || !slices.ContainsFunc(loadConcepts(conceptDirectory(mode), mode), func(m videoConcept) bool { return m.file == files.model && m.Concept == sel.Phrase }) {
+		if mode == "video" {
+			source, err := findScriptConcept(ctx, q.Db, label)
+			if err != nil {
+				return empty, err
+			}
+			return source.add(ctx, q, positive, items)
+		}
 		return empty, errors.New("choose an existing trained concept in this library")
 	}
 	if err := mergeConceptExamples(ctx, q.Db, mode, sel, positive, items); err != nil {

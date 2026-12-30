@@ -9,6 +9,7 @@ import (
 	"math"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,14 +23,47 @@ import (
 // Fit the same versioned heads as scripts/train-video-concept.py. Only the
 // portable classifier is returned. Input paths, tags and clips stay local.
 func fitVideoConcept(ctx context.Context, samples []ConceptSample, phrase string, temporal bool, progress func(done, total int, message string)) ([]byte, error) {
-	paths, groups, err := groupConceptSamples(ctx, samples, phrase, "video")
-	if err != nil {
-		return nil, err
-	}
+	return fitVideoConceptWithExamples(ctx, samples, phrase, temporal, nil, progress)
+}
+
+// Python-trained concepts supply their original examples as feature vectors.
+// Refit both heads on the combined data without decoding those sources again.
+func fitVideoConceptWithExamples(ctx context.Context, samples []ConceptSample, phrase string, temporal bool, base []conceptExample, progress func(done, total int, message string)) ([]byte, error) {
+	reader := conceptClipReader{open: openConceptEncoder, probe: conceptDuration, decode: DecodeMoments}
+	return reader.fit(ctx, samples, phrase, temporal, base, progress)
+}
+
+type conceptClipReader struct {
+	open   func(context.Context) (MomentEncoder, error)
+	probe  func(context.Context, string) (int64, error)
+	decode conceptDecoder
+}
+
+func openConceptEncoder(ctx context.Context) (MomentEncoder, error) {
 	// Missing tools are a setup failure, not a reason to reject every example.
 	for _, tool := range []string{"ffprobe", "ffmpeg"} {
 		if deps.BundledOrEmpty(tool) == "" {
 			return nil, bundledMissing(tool)
+		}
+	}
+	return NewMomentEncoder(ctx, MomentMotionModel, true)
+}
+
+func (reader conceptClipReader) fit(ctx context.Context, samples []ConceptSample, phrase string, temporal bool, base []conceptExample, progress func(int, int, string)) ([]byte, error) {
+	paths, groups, err := groupConceptSamples(ctx, samples, phrase, "video")
+	if err != nil {
+		return nil, err
+	}
+	if len(base) == 0 {
+		if !slices.ContainsFunc(samples, func(s ConceptSample) bool { return s.Positive }) {
+			return nil, errors.New("add a positive example first")
+		}
+	} else {
+		if !slices.ContainsFunc(base, func(e conceptExample) bool { return e.positive }) || !slices.ContainsFunc(base, func(e conceptExample) bool { return !e.positive }) {
+			return nil, errors.New("cached training examples need both positive and negative clips")
+		}
+		if len(samples) == 0 {
+			return nil, errors.New("no feedback clips supplied. Previous model unchanged")
 		}
 	}
 	total := len(samples) + 1
@@ -42,14 +76,31 @@ func fitVideoConcept(ctx context.Context, samples []ConceptSample, phrase string
 		}
 	}
 	report(0, "Preparing Clipstral")
-	enc, err := NewMomentEncoder(ctx, MomentMotionModel, true)
+	enc, err := reader.open(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer enc.Close()
-	rows, err := collectConceptClips(ctx, samples, paths, groups, temporal, enc, conceptDuration, DecodeMoments, report)
+	rows, err := collectConceptClips(ctx, samples, paths, groups, temporal, enc, reader.probe, reader.decode, report)
 	if err != nil {
 		return nil, err
+	}
+	if len(base) > 0 {
+		if len(rows) == 0 {
+			return nil, errors.New("no usable feedback clips. Previous model unchanged")
+		}
+		report(len(samples), fmt.Sprintf("Combining %d cached examples and %d feedback clips", len(base), len(rows)))
+		rows = slices.Concat(base, rows)
+	} else {
+		positive := 0
+		for _, r := range rows {
+			if r.positive {
+				positive++
+			}
+		}
+		if positive == 0 || positive == len(rows) {
+			return nil, fmt.Errorf("training needs at least one usable positive and one usable negative clip (found %d positive, %d negative). Previous model unchanged", positive, len(rows)-positive)
+		}
 	}
 	return conceptArtifact(ctx, rows, phrase, temporal, func(step int, message string) {
 		report(len(samples)+step, message)
@@ -151,9 +202,6 @@ func collectConceptClips(ctx context.Context, samples []ConceptSample, paths []s
 	}
 	negative := len(rows) - positive
 	report(done, fmt.Sprintf("Usable clips: %d positive, %d negative. Skipped %d unreadable and %d duplicate clips.", positive, negative, done-len(rows)-duplicates, duplicates))
-	if positive == 0 || negative == 0 {
-		return nil, fmt.Errorf("training needs at least one usable positive and one usable negative clip (found %d positive, %d negative). Previous model unchanged", positive, negative)
-	}
 	return rows, nil
 }
 
@@ -188,7 +236,9 @@ func groupConceptSamples(ctx context.Context, samples []ConceptSample, phrase, m
 		groups[s.Path] = append(groups[s.Path], i)
 		positive = positive || s.Positive
 	}
-	if !positive {
+	// The video trainer also accepts negative-only feedback when the
+	// original cached examples provide both classes.
+	if mode == "photo" && !positive {
 		return nil, nil, errors.New("add a positive example first")
 	}
 	return paths, groups, nil

@@ -3,6 +3,7 @@ package tasks
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -70,6 +71,53 @@ func conceptCategory(ctx context.Context, tx *sql.Tx, mode, label string) (sql.N
 const noTargetMedia = `NOT EXISTS (
 	SELECT 1 FROM media_tag_by_category target
 	WHERE target.media_path=a.media_path AND target.tag_label=?)`
+
+// A sibling pick stops being eligible when *any* moment on the source
+// acquires the target tag. Explicit palette choices are per moment instead.
+// Probe just the selected paths in one call, including for large selections.
+func currentConceptNegatives(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, label string, samples []ConceptSample) ([]ConceptSample, error) {
+	var paths []string
+	for _, sample := range samples {
+		if !sample.Manual {
+			paths = append(paths, sample.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return samples, nil
+	}
+	data, err := json.Marshal(paths)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT p.value FROM json_each(?) p
+		WHERE EXISTS (SELECT 1 FROM media_tag_by_category a
+		WHERE a.media_path=p.value AND a.tag_label=?)`, string(data), label)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	blocked := make(map[string]bool)
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		blocked[path] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(blocked) == 0 {
+		return samples, nil
+	}
+	return slices.DeleteFunc(slices.Clone(samples), func(s ConceptSample) bool {
+		return !s.Manual && blocked[s.Path]
+	}), nil
+}
+
+const needNewNegatives = "the remaining non-matches now have the target tag. Choose new non-matches in Edit Tag or add a negative example"
 
 // Start with indexed tag lookups, then probe the media PK and the
 // (media_path,tag_label,...) assignment PK. Keep long paths out of the
@@ -229,7 +277,11 @@ func checkedMoment(mode string, s ConceptSample) (sampleMoment, error) {
 // explicit samples with path-keyed probes instead of re-enumerating a
 // category that may have millions of assignments. Only DB paths leave here.
 func ResolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, all bool, positives, negatives []ConceptSample) ([]ConceptSample, error) {
-	if (!all && len(positives) == 0) || len(negatives) == 0 {
+	return resolveConceptSamples(ctx, db, mode, label, all, positives, negatives, false)
+}
+
+func resolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, all bool, positives, negatives []ConceptSample, script bool) ([]ConceptSample, error) {
+	if !script && ((!all && len(positives) == 0) || len(negatives) == 0) {
 		return nil, errors.New("select at least one positive and one negative example")
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -237,10 +289,6 @@ func ResolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, 
 		return nil, err
 	}
 	defer tx.Rollback()
-	category, err := conceptCategory(ctx, tx, mode, label)
-	if err != nil {
-		return nil, err
-	}
 	// Palette choices can come from outside the tag's category, including
 	// untagged items. Only accept exact media keys, even for paths which
 	// happen to be readable by this server.
@@ -289,6 +337,16 @@ func ResolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, 
 	if err != nil {
 		return nil, err
 	}
+	if script {
+		if len(positives)+len(negatives) > 0 || len(additions) == 0 {
+			return nil, errors.New("invalid script feedback selection")
+		}
+		return additions, nil
+	}
+	category, err := conceptCategory(ctx, tx, mode, label)
+	if err != nil {
+		return nil, err
+	}
 	// An All exception paired with a manual negative is for the editor's
 	// counts. The override still applies if the source tag changes later.
 	overridden := func(s ConceptSample) bool {
@@ -306,6 +364,12 @@ func ResolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, 
 	} else {
 		out, err = checkConceptSelections(ctx, tx, mode, label, category, true, positives)
 	}
+	if err != nil {
+		return nil, err
+	}
+	// Recheck inside the worker's snapshot in case tagging continued while
+	// the task was waiting in the queue.
+	negatives, err = currentConceptNegatives(ctx, tx, label, negatives)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +391,7 @@ func ResolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, 
 		return nil, errors.New("select at least one positive example")
 	}
 	if len(out) == positive {
-		return nil, errors.New("select at least one negative example")
+		return nil, errors.New(needNewNegatives)
 	}
 	return out, nil
 }
@@ -384,7 +448,7 @@ func checkConceptSelections(ctx context.Context, tx *sql.Tx, mode, label string,
 	if positive {
 		query += "a.tag_label=?"
 	} else {
-		query += noTargetMedia + ` AND EXISTS (SELECT 1 FROM tag t WHERE t.label=a.tag_label AND t.category_label IS ?)`
+		query += `EXISTS (SELECT 1 FROM tag t WHERE t.label=a.tag_label AND t.category_label IS ?)`
 	}
 	stmt, err := tx.PrepareContext(ctx, query+" ORDER BY a.tag_label LIMIT 1")
 	if err != nil {
@@ -398,11 +462,13 @@ func checkConceptSelections(ctx context.Context, tx *sql.Tx, mode, label string,
 		if err != nil {
 			return nil, err
 		}
-		args := []any{k.path, k.time, s.Tag, s.Tag, label}
+		args := []any{k.path, k.time, s.Tag, s.Tag}
 		if mode == "photo" {
 			args[1] = TextSearchModel().ID
 		}
-		if !positive {
+		if positive {
+			args = append(args, label)
+		} else {
 			args = append(args, category)
 		}
 		var path, tag string

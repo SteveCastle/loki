@@ -98,6 +98,9 @@ func TagConceptStatus(ctx context.Context, q *jobqueue.Queue, mode, label string
 		return TagConcept{}, err
 	}
 	status, err := files.read(q)
+	if err == nil && status.Selection != nil && !conceptBusy(status) {
+		status.Selection.Negatives, err = currentConceptNegatives(ctx, q.Db, label, status.Selection.Negatives)
+	}
 	if err == nil && status.Selection != nil && status.Selection.All {
 		err = projectAllChoices(ctx, q.Db, mode, status.Selection)
 	}
@@ -165,6 +168,19 @@ func queueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel Co
 	if !exists {
 		return empty, errors.New("tag no longer exists in this library")
 	}
+	before := len(sel.Negatives)
+	sel.Negatives, err = currentConceptNegatives(ctx, q.Db, sel.Label, sel.Negatives)
+	if err != nil {
+		return empty, err
+	}
+	if len(sel.Negatives) == 0 {
+		return empty, errors.New(needNewNegatives)
+	}
+	return files.enqueue(q, mode, sel, expectedID, before-len(sel.Negatives), false)
+}
+
+func (files conceptFiles) enqueue(q *jobqueue.Queue, mode string, sel ConceptSelection, expectedID string, skipped int, script bool) (TagConcept, error) {
+	var empty TagConcept
 	conceptWrites.Lock()
 	defer conceptWrites.Unlock()
 	old, err := files.read(q)
@@ -174,7 +190,7 @@ func queueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel Co
 	if conceptBusy(old) {
 		return empty, errors.New("this concept is already queued or training")
 	}
-	if expectedID != "" && old.JobID != expectedID {
+	if (script || expectedID != "") && old.JobID != expectedID {
 		return empty, errors.New("this concept changed, refresh and try again")
 	}
 	if old.TrainedAt != "" && old.Selection.Phrase != sel.Phrase {
@@ -195,7 +211,11 @@ func queueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel Co
 	if err = saveConceptFile(files.selection, b); err != nil {
 		return empty, err
 	}
-	if _, err = q.AddJob(id, tagConceptCommand, []string{mode, id}, sel.Label, nil); err != nil {
+	args := []string{mode, id}
+	if script {
+		args = append(args, "script")
+	}
+	if _, err = q.AddJob(id, tagConceptCommand, args, sel.Label, nil); err != nil {
 		if old.Selection == nil {
 			_ = os.Remove(files.selection)
 		} else {
@@ -203,6 +223,9 @@ func queueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel Co
 			err = errors.Join(err, saveConceptFile(files.selection, previous))
 		}
 		return empty, err
+	}
+	if skipped > 0 {
+		_ = q.PushJobStdout(id, fmt.Sprintf("Skipped %d sibling examples whose source now has the target tag.", skipped))
 	}
 	return files.read(q)
 }
@@ -228,11 +251,20 @@ func trainTagConceptTask(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mutex) erro
 }
 
 func runTagConcept(ctx context.Context, j *jobqueue.Job, q *jobqueue.Queue, log func(string)) error {
-	if len(j.Arguments) != 2 {
+	script := len(j.Arguments) == 3 && j.Arguments[0] == "video" && j.Arguments[2] == "script"
+	if len(j.Arguments) != 2 && !script {
 		return errors.New("start training from Edit Tag")
 	}
 	mode, revision := j.Arguments[0], j.Arguments[1]
-	files, err := tagConceptFiles(ctx, q.Db, mode, j.Input)
+	var source scriptConcept
+	var files conceptFiles
+	var err error
+	if script {
+		source, err = findScriptConcept(ctx, q.Db, j.Input)
+		files = source.files
+	} else {
+		files, err = tagConceptFiles(ctx, q.Db, mode, j.Input)
+	}
 	if err != nil {
 		return err
 	}
@@ -244,8 +276,21 @@ func runTagConcept(ctx context.Context, j *jobqueue.Job, q *jobqueue.Queue, log 
 		return errors.New("this selection was replaced. Retrain from Edit Tag")
 	}
 	sel := status.Selection
-	log(fmt.Sprintf("Training %s concept %q from tag %q", mode, sel.Phrase, sel.Label))
-	samples, err := ResolveConceptSamples(ctx, q.Db, mode, sel.Label, sel.All, sel.Positives, sel.Negatives)
+	var base []conceptExample
+	var origin, previous string
+	if script {
+		if source.temporal != sel.Temporal || source.phrase != sel.Phrase {
+			return errors.New("the script model changed. Try again")
+		}
+		base, origin, previous, err = source.readExamples()
+		if err != nil {
+			return err
+		}
+		log(fmt.Sprintf("Retraining %q with %d original cached examples and the selected feedback", sel.Phrase, len(base)))
+	} else {
+		log(fmt.Sprintf("Training %s concept %q from tag %q", mode, sel.Phrase, sel.Label))
+	}
+	samples, err := resolveConceptSamples(ctx, q.Db, mode, sel.Label, sel.All, sel.Positives, sel.Negatives, script)
 	if err != nil {
 		return err
 	}
@@ -278,7 +323,7 @@ func runTagConcept(ctx context.Context, j *jobqueue.Job, q *jobqueue.Queue, log 
 		model, err = fitPhotoConcept(ctx, q.Db, samples, sel.Phrase, progress)
 	} else {
 		log(fmt.Sprintf("Encoding four-second video clips (temporal training: %t)", sel.Temporal))
-		model, err = fitVideoConcept(ctx, samples, sel.Phrase, sel.Temporal, progress)
+		model, err = fitVideoConceptWithExamples(ctx, samples, sel.Phrase, sel.Temporal, base, progress)
 	}
 	if err != nil {
 		return err
@@ -301,6 +346,12 @@ func runTagConcept(ctx context.Context, j *jobqueue.Job, q *jobqueue.Queue, log 
 	}
 	if err = ctx.Err(); err != nil {
 		return err
+	}
+	if script {
+		model, err = source.bind(model, origin, previous)
+		if err != nil {
+			return err
+		}
 	}
 	if err = saveConceptFile(files.model, model); err != nil {
 		return err

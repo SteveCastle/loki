@@ -20,6 +20,7 @@ type conceptHead struct {
 	Bias    float64
 }
 type videoConcept struct {
+	FeedbackSource, FeedbackLibrary           string
 	Version, Dimensions                       int
 	Concept, Encoder, Revision, Preprocessing string
 	Models                                    struct{ Linear, Temporal conceptHead }

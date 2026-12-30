@@ -57,13 +57,16 @@ class VideoConceptTests(unittest.TestCase):
                 for phrase in ("Straße Wave", "STRASSE WAVE"):
                     name.write_text(f"  {phrase}  \n", encoding="utf-8-sig")
                     self.assertEqual(main(), 0)
-                    self.assertEqual(list(published.iterdir()), [target])
+                    self.assertEqual(list(published.glob("*.json")), [target])
                     self.assertEqual(target.read_bytes(), (folder / "output/model.json").read_bytes())
                     model = json.loads(target.read_text(encoding="utf-8"))
                     self.assertEqual(model["concept"], phrase)
                     self.assertEqual(set(model), {"version", "concept", "encoder", "revision",
                                                   "preprocessing", "dimensions", "models"})
                     self.assertNotIn(clip.name, json.dumps(model))
+                    bundle = json.loads((published / "examples" / target.name).read_bytes())
+                    self.assertEqual(bundle["modelSha256"], hashlib.sha256(target.read_bytes()).hexdigest())
+                    self.assertEqual(bundle["examples"], [{"positive": True, "linear": vector}])
 
                 previous = target.read_bytes()
                 duplicate = folder / "negative" / "duplicate.mp4"
@@ -81,6 +84,105 @@ class VideoConceptTests(unittest.TestCase):
                 custom_model = published / (custom_key + ".json")
                 self.assertEqual(json.loads(custom_model.read_bytes())["concept"], custom.name)
                 self.assertEqual(target.read_bytes(), previous)
+
+    def test_export_existing_cached_training_examples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder, server = root / "private-workspace", root / "server"
+            cache = folder / ".cache" / trainer["MODEL_ID"] / trainer["PREPROCESS"]
+            cache.mkdir(parents=True)
+            concept = "private phrase"
+            (folder / "concept.txt").write_text(concept)
+            dim = trainer["DIM"]
+
+            def add(group, filename, axis):
+                path = folder / group / filename
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_bytes(filename.encode())
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                vector = np.zeros(dim)
+                vector[axis] = 1.
+                data = dict(vectors=[vector.tolist()] * 6, start=0., seconds=4.)
+                target = cache / (digest + ".json")
+                target.write_text(json.dumps(data))
+                return target
+
+            positive = add("positive", "secret-yes.mp4", 0)
+            add("negative", "secret-no.mp4", 1)
+            held_out = add("review/negative", "secret-review.mp4", 2)
+            main = trainer["main"]
+            installed = server / "video-concepts" / (hashlib.sha256(concept.encode()).hexdigest() + ".json")
+            dest = installed.parent / "examples" / installed.name
+            local = folder / "output/model.json"
+            # Train locally from synthetic vectors to simulate a previous
+            # publication. No live paths, runtime, ffmpeg or model required.
+            def forbidden(*args):
+                self.fail("unexpected runtime or encoding call")
+
+            args = ["train-video-concept.py", "--export-examples", "--folder", str(folder)]
+            with patch.dict(main.__globals__, {
+                "data_dir": lambda: server, "runtime_python": forbidden, "snapshot_path": forbidden,
+                "worker": forbidden, "sample_clip": forbidden, "encode": forbidden,
+            }), patch.object(sys, "argv", args):
+                with redirect_stdout(io.StringIO()):
+                    trainer["train"](folder, True)
+                installed.parent.mkdir(parents=True)
+                model_bytes = local.read_bytes()
+                installed.write_bytes(model_bytes)
+                # Duplicate files are counted once. Review caches aren't
+                # needed for export, even if they were present at training.
+                (folder / "positive/secret-duplicate.mp4").write_bytes(b"secret-yes.mp4")
+                held_out.unlink()
+                before = {p: p.stat().st_mtime_ns for p in [installed, *folder.rglob("*")] if p.is_file()}
+                output = io.StringIO()
+                with redirect_stdout(output), redirect_stderr(output):
+                    self.assertEqual(main(), 0)
+                self.assertEqual(output.getvalue().strip(), "Exported 2 verified training examples.")
+                self.assertEqual(before, {p: p.stat().st_mtime_ns for p in before})
+                self.assertEqual(installed.read_bytes(), model_bytes)
+                bundle = json.loads(dest.read_bytes())
+                self.assertEqual(set(bundle), {"version", "concept", "encoder", "revision", "preprocessing",
+                                                "dimensions", "modelSha256", "examples"})
+                self.assertEqual(bundle["modelSha256"], hashlib.sha256(model_bytes).hexdigest())
+                self.assertNotIn("secret-", json.dumps(bundle))
+                self.assertEqual([e["positive"] for e in bundle["examples"]], [True, False])
+                for i, example in enumerate(bundle["examples"]):
+                    self.assertEqual(set(example), {"positive", "linear", "temporal"})
+                    self.assertEqual(len(example["linear"]), dim)
+                    self.assertEqual(example["linear"][i], 1.)
+                    self.assertEqual(len(example["temporal"]), 4 * dim)
+                    self.assertAlmostEqual(example["temporal"][i], 2 ** -.5)
+
+                verified = dest.read_bytes()
+
+                def rejects():
+                    old = installed.read_bytes() if installed.exists() else None
+                    messages = io.StringIO()
+                    with redirect_stdout(messages), redirect_stderr(messages), self.assertRaises(SystemExit) as error:
+                        main()
+                    self.assertEqual(error.exception.code, 1)
+                    self.assertIn("Export stopped", messages.getvalue())
+                    for secret in (str(root), concept, "secret-", "private-workspace"):
+                        self.assertNotIn(secret, messages.getvalue())
+                    self.assertEqual(verified, dest.read_bytes())
+                    self.assertEqual(old, installed.read_bytes() if installed.exists() else None)
+
+                installed.unlink()
+                rejects()
+                installed.write_bytes(model_bytes + b" ")
+                rejects()
+                installed.write_bytes(model_bytes)
+                # Change a temporal feature while keeping linear features
+                # and cached vector length valid.
+                vectors = json.loads(positive.read_bytes())["vectors"]
+                vectors[1][0], vectors[1][5] = 0., 1.
+                positive.write_text(json.dumps({"vectors": vectors}))
+                rejects()
+                positive.write_text(json.dumps({"vectors": vectors[:1]}))
+                rejects()
+                positive.unlink()
+                rejects()
+                self.assertFalse(positive.exists())
 
     def test_concept_name(self):
         with tempfile.TemporaryDirectory() as tmp:

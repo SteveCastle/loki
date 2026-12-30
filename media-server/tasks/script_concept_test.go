@@ -1,0 +1,142 @@
+package tasks
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stevecastle/shrike/appconfig"
+	"github.com/stevecastle/shrike/deps"
+	"github.com/stevecastle/shrike/jobqueue"
+)
+
+func TestScriptConceptPalette(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	t.Setenv("LOWKEY_CONFIG_PATH", filepath.Join(root, "config.json"))
+	db := candidateDB(t)
+	q := jobqueue.NewQueueWithDB(db)
+	t.Cleanup(q.Close)
+	dir := filepath.Join(root, "video-concepts")
+	if err := os.MkdirAll(filepath.Join(dir, "examples"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	phrase := "original phrase"
+	name := strings.Repeat("1", 64)
+	publishTestConcept(t, dir, name, phrase, 0)
+	list := func() []TrainedTagConcept {
+		result, err := ListTrainedTagConcepts(ctx, q, "video")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if len(list()) != 0 {
+		t.Fatal("model with no examples should remain search-only")
+	}
+	path := filepath.Join(dir, name+".json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data map[string]any
+	if err = json.Unmarshal(raw, &data); err != nil {
+		t.Fatal(err)
+	}
+	delete(data, "Models")
+	data["modelSha256"] = fmt.Sprintf("%x", sha256.Sum256(raw))
+	unit := func(i int) []float32 { v := make([]float32, 1024); v[i] = 1; return v }
+	data["examples"] = []any{map[string]any{"positive": true, "linear": unit(0)}, map[string]any{"positive": false, "linear": unit(1)}}
+	archive, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(dir, "examples", name+".json")
+	if err = os.WriteFile(archivePath, archive, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); len(got) != 1 || got[0].Label != phrase || got[0].Busy {
+		t.Fatal(got)
+	}
+	source, err := findScriptConcept(ctx, db, phrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, original, current, err := source.readExamples()
+	if err != nil || len(base) != 2 || !base[0].positive || base[1].positive {
+		t.Fatal("invalid training base", err)
+	}
+	if _, err = AddConceptExamples(ctx, q, "video", phrase, false, []ConceptSample{{Path: "missing.mp4"}}); err == nil {
+		t.Fatal("accepted a missing file")
+	}
+
+	// Optionally run the complete installed encoder against synthetic footage.
+	// No state from the user's library or original model is used.
+	smoke := os.Getenv("LOWKEY_MOMENT_SMOKE") == "1"
+	clip := "cat.mkv"
+	if smoke {
+		prev := appconfig.Get()
+		t.Cleanup(func() { appconfig.Set(prev) })
+		appconfig.Set(appconfig.Config{OnnxFileTimeoutSeconds: 120})
+		clip = filepath.Join(root, "sample.mp4")
+		if _, err := db.Exec("INSERT INTO media(path) VALUES(?)", clip); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, deps.MustBundled("ffmpeg"), "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=5:rate=12:size=256x160", "-c:v", "mpeg4", clip)
+		if b, e := cmd.CombinedOutput(); e != nil {
+			t.Fatal(e, string(b))
+		}
+	}
+	sample := conceptSample(clip, "", 0, false)
+	queued, err := AddConceptExamples(ctx, q, "video", phrase, false, []ConceptSample{sample})
+	if err != nil || queued.JobID == "" || !list()[0].Busy {
+		t.Fatal(queued, err)
+	}
+	j, err := q.ClaimJob()
+	if err != nil || j == nil || j.ID != queued.JobID {
+		t.Fatal(j, err)
+	}
+	sel := queued.Selection
+	feedback, err := resolveConceptSamples(ctx, db, "video", phrase, false, sel.Positives, sel.Negatives, true)
+	if err != nil || len(feedback) != 1 || feedback[0].Positive || *feedback[0].TimeStamp != 0 {
+		t.Fatal(feedback, err)
+	}
+	if smoke {
+		if err = trainTagConceptTask(j, q, nil); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		// Exercise binding a replacement classifier to the original archive.
+		next, err := source.bind(raw, original, current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = saveConceptFile(path, next); err != nil {
+			t.Fatal(err)
+		}
+		if err = q.CompleteJob(j.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := source.bind(raw, original, current); err == nil {
+		t.Fatal("allowed overwriting a newer model")
+	}
+	if _, origin, latest, err := source.readExamples(); err != nil || origin != original || latest == current {
+		t.Fatal("lost original training features", err)
+	}
+	updated, err := AddConceptExamples(ctx, q, "video", phrase, true, []ConceptSample{sample})
+	if err != nil || len(updated.Selection.Negatives) != 0 || len(updated.Selection.Positives) != 1 {
+		t.Fatal("reclassification failed", err)
+	}
+	if err := os.WriteFile(archivePath, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := source.readExamples(); err == nil {
+		t.Fatal("accepted wrong example archive")
+	}
+}
