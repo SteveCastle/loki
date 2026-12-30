@@ -61,15 +61,29 @@ export function hasText(p: Predicate) {
   );
 }
 
-// Match image queries to the frame index the user last chose to build.
-// Called only when applying a scope so app startup never touches storage.
-export function preferredFrameModel() {
+// Share validated defaults between the palette and per-video controls.
+export interface IndexOptions {
+  model: string;
+  fps: number;
+  window: number;
+}
+
+export function readIndexOptions(): IndexOptions {
+  let saved: Partial<IndexOptions> = {};
   try {
-    const saved = JSON.parse(localStorage.getItem(INDEX_OPTIONS_KEY) ?? '{}');
-    return saved?.model === DINO ? DINO : SIGLIP;
+    saved = JSON.parse(localStorage.getItem(INDEX_OPTIONS_KEY) ?? '{}') ?? {};
   } catch {
-    return SIGLIP;
+    // Browsing with storage disabled still works.
   }
+  return {
+    model: saved.model === DINO ? DINO : SIGLIP,
+    fps: saved.fps && [0.5, 1, 2, 4].includes(saved.fps) ? saved.fps : 1,
+    window: saved.window && [2, 4, 8].includes(saved.window) ? saved.window : 4,
+  };
+}
+
+export function preferredFrameModel() {
+  return readIndexOptions().model;
 }
 
 // Existing tags and other filters stay in place. One visual chip controls

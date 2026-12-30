@@ -6,6 +6,8 @@ import (
 	"strconv"
 
 	"github.com/stevecastle/shrike/embedvec"
+	"github.com/stevecastle/shrike/media"
+	"github.com/stevecastle/shrike/mediaext"
 	"github.com/stevecastle/shrike/tasks"
 )
 
@@ -229,6 +231,24 @@ func indexMissingHandler(deps *Dependencies) http.HandlerFunc {
 	}
 }
 
+type videoTrackInfo struct {
+	media.VideoTrack
+	Supported bool `json:"supported"`
+}
+
+func videoTrackSupported(track media.VideoTrack) bool {
+	switch track.Kind {
+	case "frames":
+		_, known := tasks.EmbedModelByID(track.Model)
+		return known
+	case "motion":
+		return track.Model == tasks.MomentMotionModel
+	case "transcript":
+		return track.Model == media.TranscriptModel
+	}
+	return false
+}
+
 // embeddingsHandler serves GET (inspect) and DELETE (remove) for one media
 // path's stored embedding rows, addressed by ?path= and optionally ?model=.
 func embeddingsHandler(deps *Dependencies) http.HandlerFunc {
@@ -249,13 +269,12 @@ func embeddingsHandler(deps *Dependencies) http.HandlerFunc {
 				query += ` AND model = ?`
 				args = append(args, model)
 			}
-			rows, err := deps.DB.Query(query, args...)
+			db := deps.DB
+			rows, err := db.QueryContext(r.Context(), query, args...)
 			if err != nil {
 				httpError(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			defer rows.Close()
-
 			embeddings := []map[string]any{}
 			for rows.Next() {
 				var m string
@@ -273,7 +292,27 @@ func embeddingsHandler(deps *Dependencies) http.HandlerFunc {
 				}
 				embeddings = append(embeddings, row)
 			}
-			writeJSON(w, map[string]any{"path": path, "embeddings": embeddings})
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				httpError(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			result := map[string]any{"path": path, "embeddings": embeddings}
+			if mediaext.IsVideo(path) {
+				// An optional photo-model filter does not hide the other timed
+				// indexes. These tracks use independent encoders.
+				tracks, hasTranscript, err := media.VideoTracksForPath(r.Context(), db, path)
+				if err != nil {
+					httpError(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				info := make([]videoTrackInfo, len(tracks))
+				for i, track := range tracks {
+					info[i] = videoTrackInfo{VideoTrack: track, Supported: videoTrackSupported(track)}
+				}
+				result["videoTracks"], result["hasTranscript"] = info, hasTranscript
+			}
+			writeJSON(w, result)
 
 		case http.MethodDelete:
 			query := ` WHERE media_path = ?`

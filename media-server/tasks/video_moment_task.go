@@ -398,6 +398,35 @@ func videoEmbedTask(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mutex) error {
 		return fail(errors.New("missing library database"))
 	}
 	opts := ParseOptions(j, videoEmbedOptions)
+	mode := optString(opts, "mode")
+	target, err := singleVideoTarget(j.Input)
+	if err != nil {
+		return fail(err)
+	}
+	if target != nil {
+		if mode != "frames" && mode != "motion" && mode != "transcript" {
+			return fail(errors.New("choose a single video track"))
+		}
+		var exists bool
+		if err := q.Db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM media WHERE path=?)", target.Path).Scan(&exists); err != nil {
+			return fail(err)
+		}
+		if !exists {
+			return fail(errors.New("video is no longer in the library"))
+		}
+		if optBool(opts, "clear") {
+			q.SetJobItems(j.ID, []string{target.Path})
+			_ = q.SetJobProgress(j.ID, 0, 1)
+			if err := retryLocked(ctx, func() error { return target.clear(ctx, q.Db, mode) }); err != nil {
+				return fail(err)
+			}
+			logf(fmt.Sprintf("Cleared %s embeddings (%s) for %s", mode, target.Model, target.Path))
+			_ = q.RegisterOutputFile(j.ID, target.Path)
+			_ = q.SetJobProgress(j.ID, 1, 1)
+			_ = q.CompleteJob(j.ID)
+			return nil
+		}
+	}
 	tracks, err := videoTracks(opts)
 	if err != nil {
 		return fail(err)
@@ -409,11 +438,15 @@ func videoEmbedTask(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mutex) error {
 			}
 		}
 	}()
-	res, err := resolveJobItems(j, q)
-	if err != nil {
-		return fail(err)
+	var res resolvedItems
+	if target != nil {
+		res.Paths = []string{target.Path}
+	} else {
+		res, err = resolveJobItems(j, q)
+		if err != nil {
+			return fail(err)
+		}
 	}
-	mode := optString(opts, "mode")
 	withPhotos := mode == "everything"
 	paths := slices.DeleteFunc(res.Paths, func(p string) bool { return !mediaext.IsVideo(p) && !(withPhotos && mediaext.IsImage(p)) })
 	slices.Sort(paths)

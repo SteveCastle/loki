@@ -287,6 +287,11 @@ func parseExplicitPaths(raw string, mediaOnly bool) []string {
 // database and is reported by the runner (Queue.SetJobItems) once the job
 // resolves its input at claim time.
 func ResolveItems(command string, arguments []string, input string) []string {
+	if command == "video-embed" {
+		if target, _ := singleVideoTarget(input); target != nil {
+			return []string{target.Path}
+		}
+	}
 	probe := &jobqueue.Job{Command: command, Arguments: arguments, Input: input}
 	if _, ok := extractQueryFromJob(probe); ok {
 		return nil

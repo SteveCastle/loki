@@ -16,6 +16,20 @@ For a narrower search or indexing job, open **Video** and its options. Choose **
 
 For a single still image, **Everything** ranks photos and compatible video frames together by visual similarity. A motion match contributes its strongest indexed frame in that same space. Results with no comparable frame come last and carry a **Motion** or **Alternate frame** label. Other mixed searches combine rankings. A video’s poster is omitted when a moment from the same video is selected. General Video searches can use the photo index if no eligible moments are available. A **Photo match** badge identifies these whole-video results. Only a timestamp badge indicates a specific matching moment.
 
+## Manage one video
+
+Open **Metadata → Embeddings → Video moments**. Each row shows the model, sample count, last indexed timestamp, vector dimensions and estimated vector storage. The size excludes database overhead and transcript text.
+
+| Track | Each sample represents |
+| --- | --- |
+| Frames | An image at a timestamp. Each indexed image model has a separate row. |
+| Motion | An overlapping clip with the displayed window length. |
+| Speech | A timestamped transcript cue. |
+
+**Generate** uses your saved indexing settings. **Regenerate** rebuilds just that row using its existing sampling settings. **Resume** continues an interrupted visual track when the video is unchanged. **Outdated** means the video’s recorded size or modification time has changed. **Clear** asks for confirmation and removes only that track’s index. This preserves the source video, poster, face data, tags, transcript and subtitles. Feedback that references the removed samples may need to be selected again.
+
+Speech uses existing timed captions first. If the library has no transcript, enable **Transcribe if missing** to generate speech locally when no subtitle source is available. Follow the task in **Jobs**. The panel refreshes on completion.
+
 ## Teach search from a tag
 
 1. Connect to the media server as an administrator. Open **Edit Tag** and select **Train concept**. Choose **Photo** or **Video**. A mixed tag can have one model of each kind.

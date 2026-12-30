@@ -120,7 +120,9 @@ describe('job results', () => {
     renderToasts(client);
     client.setQueryData(['transcript', 'film.mp4'], null);
     client.setQueryData(['file-metadata', 'film.mp4'], {});
+    client.setQueryData(['embeddings', 'film.mp4'], {});
     emitJob('update', { ...job, command: 'video-embed', state });
+    expect(client.getQueryState(['embeddings', 'film.mp4'])?.isInvalidated).toBe(true);
     expect(client.getQueryState(['transcript', 'film.mp4'])?.isInvalidated).toBe(true);
     expect(client.getQueryState(['file-metadata', 'film.mp4'])?.isInvalidated).toBe(true);
   });

@@ -10,6 +10,8 @@ import {
 import {
   DINO,
   INDEX_OPTIONS_KEY,
+  readIndexOptions,
+  type IndexOptions,
   includesSpeech,
   momentNames,
   momentScopes,
@@ -20,12 +22,6 @@ import {
   type VideoScope,
 } from '../../query/moments';
 
-interface IndexOptions {
-  model: string;
-  fps: number;
-  window: number;
-}
-
 interface IndexStatus {
   frames: number;
   clips: number;
@@ -33,20 +29,6 @@ interface IndexStatus {
   videos: number;
   bytes: number;
   motionReady: boolean;
-}
-
-function readOptions(): IndexOptions {
-  let saved: Partial<IndexOptions> = {};
-  try {
-    saved = JSON.parse(localStorage.getItem(INDEX_OPTIONS_KEY) ?? '{}') ?? {};
-  } catch {
-    // Browsing with storage disabled still works.
-  }
-  return {
-    model: saved.model === DINO ? DINO : SIGLIP,
-    fps: saved.fps && [0.5, 1, 2, 4].includes(saved.fps) ? saved.fps : 1,
-    window: saved.window && [2, 4, 8].includes(saved.window) ? saved.window : 4,
-  };
 }
 
 type Props = {
@@ -72,7 +54,7 @@ export default function VideoMoments({
   onSearch,
   onQueued,
 }: Props) {
-  const [options, setOptions] = useState(readOptions);
+  const [options, setOptions] = useState(readIndexOptions);
   const search = useSearchOptions();
   const previous = savedScope(search, false);
   const frameScope = reference === 'image' ? 'both' : 'frames';

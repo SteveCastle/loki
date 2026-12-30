@@ -798,6 +798,7 @@ export function ToastSystem() {
         job.command === 'video-embed' &&
         ['completed', 'cancelled', 'error'].includes(job.state)
       ) {
+        queryClient.invalidateQueries(['embeddings']);
         queryClient.invalidateQueries(['file-metadata']);
         queryClient.invalidateQueries(['transcript']);
       }

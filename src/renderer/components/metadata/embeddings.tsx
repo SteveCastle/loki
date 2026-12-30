@@ -5,6 +5,7 @@ import { GlobalStateContext } from '../../state';
 import { useDepRequirement } from '../../onboarding/useDepRequirement';
 import { fmtSize, depsApiBase } from '../../onboarding/requirements';
 import { SparkleIcon } from './section-action-icons';
+import VideoEmbeddings, { type VideoTrack } from './video-embeddings';
 import './embeddings.css';
 
 // The visual-embedding card in the metadata tab: shows which embedding models
@@ -250,7 +251,11 @@ export default function Embeddings({ path }: { path: string }) {
   );
 
   const pendingCount = Object.keys(pending).length;
-  const embedsQuery = useQuery<{ embeddings: EmbeddingRow[] }, Error>(
+  const embedsQuery = useQuery<{
+    embeddings: EmbeddingRow[];
+    videoTracks?: VideoTrack[];
+    hasTranscript?: boolean;
+  }, Error>(
     ['embeddings', path],
     () =>
       getJSON(
@@ -399,12 +404,25 @@ export default function Embeddings({ path }: { path: string }) {
   // whole card.
   const facesInfo = facesQuery.isError ? undefined : facesQuery.data;
 
-  if (models.length === 0 && legacy.length === 0 && !facesInfo) return null;
+  const videoTracks = embedsQuery.data?.videoTracks;
+  if (!models.length && !legacy.length && !facesInfo && !videoTracks) return null;
 
   return (
     <div className="section">
       <h2>Embeddings</h2>
       <div className="Embeddings">
+        {videoTracks && (
+          <>
+            <VideoEmbeddings
+              key={path}
+              path={path}
+              token={authToken}
+              tracks={videoTracks}
+              hasTranscript={!!embedsQuery.data?.hasTranscript}
+            />
+            <h3 className="embed-subheading">Whole file</h3>
+          </>
+        )}
         {models.map((m) => (
           <ModelRow
             key={m.id}
