@@ -167,13 +167,14 @@ const fetchMediaPreview = async (
   filePath: string,
   cache: string,
   timeStamp: number,
-  searchPreview?: boolean
+  searchPreview?: boolean,
+  requestId?: string
 ) => {
   const results = await ipcRenderer.invoke('fetch-media-preview', [
     filePath,
     cache,
     timeStamp,
-    ...(searchPreview ? [true] : []),
+    ...(requestId ? [!!searchPreview, requestId] : searchPreview ? [true] : []),
   ]);
   if (!results) return null;
   return results;
@@ -247,6 +248,8 @@ contextBridge.exposeInMainWorld('electron', {
   fetchTagPreview,
   fetchTagCount,
   fetchMediaPreview,
+  cancelMediaPreview: (id: string) => ipcRenderer.send('cancel-media-preview', id),
+  touchMediaPreviews: (items: unknown[]) => ipcRenderer.send('media-preview-access', items),
   listThumbnails,
   regenerateThumbnail,
   getGifMetadata,

@@ -18,49 +18,15 @@ import { buildMediaQuery, FilteringMode } from './query-sql';
 import { runMediaQuery } from './media-query-lanes';
 import type { Predicate } from '../renderer/query/types';
 
-const MAX_CONCURRENT_LOCAL = 12;
-const MAX_CONCURRENT_NETWORK = 3;
-let activeLocalCount = 0;
-let activeNetworkCount = 0;
-const previewQueue: Array<{
-  run: () => Promise<void>;
-  network: boolean;
-}> = [];
+import { ManagedPreviews, existingObject, objectPaths, PreviewItem } from './managed-previews';
+import { PreviewScheduler } from '../preview-scheduler';
 
-function drainPreviewQueue() {
-  let i = 0;
-  while (i < previewQueue.length) {
-    const item = previewQueue[i];
-    const hasCapacity = item.network
-      ? activeNetworkCount < MAX_CONCURRENT_NETWORK
-      : activeLocalCount < MAX_CONCURRENT_LOCAL;
-
-    if (hasCapacity) {
-      previewQueue.splice(i, 1);
-      if (item.network) activeNetworkCount++;
-      else activeLocalCount++;
-
-      item.run().finally(() => {
-        if (item.network) activeNetworkCount--;
-        else activeLocalCount--;
-        drainPreviewQueue();
-      });
-    } else {
-      i++;
-    }
-  }
-}
-
-function enqueuePreview<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
-  const network = isNetworkPath(filePath);
-  return new Promise<T>((resolve, reject) => {
-    previewQueue.push({
-      run: () => fn().then(resolve, reject),
-      network,
-    });
-    drainPreviewQueue();
-  });
-}
+const requests = new PreviewScheduler(16, 4);
+const networkGeneration = new PreviewScheduler(3, 2);
+const localGeneration = new PreviewScheduler(6, 3);
+// Once handed to an Electron worker a transcode can't be interrupted. Reuse
+// that write if a tile scrolls back before the worker finishes.
+const writers = new Map<string, Promise<string>>();
 
 type LoadMediaInput = [string[], string];
 
@@ -448,51 +414,100 @@ type FetchMediaPreviewInput = [
   filePath: string,
   cache?: string,
   timeStamp?: number,
-  searchPreview?: boolean
+  searchPreview?: boolean,
+  requestId?: string
 ];
+
+function previewFiles(dbPath: string, item: PreviewItem) {
+  const libraryDir = path.dirname(dbPath);
+  const base = item.searchPreview ? searchPreviewBase(libraryDir) : libraryDir;
+  const legacy = [getMediaCachePath(item.path, base, item.cache, item.timeStamp)];
+  if (legacy[0].endsWith('.mp4') && item.cache !== 'thumbnail_path_100') {
+    const other = item.cache === 'thumbnail_path_600' ? 'thumbnail_path_1200' : 'thumbnail_path_600';
+    legacy.push(getMediaCachePath(item.path, base, other, item.timeStamp));
+  } else if (!legacy[0].endsWith('.mp4')) {
+    legacy.push(legacy[0] + '.png', legacy[0] + '.webp');
+  }
+  return { libraryDir, base, objects: objectPaths(dbPath, item), legacy };
+}
+
+async function resolvePreview(
+  service: ManagedPreviews, item: PreviewItem,
+  consumer?: AbortSignal, force = false
+) {
+  if (!thumbnailTiers.some(tier => tier === item.cache) || !Number.isFinite(item.timeStamp)) {
+    throw new Error('Invalid thumbnail request');
+  }
+  const { dbPath } = service;
+  const { libraryDir, base, objects, legacy } = previewFiles(dbPath, item);
+  const regenerate = force || service.regenerate;
+  const key = JSON.stringify([dbPath, objects[0], !!item.searchPreview, regenerate]);
+  return requests.request(key, consumer, async (signal, background) => {
+    // A managed search can reuse an earlier tag preview in a regular tier.
+    // Never generate a search result there when working offline.
+    const candidates = [...objects, ...legacy];
+    if (item.searchPreview) {
+      candidates.push(...previewFiles(dbPath, { ...item, searchPreview: false }).legacy);
+    }
+    const remote = await service.resolve(item, candidates, signal, background, regenerate);
+    if (signal.aborted) return null;
+    if (remote) return remote;
+    if (!regenerate) {
+      const object = await existingObject(service.candidates(objects));
+      if (object) {
+        service.touch([item]);
+        return object;
+      }
+    }
+    if (item.searchPreview) {
+      await checkSearchPreviewPath(libraryDir, item.cache, legacy[0]);
+      void scheduleSearchPreviewCleanup(libraryDir, legacy[0]);
+    }
+    if (!regenerate) {
+      for (const file of legacy) {
+        if (signal.aborted) return null;
+        if (item.searchPreview && !await checkSearchPreviewPath(libraryDir, path.basename(path.dirname(file)), file)) continue;
+        if (await checkIfMediaCacheExists(file)) {
+          service.touch([item]);
+          return file;
+        }
+      }
+    }
+    if (signal.aborted) return null;
+    const queue = isNetworkPath(item.path) ? networkGeneration : localGeneration;
+    return queue.request(legacy[0], signal, async () => {
+      const writing = writers.get(legacy[0]);
+      if (writing) return writing;
+      const result = (async () => {
+        await asyncCreateThumbnail(item.path, base, item.cache, item.timeStamp);
+        return legacy[0];
+      })();
+      writers.set(legacy[0], result);
+      try {
+        return await result;
+      } finally {
+        writers.delete(legacy[0]);
+      }
+    }, !background);
+  });
+}
+
 const fetchMediaPreview =
-  (db: Database, store: Store) =>
-  (_: IpcMainInvokeEvent, args: FetchMediaPreviewInput) => {
-    const filePath = args[0];
-    return enqueuePreview(filePath, async () => {
-      const cache = args[1] || 'thumbnail_path_600';
-      const searchPreview = args[3] === true;
-      // Zero is a real hit at the first frame. Both preview generators
-      // reserve 0 for the default midpoint and use -1 for the first frame.
-      const timeStamp = args[2] || (searchPreview ? -1 : 0);
-      const userHomeDirectory = require('os').homedir();
-      const defaultBasePath = path.join(
-        path.join(userHomeDirectory, '.lowkey')
-      );
-      const dbPath = store.get('dbPath', defaultBasePath) as string;
-      const regenerateMediaCache = store.get(
-        'regenerateMediaCache',
-        false
-      ) as boolean;
-      const libraryDir = path.dirname(dbPath);
-      const basePath = searchPreview ? searchPreviewBase(libraryDir) : libraryDir;
-      const thumbnailFullPath = getMediaCachePath(
-        filePath,
-        basePath,
-        cache,
-        timeStamp
-      );
-      let reusable = true;
-      if (searchPreview) {
-        reusable = await checkSearchPreviewPath(
-          libraryDir,
-          cache,
-          thumbnailFullPath
-        );
-        void scheduleSearchPreviewCleanup(libraryDir, thumbnailFullPath);
-      }
-      const thumbnailExists =
-        reusable && (await checkIfMediaCacheExists(thumbnailFullPath));
-      if (!thumbnailExists || regenerateMediaCache) {
-        await asyncCreateThumbnail(filePath, basePath, cache, timeStamp);
-      }
-      return thumbnailFullPath;
-    });
+  (db: Database, store: Store, service = new ManagedPreviews(store.get('dbPath') as string, store)) =>
+  async (event: IpcMainInvokeEvent, args: FetchMediaPreviewInput) => {
+    const [filePath, cache, timeStamp, searchPreview, requestId] = args;
+    const id = requestId && event.sender.id + ':' + requestId;
+    const signal = id ? service.subscribe(id) : undefined;
+    try {
+      const file = await resolvePreview(service, {
+        path: filePath, cache: cache || 'thumbnail_path_600',
+        timeStamp: timeStamp || (searchPreview ? -1 : 0),
+        searchPreview: searchPreview === true,
+      }, signal);
+      return file || ''; // Preload maps canceled requests to null.
+    } finally {
+      if (id) service.unsubscribe(id);
+    }
   };
 
 // The renderer sends the full path array as `args` (see invoke wrapper in
@@ -1321,67 +1336,34 @@ type ThumbnailInfo = {
 };
 
 const listThumbnails =
-  (store: Store) =>
-  async (_: IpcMainInvokeEvent, args: ListThumbnailsInput) => {
-    const filePath = args[0];
-    const userHomeDirectory = require('os').homedir();
-    const defaultBasePath = path.join(path.join(userHomeDirectory, '.lowkey'));
-    const dbPath = (store.get('dbPath', defaultBasePath) as string) || '';
-    const basePath = path.dirname(dbPath);
-
-    const timeStamp = 0; // images ignore timestamp hashing; videos use it
-
-    const results: ThumbnailInfo[] = await Promise.all(
-      thumbnailTiers.map(async (cache) => {
-        const thumbnailFullPath = getMediaCachePath(
-          filePath,
-          basePath,
-          cache,
-          timeStamp
-        );
-        const exists = await checkIfMediaCacheExists(thumbnailFullPath);
-        let size = 0;
-        if (exists) {
-          try {
-            const stat = await fs.promises.stat(thumbnailFullPath);
-            size = stat.size || 0;
-          } catch {}
-        }
-        return { cache, path: thumbnailFullPath, exists, size };
-      })
-    );
-
-    return results;
+  (store: Store, service = new ManagedPreviews(store.get('dbPath') as string, store)) =>
+  async (_: IpcMainInvokeEvent, args: ListThumbnailsInput): Promise<ThumbnailInfo[]> => {
+    const { dbPath } = service;
+    const remote = await service.list(args[0], cache => {
+      const { objects, legacy } = previewFiles(dbPath, { path: args[0], cache, timeStamp: 0 });
+      return [...objects, ...legacy];
+    });
+    if (remote) return remote;
+    return Promise.all(thumbnailTiers.map(async cache => {
+      const { objects, legacy } = previewFiles(dbPath, { path: args[0], cache, timeStamp: 0 });
+      const object = await existingObject(service.candidates(objects));
+      for (const file of object ? [object] : legacy) {
+        try {
+          if (!object && !(await checkIfMediaCacheExists(file))) continue;
+          const { size } = await fs.promises.stat(file);
+          return { cache, path: file, exists: true, size };
+        } catch { /* Evicted while listing. */ }
+      }
+      return { cache, path: legacy[0], exists: false, size: 0 };
+    }));
   };
 
 type RegenerateThumbnailInput = [string, ThumbnailInfo['cache'], number?];
 const regenerateThumbnail =
-  (store: Store) =>
+  (store: Store, service = new ManagedPreviews(store.get('dbPath') as string, store)) =>
   async (_: IpcMainInvokeEvent, args: RegenerateThumbnailInput) => {
-    const [filePath, cache, timeStampArg] = args;
-    const timeStamp = typeof timeStampArg === 'number' ? timeStampArg : 0;
-
-    const userHomeDirectory = require('os').homedir();
-    const defaultBasePath = path.join(path.join(userHomeDirectory, '.lowkey'));
-    const dbPath = (store.get('dbPath', defaultBasePath) as string) || '';
-    const basePath = path.dirname(dbPath);
-
-    const thumbnailFullPath = getMediaCachePath(
-      filePath,
-      basePath,
-      cache,
-      timeStamp
-    );
-    try {
-      if (await checkIfMediaCacheExists(thumbnailFullPath)) {
-        await fs.promises.unlink(thumbnailFullPath);
-      }
-    } catch (e) {
-      console.warn('Could not delete existing thumbnail', thumbnailFullPath, e);
-    }
-
-    await asyncCreateThumbnail(filePath, basePath, cache, timeStamp);
-    return thumbnailFullPath;
+    const [filePath, cache, timeStamp = 0] = args;
+    return resolvePreview(service, { path: filePath, cache, timeStamp }, new AbortController().signal, true);
   };
 
 type ImportFilesInput = [

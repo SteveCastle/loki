@@ -110,8 +110,11 @@ declare global {
         path: string,
         cache: 'thumbnail_path_1200' | 'thumbnail_path_600' | false,
         timeStamp?: number,
-        searchPreview?: boolean
+        searchPreview?: boolean,
+        requestId?: string
       ) => Promise<string>;
+      cancelMediaPreview: (requestId: string) => void;
+      touchMediaPreviews: (items: unknown[]) => void;
       listThumbnails: (path: string) => Promise<
         {
           cache:

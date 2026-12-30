@@ -13,6 +13,7 @@ import {
 } from 'electron';
 import invariant from 'tiny-invariant';
 import Store from 'electron-store';
+import { ManagedPreviews } from './managed-previews';
 import MenuBuilder from './menu';
 import { resolveHtmlPath } from './util';
 import { openExternalLink } from './open-external';
@@ -403,9 +404,17 @@ ipcMain.on('electron-store-get', async (event, key, defaultValue) => {
     event.returnValue = defaultValue;
   }
 });
+let previewService: ManagedPreviews | undefined;
+ipcMain.on('cancel-media-preview', (event, requestId: string) => {
+  previewService?.unsubscribe(event.sender.id + ':' + requestId);
+});
+ipcMain.on('media-preview-access', (_, items) => {
+  if (Array.isArray(items)) previewService?.touch(items);
+});
 ipcMain.on('electron-store-set', async (event, key, val) => {
   try {
     store.set(key, val);
+    if (key === 'authToken' || key === 'regenerateMediaCache') previewService?.invalidateSettings();
   } catch (err) {
     storeReadFailed('electron-store-set', err);
   }
@@ -592,6 +601,8 @@ ipcMain.handle('load-db', async (event, args) => {
   ipcMain.removeHandler('update-timestamp');
   ipcMain.removeHandler('remove-timestamp');
   ipcMain.removeHandler('fetch-media-preview');
+  previewService?.close();
+  previewService = new ManagedPreviews(dbPath, store);
   ipcMain.removeHandler('add-media');
   ipcMain.removeHandler('record-battle');
   ipcMain.removeHandler('update-description');
@@ -688,27 +699,35 @@ ipcMain.handle('load-db', async (event, args) => {
   ipcMain.handle('get-category-count', taxonomyModule.getCategoryCount(db));
   ipcMain.handle('create-tag', taxonomyModule.createTag(db));
   ipcMain.handle('create-category', taxonomyModule.createCategory(db));
+  const previews = previewService;
+  const fetchPreview = mediaModule.fetchMediaPreview(db, store, previews);
+  const assignmentChange = <T extends unknown[], R>(handler: (...args: T) => Promise<R>) =>
+    async (...args: T) => {
+      const result = await handler(...args);
+      previews.tagsChanged();
+      return result;
+    };
   ipcMain.handle(
     'create-assignment',
-    taxonomyModule.createAssignment(db, store)
+    assignmentChange(taxonomyModule.createAssignment(db, fetchPreview))
   );
-  ipcMain.handle('delete-assignment', taxonomyModule.deleteAssignment(db));
+  ipcMain.handle('delete-assignment', assignmentChange(taxonomyModule.deleteAssignment(db)));
   ipcMain.handle(
     'update-assignment-weight',
-    taxonomyModule.updateAssignmentWeight(db)
+    assignmentChange(taxonomyModule.updateAssignmentWeight(db))
   );
   ipcMain.handle('update-tag-weight', taxonomyModule.updateTagWeight(db));
   ipcMain.handle('fetch-tag-preview', taxonomyModule.fetchTagPreview(db));
-  ipcMain.handle('update-timestamp', taxonomyModule.updateTimestamp(db));
-  ipcMain.handle('remove-timestamp', taxonomyModule.removeTimestamp(db));
+  ipcMain.handle('update-timestamp', assignmentChange(taxonomyModule.updateTimestamp(db)));
+  ipcMain.handle('remove-timestamp', assignmentChange(taxonomyModule.removeTimestamp(db)));
   ipcMain.handle(
     'fetch-media-preview',
-    mediaModule.fetchMediaPreview(db, store)
+    fetchPreview
   );
-  ipcMain.handle('list-thumbnails', mediaModule.listThumbnails(store));
+  ipcMain.handle('list-thumbnails', mediaModule.listThumbnails(store, previews));
   ipcMain.handle(
     'regenerate-thumbnail',
-    mediaModule.regenerateThumbnail(store)
+    mediaModule.regenerateThumbnail(store, previewService)
   );
   ipcMain.handle('load-file-metadata', metadataModule.loadFileMetaData(db));
   ipcMain.handle('load-gif-metadata', metadataModule.loadGifMetadata());
@@ -718,11 +737,11 @@ ipcMain.handle('load-db', async (event, args) => {
     taxonomyModule.selectNewPath(mainWindow)
   );
   ipcMain.handle('rename-category', taxonomyModule.renameCategory(db));
-  ipcMain.handle('delete-category', taxonomyModule.deleteCategory(db));
+  ipcMain.handle('delete-category', assignmentChange(taxonomyModule.deleteCategory(db)));
   ipcMain.handle('rename-tag', taxonomyModule.renameTag(db));
   ipcMain.handle('move-tag', taxonomyModule.moveTag(db));
   ipcMain.handle('order-tags', taxonomyModule.orderTags(db));
-  ipcMain.handle('delete-tag', taxonomyModule.deleteTag(db));
+  ipcMain.handle('delete-tag', assignmentChange(taxonomyModule.deleteTag(db)));
   ipcMain.handle(
     'update-tag-description',
     taxonomyModule.updateTagDescription(db)

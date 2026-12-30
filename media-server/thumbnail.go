@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	lru "github.com/hashicorp/golang-lru/v2"
 	depspkg "github.com/stevecastle/shrike/deps"
 	"github.com/stevecastle/shrike/heic"
 	"github.com/stevecastle/shrike/mediaext"
@@ -443,13 +444,33 @@ func videoThumbnailStart(duration, timeStamp float64) float64 {
 }
 
 func generateVideoThumbnailWithProbe(ctx context.Context, ffmpegPath, ffprobePath, mediaPath, thumbPath, cache string, timeStamp float64) error {
+	return encodeVideoPreview(ctx, ffmpegPath, ffprobePath, mediaPath, thumbPath, cache, timeStamp, nil)
+}
+
+type previewWindow struct{ start, end float64 }
+
+// Multiple search hits and tags can touch one long source in a single scroll.
+// File size and high-resolution mtime keep the probe cache revision-specific.
+type durationKey struct {
+	path           string
+	size, modified int64
+}
+
+var previewDurations, _ = lru.New[durationKey, float64](4096)
+
+func encodeVideoPreview(ctx context.Context, ffmpegPath, ffprobePath, mediaPath, thumbPath, cache string, timeStamp float64, window *previewWindow) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
 	// Get video duration using ffprobe (with its own timeout)
 	durationSec := 0.0
-	if ffprobePath != "" {
+	var revision durationKey
+	if info, err := os.Stat(mediaPath); err == nil {
+		revision = durationKey{mediaPath, info.Size(), info.ModTime().UnixNano()}
+		durationSec, _ = previewDurations.Get(revision)
+	}
+	if durationSec == 0 && ffprobePath != "" {
 		probeCtx, probeCancel := context.WithTimeout(ctx, 15*time.Second)
 		defer probeCancel()
 
@@ -486,6 +507,9 @@ func generateVideoThumbnailWithProbe(ctx context.Context, ffmpegPath, ffprobePat
 		}
 	}
 
+	if revision.path != "" && durationSec > 0 {
+		previewDurations.Add(revision, durationSec)
+	}
 	thumbnailTime := videoThumbnailStart(durationSec, timeStamp)
 
 	targetSize := 448
@@ -496,11 +520,17 @@ func generateVideoThumbnailWithProbe(ctx context.Context, ffmpegPath, ffprobePat
 	scaleExpr := fmt.Sprintf("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p", targetSize, targetSize)
 
 	run := func(seek float64) error {
-		args := []string{"-y"}
+		if window != nil {
+			window.start, window.end = seek, seek+4
+			if durationSec > 0 {
+				window.end = min(window.end, durationSec)
+			}
+		}
+		args := []string{"-v", "error", "-nostdin", "-y", "-threads", "2", "-filter_threads", "1"}
 		if seek > 0 {
 			args = append(args, "-ss", fmt.Sprintf("%.3f", seek))
 		}
-		args = append(args, "-i", mediaPath, "-map", "0:V:0", "-vf", scaleExpr, "-t", "4", "-an", thumbPath)
+		args = append(args, "-i", mediaPath, "-map", "0:V:0", "-vf", scaleExpr, "-t", "4", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-threads", "2", "-movflags", "+faststart", thumbPath)
 
 		encodeCtx, cancel := context.WithTimeout(ctx, videoThumbTimeout)
 		defer cancel()

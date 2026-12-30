@@ -44,6 +44,7 @@ import { groupSimilarPredicate } from '../../query/reducer';
 import { referenceQuery } from '../../query/moments';
 import VideoMoments from './video-moments';
 import CopyThumbnails from './copy-thumbnails';
+import { updateCache } from './thumbnail-cache';
 import {
   fetchStatus,
   startModelDownload,
@@ -1327,6 +1328,7 @@ export default function ContextPalette() {
   };
 
   const [queueingThumbnails, setQueueingThumbnails] = useState(false);
+  const [pinning, setPinning] = useState<'pin' | 'unpin' | null>(null);
 
   // Launches the selected chips in the current mode. `missing` fills gaps;
   // `all` replaces (adds `--overwrite`). Everything becomes ONE job: a
@@ -1460,11 +1462,47 @@ export default function ContextPalette() {
 
   // Several selected moments can share a path. Preserve each timestamp,
   // including 0 (the first frame), separately from an untimed preview.
-  const thumbnailTargets = hasSelection && serverAvailable && authToken
+  const previewTargets = hasSelection && serverAvailable && authToken
     ? Array.from(new Set(previews ?? selection))
         .map(previewSource)
-        .filter(({ path }) => isIndexableVideo(path) || /\.(gif|ogg)$/i.test(path))
+        .filter(({ path }) => isIndexableImage(path) || isIndexableVideo(path) || /\.ogg$/i.test(path))
     : [];
+  const thumbnailTargets = previewTargets.filter(
+    ({ path }) => isIndexableVideo(path) || /\.(gif|ogg)$/i.test(path)
+  );
+  const setPinned = async (action: 'pin' | 'unpin') => {
+    if (!authToken || !previewTargets.length || pinning) return;
+    const palette = libraryService.getSnapshot().context.contextPalette;
+    setPinning(action);
+    try {
+      const message = await updateCache(authToken, { action, items: previewTargets });
+      libraryService.send({
+        type: 'ADD_TOAST',
+        data: {
+          type: 'success',
+          title: action === 'pin' ? 'Previews pinned' : 'Previews unpinned',
+          message,
+        },
+      });
+      if (libraryService.getSnapshot().context.contextPalette === palette) {
+        libraryService.send('HIDE_CONTEXT_PALETTE');
+      }
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : 'Check the media server.';
+      libraryService.send({
+        type: 'ADD_TOAST',
+        data: {
+          type: 'error',
+          title: 'Could not update preview pins',
+          message: previewTargets.length > 1
+            ? `${reason} Some pins may already have changed.`
+            : reason,
+        },
+      });
+    } finally {
+      setPinning(null);
+    }
+  };
   const regenerateThumbnails = async () => {
     if (!thumbnailTargets.length || queueingThumbnails) return;
     setQueueingThumbnails(true);
@@ -1738,6 +1776,29 @@ export default function ContextPalette() {
         >
           Regenerate thumbnails ({thumbnailTargets.length})
         </button>
+      )}
+
+      {previewTargets.length > 0 && (
+        <div className="context-preview-pins">
+          <button
+            type="button"
+            className="merge-selection-btn"
+            disabled={!!pinning}
+            title="Protect the standard previews for this selection from cleanup"
+            onClick={() => setPinned('pin')}
+          >
+            {pinning === 'pin' ? 'Pinning…' : `Pin previews (${previewTargets.length})`}
+          </button>
+          <button
+            type="button"
+            className="merge-selection-btn"
+            disabled={!!pinning}
+            title="Remove pin protection from the selected previews"
+            onClick={() => setPinned('unpin')}
+          >
+            {pinning === 'unpin' ? 'Unpinning…' : 'Unpin previews'}
+          </button>
+        </div>
       )}
 
       {serverAvailable && authToken && (

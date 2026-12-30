@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import Skeleton, { SkeletonTheme } from 'react-loading-skeleton';
 
 import type { ScaleModeOption } from '../../../settings';
-import { mediaUrl, fetchMediaPreview as platformFetchMediaPreview } from '../../platform';
+import { mediaUrl, fetchMediaPreview as platformFetchMediaPreview, reportThumbnailAccess } from '../../platform';
 import { useVisibilityLoader } from '../../hooks/useVisibilityLoader';
+import { useThumbnailRevision } from '../../thumbnail-revision';
 import './image.css';
 import './sizing.css';
 import MediaErrorMsg from './media-error';
@@ -48,12 +49,18 @@ function ImageComponent({
   // Delay loading to prevent loading images that are quickly scrolled past (list mode)
   // When loadDelay is 0, load immediately (detail view)
   const shouldLoad = useVisibilityLoader(loadDelay);
+  const cached = !!cache && !overRideCache;
+  const [retryVersion, setRetryVersion] = useState(0);
+  const retrying = useRef(false);
+  const revision = useThumbnailRevision(cached ? path : '') || version;
+  const previewVersion = Math.max(revision, retryVersion);
   
   const { data, isFetched, isError } = useQuery<string | null, Error>(
-    ['media', 'preview', path, cache, version],
+    ['media', 'preview', path, cache, previewVersion],
     fetchMediaPreview(path, cache),
     {
-      enabled: shouldLoad,
+      enabled: shouldLoad && cached,
+      staleTime: 30000,
       retry: 3,
       retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 10000),
     }
@@ -62,7 +69,8 @@ function ImageComponent({
   // Reset error state if path changes.
   useEffect(() => {
     setError(false);
-  }, [path]);
+    retrying.current = false;
+  }, [path, cache, revision]);
 
   const imgStyle = useMemo(() => {
     if (scaleMode === 'cover' && coverSize.height && coverSize.width) {
@@ -78,10 +86,10 @@ function ImageComponent({
     if (cache && !overRideCache) {
       // In cached mode, only use the cached thumbnail path — never fall back
       // to the original file path, which may be on slow network storage.
-      return data ? mediaUrl(data, version) : null;
+      return data ? mediaUrl(data, previewVersion) : null;
     }
     return mediaUrl(path, version);
-  }, [cache, overRideCache, data, path, version]);
+  }, [cache, overRideCache, data, path, version, previewVersion]);
 
   if (error) {
     return <MediaErrorMsg path={path} />;
@@ -92,16 +100,23 @@ function ImageComponent({
     return <MediaErrorMsg path={path} />;
   }
 
-  return data || !cache || isFetched ? (
+  return data || !cached || isFetched ? (
     imgSrc ? (
       <img
         className={`Image ${scaleMode} ${orientation}`}
         style={imgStyle}
         ref={mediaRef}
         onLoad={(e) => {
+          retrying.current = false;
+          if (cached) reportThumbnailAccess?.(path, cache);
           handleLoad && handleLoad(e);
         }}
         onError={() => {
+          if (cached && !retrying.current) {
+            retrying.current = true;
+            setRetryVersion(Math.max(Date.now(), previewVersion + 1));
+            return;
+          }
           setError(true);
           console.log('failed to load image');
         }}

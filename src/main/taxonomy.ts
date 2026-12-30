@@ -3,10 +3,8 @@ import * as fs from 'fs';
 import { Database } from './database';
 import { runCount } from './count-lane';
 import { retryAsync, isDatabaseLockedError } from './db-retry';
-import type Store from 'electron-store';
 import { IpcMainInvokeEvent, dialog, BrowserWindow } from 'electron';
 
-import { asyncCreateThumbnail } from './image-processing';
 import { getFileType } from '../file-types';
 
 // Returns just the category list (no tags). Used by the taxonomy panel's
@@ -224,8 +222,8 @@ const createCategory =
 
 type AssignmentInput = [string[], string, string, number, boolean];
 const createAssignment =
-  (db: Database, store: Store) =>
-  async (_: IpcMainInvokeEvent, args: AssignmentInput) => {
+  (db: Database, fetchPreview: (event: IpcMainInvokeEvent, args: [string, string, number]) => Promise<string>) =>
+  async (event: IpcMainInvokeEvent, args: AssignmentInput) => {
     // eslint-disable-next-line prefer-const
     let [mediaPaths, tagLabel, categoryLabel, timeStamp, applyTagPreview] =
       args;
@@ -292,18 +290,11 @@ const createAssignment =
     );
 
     // Save the preview in the database, use the tags table.
-    const userHomeDirectory = require('os').homedir();
-    const defaultBasePath = path.join(path.join(userHomeDirectory, '.lowkey'));
-    const dbPath = store.get('dbPath', defaultBasePath) as string;
-    const basePath = path.dirname(dbPath);
     try {
       if (applyTagPreview) {
-        const thumbnail_path_600 = await asyncCreateThumbnail(
-          mediaPaths[0],
-          basePath,
-          'thumbnail_path_600',
-          timeStamp
-        );
+        const thumbnail_path_600 = await fetchPreview(event, [
+          mediaPaths[0], 'thumbnail_path_600', timeStamp,
+        ]);
         await db.run(
           `UPDATE tag
   SET thumbnail_path_600 = $1

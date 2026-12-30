@@ -125,6 +125,9 @@ type pathRequest struct {
 }
 
 type mediaPreviewRequest struct {
+	DBPath   string `json:"dbPath"`
+	Priority string `json:"priority"`
+
 	SearchPreview bool    `json:"searchPreview"`
 	Path          string  `json:"path"`
 	Cache         any     `json:"cache"`
@@ -868,6 +871,18 @@ func lokiMediaPreviewHandler(deps *Dependencies) http.HandlerFunc {
 		default:
 			cache = "thumbnail_path_600"
 		}
+		if m := previewManagerFor(deps.DB); m != nil && (!strings.HasPrefix(req.Path, "s3://") || req.SearchPreview || req.DBPath != "") {
+			if req.DBPath != "" && !samePreviewPath(req.DBPath, m.library) {
+				httpError(w, "different library", http.StatusConflict)
+				return
+			}
+			managedResponse(w, r, m, previewRequest{Path: req.Path, Cache: cache, TimeStamp: req.TimeStamp, Search: req.SearchPreview, Priority: req.Priority}, false)
+			return
+		}
+		if req.DBPath != "" {
+			httpError(w, "managed thumbnails unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		if req.SearchPreview {
 			if currentConfig.DBPath == "" || getFileType(req.Path) != "video" {
 				httpError(w, "a library and video are required for search previews", http.StatusBadRequest)
@@ -1017,7 +1032,16 @@ func mediaThumbnailHandler(deps *Dependencies) http.HandlerFunc {
 			}
 		}
 
-		if search, _ := strconv.ParseBool(r.URL.Query().Get("searchPreview")); search {
+		search, _ := strconv.ParseBool(r.URL.Query().Get("searchPreview"))
+		if m := previewManagerFor(deps.DB); m != nil && (search || !strings.HasPrefix(filePath, "s3://")) {
+			if !mediaReadAllowed(deps, r, filePath) {
+				httpError(w, "media access denied", http.StatusForbidden)
+				return
+			}
+			managedResponse(w, r, m, previewRequest{Path: filePath, Cache: cache, TimeStamp: timeStamp, Search: search}, true)
+			return
+		}
+		if search {
 			if !mediaReadAllowed(deps, r, filePath) {
 				http.Error(w, "path is not within any configured storage root", http.StatusForbidden)
 				return
@@ -1242,6 +1266,11 @@ func lokiMediaMoveHandler(deps *Dependencies) http.HandlerFunc {
 		res, err := media.MovePath(r.Context(), deps.DB, req.From, req.To, media.MoveOptions{
 			Prefix: req.Prefix,
 			DryRun: req.DryRun,
+			AfterCommit: func(paths []media.MovedPath) {
+				if m := previewManagerFor(deps.DB); m != nil {
+					m.moveSources(paths)
+				}
+			},
 		})
 		if err != nil {
 			var conflict *media.MoveConflictError
@@ -1764,6 +1793,7 @@ func lokiCreateTagHandler(deps *Dependencies) http.HandlerFunc {
 
 func lokiRenameTagHandler(deps *Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		defer previewTagsChanged(deps.DB)
 		var req renameRequest
 		if err := readJSON(r, &req); err != nil {
 			httpError(w, "bad request", http.StatusBadRequest)
@@ -1806,6 +1836,7 @@ func lokiMoveTagHandler(deps *Dependencies) http.HandlerFunc {
 // can't delete a tag it thinks lives elsewhere.
 func lokiDeleteTagHandler(deps *Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		defer previewTagsChanged(deps.DB)
 		var req struct {
 			Label         string `json:"label"`
 			CategoryLabel string `json:"categoryLabel"`
@@ -1879,6 +1910,7 @@ func lokiUpdateTagWeightHandler(deps *Dependencies) http.HandlerFunc {
 
 func lokiUpdateTimestampHandler(deps *Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		defer previewTagsChanged(deps.DB)
 		var req updateTimestampRequest
 		if err := readJSON(r, &req); err != nil {
 			httpError(w, "bad request", http.StatusBadRequest)
@@ -1893,6 +1925,7 @@ func lokiUpdateTimestampHandler(deps *Dependencies) http.HandlerFunc {
 
 func lokiRemoveTimestampHandler(deps *Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		defer previewTagsChanged(deps.DB)
 		var req removeTimestampRequest
 		if err := readJSON(r, &req); err != nil {
 			httpError(w, "bad request", http.StatusBadRequest)
@@ -2160,6 +2193,7 @@ func lokiCategoryImpactHandler(deps *Dependencies) http.HandlerFunc {
 // their assignments; responds with what was removed.
 func lokiDeleteCategoryHandler(deps *Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		defer previewTagsChanged(deps.DB)
 		var req labelRequest
 		if err := readJSON(r, &req); err != nil || req.Label == "" {
 			httpError(w, "bad request", http.StatusBadRequest)
@@ -2432,6 +2466,9 @@ func lokiSetTagGroupHandler(deps *Dependencies) http.HandlerFunc {
 // Mirrors the POST /api/media/preview get-or-generate flow for both local
 // and s3:// media. cache must be a whitelisted thumbnail column name.
 func resolveThumbnailPath(ctx context.Context, deps *Dependencies, mediaPath, cache string, timeStamp float64) (string, error) {
+	if m := previewManagerFor(deps.DB); m != nil && !strings.HasPrefix(mediaPath, "s3://") {
+		return m.resolve(ctx, previewRequest{Path: mediaPath, Cache: cache, TimeStamp: timeStamp, Priority: "explicit"})
+	}
 	var dbThumb sql.NullString
 	if timeStamp == 0 {
 		deps.DB.QueryRow(
@@ -2494,6 +2531,7 @@ func resolveThumbnailPath(ctx context.Context, deps *Dependencies, mediaPath, ca
 
 func lokiCreateAssignmentHandler(deps *Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		defer previewTagsChanged(deps.DB)
 		var req assignmentRequest
 		if err := readJSON(r, &req); err != nil {
 			httpError(w, "bad request", http.StatusBadRequest)
@@ -2599,6 +2637,7 @@ func resolveAssignmentCategory(db *sql.DB, req *assignmentRequest) (createTag bo
 
 func lokiDeleteAssignmentHandler(deps *Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		defer previewTagsChanged(deps.DB)
 		var req deleteAssignmentRequest
 		if err := readJSON(r, &req); err != nil {
 			httpError(w, "bad request", http.StatusBadRequest)
@@ -2693,6 +2732,28 @@ func lokiThumbnailsHandler(deps *Dependencies) http.HandlerFunc {
 		}
 
 		var results []thumbInfo
+		if m := previewManagerFor(deps.DB); m != nil && !strings.HasPrefix(req.Path, "s3://") {
+			for _, tier := range []string{"thumbnail_path_100", "thumbnail_path_600", "thumbnail_path_1200"} {
+				p := previewRequest{Path: req.Path, Cache: tier}
+				k, err := p.key()
+				if err != nil {
+					continue
+				}
+				e, ok := m.idx.Lookup(k)
+				if !ok {
+					e, ok = m.discover(k, p)
+				}
+				if ok {
+					if info, err := os.Stat(e.File); err == nil {
+						results = append(results, thumbInfo{tier, e.File, true, info.Size()})
+						continue
+					}
+				}
+				results = append(results, thumbInfo{tier, m.object(k, previewExtension(k)), false, 0})
+			}
+			writeJSON(w, results)
+			return
+		}
 		for _, t := range []struct {
 			cache string
 			path  sql.NullString
@@ -2723,6 +2784,8 @@ func lokiThumbnailsHandler(deps *Dependencies) http.HandlerFunc {
 func lokiRegenerateThumbnailHandler(deps *Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
+			DBPath    string  `json:"dbPath"`
+			Search    bool    `json:"searchPreview"`
 			Path      string  `json:"path"`
 			Cache     string  `json:"cache"`
 			TimeStamp float64 `json:"timeStamp"`
@@ -2747,6 +2810,18 @@ func lokiRegenerateThumbnailHandler(deps *Dependencies) http.HandlerFunc {
 		}
 		basePath := filepath.Dir(dbPath)
 
+		if m := previewManagerFor(deps.DB); m != nil && (req.DBPath != "" || req.Search || !strings.HasPrefix(req.Path, "s3://")) {
+			if req.DBPath != "" && !samePreviewPath(req.DBPath, m.library) {
+				httpError(w, "different library", http.StatusConflict)
+				return
+			}
+			managedResponse(w, r, m, previewRequest{Path: req.Path, Cache: cache, TimeStamp: req.TimeStamp, Search: req.Search, Force: true, Priority: "explicit"}, false)
+			return
+		}
+		if req.DBPath != "" {
+			httpError(w, "managed thumbnails unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		generated, err := rebuildThumbnail(r.Context(), deps.DB, deps.Storage, req.Path, basePath, cache, req.TimeStamp)
 		if err != nil {
 			httpError(w, err.Error(), http.StatusInternalServerError)

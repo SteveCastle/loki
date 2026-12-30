@@ -70,6 +70,10 @@ func PathColumns() []PathColumn {
 
 // MoveOptions tunes a MovePath call.
 type MoveOptions struct {
+	// AfterCommit receives every rewrite (including those beyond the response
+	// sample). Never called for a dry run or a rolled-back move.
+	AfterCommit func([]MovedPath)
+
 	// Prefix treats From and To as directory prefixes: every path under From
 	// is rewritten to sit under To, keeping the sub-path. This is the
 	// "I moved a whole folder" mode.
@@ -273,6 +277,9 @@ func MovePath(ctx context.Context, db *sql.DB, from, to string, opts MoveOptions
 		return nil, err
 	}
 	if result.Items > 0 {
+		if opts.AfterCommit != nil {
+			opts.AfterCommit(pairs)
+		}
 		// Moved paths may be in the swipe pool's cached sample.
 		InvalidateRandomSampleCache()
 	}

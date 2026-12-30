@@ -851,6 +851,16 @@
   border-bottom: 1px solid var(--ctx-hairline);
 }
 
+.context-preview-pins {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.context-preview-pins button {
+  flex: 1 0 auto;
+}
+
 .merge-selection-btn {
   background: var(--ctx-accent-soft);
   border: 1px solid transparent;

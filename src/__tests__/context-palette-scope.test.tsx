@@ -203,6 +203,31 @@ describe('context palette scope toggle', () => {
     expect(screen.queryByText(/Regenerate thumbnails/)).toBeNull();
   });
 
+  it.each(['pin', 'unpin'])('can %s individual moments and images but never a whole query', async (action) => {
+    const path = 'C:/media/film.mp4';
+    mockContext.contextPalette.selection = [FILE, path];
+    mockContext.contextPalette.previewSelection = [
+      FILE, previewKey(path, 0, true), previewKey(path, 5.25), path,
+    ];
+    (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
+      if (!url.endsWith('/api/thumbnails/cache')) throw new Error('offline');
+      return { ok: true, json: async () => ({ message: 'Updated 4 previews' }) };
+    });
+    renderPalette();
+    await act(async () => {
+      fireEvent.click(screen.getByText(action === 'pin' ? 'Pin previews (4)' : 'Unpin previews'));
+    });
+    expect(global.fetch).toHaveBeenCalledWith('http://server/api/thumbnails/cache', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({
+        action, items: [{ path: FILE }, { path, timeStamp: 0, searchPreview: true }, { path, timeStamp: 5.25 }, { path }],
+      }),
+    }));
+    expect(mockSend).toHaveBeenCalledWith('HIDE_CONTEXT_PALETTE');
+    fireEvent.click(screen.getByText('Entire library'));
+    expect(screen.queryByText(/pin previews/i)).toBeNull();
+  });
+
   it('runs on the explicit path list by default, and on the library query once widened', async () => {
     renderPalette();
     expect(screen.queryByText(/Regenerate thumbnails/)).toBeNull();

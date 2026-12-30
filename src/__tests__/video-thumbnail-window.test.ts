@@ -9,6 +9,8 @@ jest.mock('electron-log', () => ({ error: jest.fn() }));
 jest.mock('fs', () => ({
   promises: {
     mkdir: jest.fn(),
+    rename: jest.fn(),
+    unlink: jest.fn(async () => undefined),
     readFile: async () => Buffer.from([0, 0, 0, 9, 109, 100, 97, 116, 1]), // one mdat box
   },
 }));
@@ -45,7 +47,7 @@ it.each([
     streams: [{ duration: String(duration) }],
     format: { duration: '30' }, // e.g. a longer audio track
   });
-  run.mockReset().mockImplementation((_cmd, _args, cb) => cb(null, { stdout }));
+  run.mockReset().mockImplementation((_cmd, _args, _options, cb) => cb(null, { stdout }));
   const cache = 'thumbnail_path_' + tier;
   const preview = await createThumbnail(source, 'cache', cache, time);
   const key = createHash('sha256').update(source + (time || '')).digest('hex');
@@ -53,12 +55,17 @@ it.each([
   expect(run).toHaveBeenCalledTimes(2);
   const args: string[] = run.mock.calls[1][1];
   if (seek) {
-    expect(args.slice(1, 5)).toEqual(['-ss', seek, '-i', source]);
+    expect(args.slice(args.indexOf('-ss'), args.indexOf('-ss') + 4)).toEqual(['-ss', seek, '-i', source]);
   } else {
     expect(args).not.toContain('-ss');
   }
   expect(args[args.indexOf('-t') + 1]).toBe('4');
   expect(args).toContain('-an');
+  expect(args.at(-1)).not.toBe(preview);
+  expect(jest.requireMock('fs').promises.rename).toHaveBeenCalledWith(args.at(-1), preview);
+  expect(args[args.indexOf('-c:v') + 1]).toBe('libx264');
+  expect(args[args.indexOf('-preset') + 1]).toBe('veryfast');
+  expect(args).not.toContain('-r');
   const filter = args[args.indexOf('-vf') + 1];
   expect(filter).toContain(`min(${size},iw)`);
   expect(filter).toContain(`min(${size},ih)`);

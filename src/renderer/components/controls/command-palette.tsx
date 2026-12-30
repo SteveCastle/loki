@@ -551,7 +551,7 @@ const MenuContentArea: React.FC<MenuContentAreaProps> = React.memo(
           // View-only public visitors keep the login widget (the discreet
           // sign-in path) but not the DB switcher.
           return (
-            <div className="tabContent">
+            <div className="tabContent database-settings">
               {canWrite && <DbPathWidget />}
               <CacheSetting />
               <ServerInstallWidget />

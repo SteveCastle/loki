@@ -171,6 +171,7 @@ func switchDatabase(newDBPath string) error {
 	// Storage roots live in the library database: switch to the new
 	// library's roots (seeding it with the current ones if it has none).
 	applyStorageRoots(deps.Storage, adoptLibraryRoots(newDB))
+	switchPreviews(newDB, newDBPath, deps.Storage)
 
 	// Start new runners for the new queue
 	log.Println("Starting new runners for new queue...")
@@ -1023,8 +1024,6 @@ func swipeManifestHandler() http.HandlerFunc {
 // Tasks handler â€“ lists all registered tasks/commands
 // -----------------------------------------------------------------------------
 
-
-
 func editorHandler(deps *Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -1036,8 +1035,6 @@ func editorHandler(deps *Dependencies) http.HandlerFunc {
 		}
 	}
 }
-
-
 
 // -----------------------------------------------------------------------------
 // Stats page handler
@@ -2333,6 +2330,8 @@ func main() {
 	}
 	tasks.SetStorageRegistry(storageReg)
 	wireRemoteExistence(storageReg)
+	switchPreviews(db, currentConfig.DBPath, storageReg)
+	defer switchPreviews(nil, "", nil)
 	wireThumbnailRegeneration(storageReg)
 	currentRunners = runners.New(queue)
 	deps = &Dependencies{
@@ -2345,7 +2344,6 @@ func main() {
 	// Background idle scheduler (mode/config-gated; dormant when off). Reads
 	// deps.Queue on every tick, so it follows database switches transparently.
 	startAutoScheduler(deps)
-	go runSearchPreviewCleanup()
 
 	// â€“â€“â€“ embedding vector index (best-effort, non-fatal) â€“â€“â€“
 	//
@@ -2556,6 +2554,8 @@ func main() {
 	}, renderer.RoleAdmin))
 	mux.HandleFunc("/api/assignments/weight", renderer.ApplyMiddlewares(lokiUpdateAssignmentWeightHandler(deps), renderer.RoleAdmin))
 
+	mux.HandleFunc("/api/thumbnails/cache", renderer.ApplyMiddlewares(previewCacheHandler(deps), renderer.RoleAdmin))
+	mux.HandleFunc("/api/thumbnails/access", renderer.ApplyMiddlewares(previewAccessHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/api/thumbnails", renderer.ApplyMiddlewares(lokiThumbnailsHandler(deps), renderer.RolePublicRead))
 	mux.HandleFunc("/api/thumbnails/regenerate", renderer.ApplyMiddlewares(lokiRegenerateThumbnailHandler(deps), renderer.RoleAdmin))
 

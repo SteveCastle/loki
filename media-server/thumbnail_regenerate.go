@@ -40,6 +40,22 @@ func wireThumbnailRegeneration(reg *storage.Registry) {
 }
 
 func regenerateSelectedThumbnail(ctx context.Context, db *sql.DB, reg *storage.Registry, path string, ts float64, searchPreview bool) error {
+	if m := previewManagerFor(db); m != nil && (searchPreview || !strings.HasPrefix(path, "s3://")) {
+		p := previewRequest{Path: path, TimeStamp: ts, Search: searchPreview, Cache: "thumbnail_path_600", Force: true, Priority: "background"}
+		if _, err := m.resolve(ctx, p); err != nil {
+			return err
+		}
+		p.Cache = "thumbnail_path_100"
+		k, err := p.key()
+		if err != nil {
+			return err
+		}
+		_, indexed := m.idx.Lookup(k)
+		if _, ok := m.discover(k, p); indexed || ok {
+			_, err = m.resolve(ctx, p)
+		}
+		return err
+	}
 	// Follow the job's library even when a different database becomes active.
 	var databasePath string
 	if err := db.QueryRowContext(ctx, "SELECT file FROM pragma_database_list WHERE name='main'").Scan(&databasePath); err != nil {

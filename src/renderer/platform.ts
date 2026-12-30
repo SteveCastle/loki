@@ -1,5 +1,6 @@
 // Platform abstraction layer
 // Detects Electron vs Web and routes calls accordingly
+import { PreviewScheduler } from '../preview-scheduler';
 
 export const isElectron =
   typeof window !== 'undefined' &&
@@ -590,11 +591,34 @@ export let fetchMediaPreview: (
   path: string,
   cache: ImageCache,
   timeStamp?: number,
-  // Web only: aborts the request when the tile unmounts, which also stops
-  // the server queueing a thumbnail nobody will see.
+  // Tiles provide a signal so leaving the viewport relinquishes their slot.
   signal?: AbortSignal,
   searchPreview?: boolean
 ) => Promise<string | null>;
+
+// A React Query hit may never reach a generator. Report actual playback,
+// coalescing rapid remounts into bounded best-effort batches.
+const displayed = new Map<string, {path: string; cache: string; timeStamp: number; searchPreview: boolean}>();
+let touchTimer: ReturnType<typeof setTimeout> | undefined;
+export function reportThumbnailAccess(path: string, cache: ImageCache, timeStamp = 0, searchPreview = false) {
+  if (!cache) return;
+  const item = { path, cache, timeStamp, searchPreview };
+  displayed.set(JSON.stringify(item), item);
+  if (displayed.size >= 128) sendAccess();
+  else if (!touchTimer) touchTimer = setTimeout(sendAccess, 1000);
+}
+
+function sendAccess() {
+  clearTimeout(touchTimer);
+  touchTimer = undefined;
+  const items = Array.from(displayed.values());
+  displayed.clear();
+  if (isElectron) window.electron.touchMediaPreviews?.(items);
+  else void authFetch('/api/thumbnails/access', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ items }),
+  }).catch(() => undefined);
+}
 
 export let fetchTagPreview: (tag: string) => Promise<string | null>;
 
@@ -743,11 +767,24 @@ if (isElectron) {
     visual?.abort();
     invoke('cancel-media-query', []).catch(() => undefined);
   };
-  // An AbortSignal can't cross IPC.
-  fetchMediaPreview = (path, cache, timeStamp, _signal, searchPreview) =>
-    searchPreview
-      ? window.electron.fetchMediaPreview(path, cache, timeStamp, true)
-      : window.electron.fetchMediaPreview(path, cache, timeStamp);
+  // An AbortSignal can't cross IPC. Each mounted consumer has its own ID.
+  let nextPreviewId = 0;
+  fetchMediaPreview = async (path, cache, timeStamp, signal, searchPreview) => {
+    if (signal?.aborted) return null;
+    if (!signal || !window.electron.cancelMediaPreview) {
+      return searchPreview
+        ? window.electron.fetchMediaPreview(path, cache, timeStamp, true)
+        : window.electron.fetchMediaPreview(path, cache, timeStamp);
+    }
+    const id = String(++nextPreviewId);
+    const cancel = () => window.electron.cancelMediaPreview(id);
+    signal.addEventListener('abort', cancel, {once: true});
+    try {
+      return await window.electron.fetchMediaPreview(path, cache, timeStamp, !!searchPreview, id);
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  };
   fetchTagPreview = window.electron.fetchTagPreview;
   fetchTagCount = window.electron.fetchTagCount;
   listThumbnails = window.electron.listThumbnails;
@@ -1019,10 +1056,14 @@ if (isElectron) {
     controller?.abort();
   };
 
+  const previews = new PreviewScheduler(10, 3);
   fetchMediaPreview = (path, cache, timeStamp, signal, searchPreview) =>
-    jsonPost('/api/media/preview', {
-      path, cache, timeStamp, searchPreview: searchPreview || undefined,
-    }, signal);
+    previews.request(JSON.stringify([path, cache, timeStamp, !!searchPreview]), signal,
+      (controller, background) => jsonPost(
+        '/api/media/preview' + (background ? '?priority=background' : ''),
+        { path, cache, timeStamp, searchPreview: searchPreview || undefined },
+        controller
+      ));
 
   fetchTagPreview = (tag) =>
     jsonPost('/api/tags/preview', { label: tag });

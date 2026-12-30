@@ -82,18 +82,26 @@ async function createThumbnail(filePath, basePath, cache, timeStamp, sourcePath)
   const thumbnailFileName = createHash(
     filePath + (timeStamp ? timeStamp.toString() : '')
   );
-  let thumbnailFullPath = path.join(thumbnailBasePath, thumbnailFileName);
-
   const fileType = getFileType(filePath);
-  if (fileType === FileTypes.Video) {
-    thumbnailFullPath += '.mp4';
-    await createVideoThumbnail(filePath, thumbnailFullPath, timeStamp, cache);
-  } else if (fileType === FileTypes.Image) {
-    await createImageThumbnail(sourcePath || filePath, thumbnailFullPath, cache);
-  } else {
-    throw new Error('Unsupported file type');
+  const suffix = fileType === FileTypes.Video ? '.mp4' : '';
+  const thumbnailFullPath = path.join(thumbnailBasePath, thumbnailFileName + suffix);
+  // Publish only the completed clip. The viewer may have the old preview
+  // open or another process may be generating the same missing file.
+  const temp = path.join(thumbnailBasePath, '.lowkey-' + crypto.randomUUID() + suffix);
+  try {
+    if (fileType === FileTypes.Video) {
+      await createVideoThumbnail(filePath, temp, timeStamp, cache);
+    } else if (fileType === FileTypes.Image) {
+      await createImageThumbnail(sourcePath || filePath, temp, cache);
+      if (!(await fs.promises.stat(temp)).size) throw new Error('Empty thumbnail');
+    } else {
+      throw new Error('Unsupported file type');
+    }
+    await fs.promises.rename(temp, thumbnailFullPath);
+  } catch (error) {
+    await fs.promises.unlink(temp).catch(() => {});
+    throw error;
   }
-
   return thumbnailFullPath;
 }
 
@@ -120,7 +128,7 @@ async function createImageThumbnail(filePath, thumbnailFullPath, cache) {
     thumbnailFullPath,
   ];
   try {
-    await execFile(ffmpegPath, ffmpegArgs);
+    await execFile(ffmpegPath, ffmpegArgs, { timeout: 60000 });
   } catch (error) {
     try {
       log.error('FFmpeg image thumbnail failed:', filePath);
@@ -144,7 +152,7 @@ async function getVideoMetadata(videoFilePath) {
       '-show_entries',
       'stream=duration:format=duration',
       videoFilePath,
-    ]);
+    ], { timeout: 15000 });
     return JSON.parse(stdout);
   } catch (error) {
     try {
@@ -165,7 +173,7 @@ async function generateVideoThumbnail(
 ) {
   const size = Math.min(448, cacheSizes[cache] || 448);
   const ffmpegArgs = [
-    '-y',
+    '-y', '-nostdin', '-v', 'error', '-threads', '2', '-filter_threads', '1',
     ...(thumbnailTime > 0 ? ['-ss', thumbnailTime.toFixed(3)] : []),
     '-i',
     videoFilePath,
@@ -176,11 +184,16 @@ async function generateVideoThumbnail(
     '-t',
     '4',
     '-an',
+    '-c:v', 'libx264',
+    '-preset', 'veryfast',
+    '-crf', '21',
+    '-threads', '2',
+    '-movflags', '+faststart',
     thumbnailFullPath,
   ];
 
   try {
-    await execFile(ffmpegPath, ffmpegArgs);
+    await execFile(ffmpegPath, ffmpegArgs, { timeout: 60000 });
   } catch (error) {
     try {
       log.error('Error generating video thumbnail:', thumbnailFullPath);

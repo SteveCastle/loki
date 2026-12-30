@@ -289,6 +289,15 @@ func decodeFaceSource(ctx context.Context, db *sql.DB, mediaPath string) (image.
 			return img, nil
 		}
 	}
+	if m := previewManagerFor(db); m != nil {
+		if key, err := previewIdentity(mediaPath, "thumbnail_path_600", 0); err == nil {
+			if entry, ok := m.idx.Lookup(key); ok {
+				if img, err := decodeImageFile(entry.File); err == nil {
+					return img, nil
+				}
+			}
+		}
+	}
 	var thumb sql.NullString
 	if err := db.QueryRow(`SELECT thumbnail_path_600 FROM media WHERE path = ?`, mediaPath).Scan(&thumb); err != nil || !thumb.Valid || thumb.String == "" {
 		return nil, errors.New("media not decodable and no thumbnail available")

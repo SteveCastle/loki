@@ -40,8 +40,8 @@ New video previews are silent MP4s up to four seconds long. The standard and lar
 
 - To upgrade existing clips, select videos or individual moments, open the context palette with Shift + right-click and choose **Regenerate thumbnails**. The server replaces the standard preview and any existing sizes for each selection. Each replacement is checked before the old file is removed. Updated tiles refresh when the task finishes. The job leaves the search index alone.
 - On Windows, choose **Copy thumbnails** and paste into Explorer to collect MP4s. You can select multiple moments from the same video. Paste temporary search previews promptly. Files pasted into a training folder are independent copies.
-- File and saved tag previews stay in their usual folders. New timestamped search results use a separate `search-previews` folder beside the library database. Cleanup removes previews older than 24 hours, then the oldest remaining files over a combined 1 GiB budget. Files under five minutes old are protected. The server checks at startup and hourly. Electron also checks on search preview use at most once an hour per library directory. The limits are approximate between sweeps. Expired previews are generated again on demand.
-- Existing thumbnails remain in place. Earlier searches shared filenames with saved tags, so cleanup leaves those folders alone.
+- A search hit and a saved tag at the same moment can share the same MP4. Saved tags and pins protect it from expiry. By default, cleanup targets search-only previews after 24 hours of inactivity or when the search cache exceeds 1 GiB. See [Thumbnail storage](thumbnail-cache.md) for settings and migration.
+- Existing previews are adopted on demand. The legacy directories remain protected from automatic eviction.
 
 Indexing works on library files. You can pause the job, resume partial work, repeat it to pick up new files, or explicitly rebuild selected tracks. Changing the sampling rate or window replaces the affected track on the next run. Switching frame models retains the previous model's index. Clearing an index is available in Video options and affects only the chosen tracks.
 

@@ -1,60 +1,37 @@
-/**
- * Tests for the dual-pool preview queue in media.ts.
- *
- * We test the queue logic by importing the module and using its internals.
- * Since the queue functions are module-private, we re-implement the core
- * logic in a testable wrapper that mirrors media.ts exactly.
- */
+import { PreviewScheduler } from '../preview-scheduler';
 
-type QueueItem = {
-  run: () => Promise<void>;
-  network: boolean;
-};
-
+// Measure what actually starts in the production scheduler, with separate
+// local and network instances just like the offline generation path.
 function createDualPoolQueue(maxLocal: number, maxNetwork: number) {
-  let activeLocalCount = 0;
-  let activeNetworkCount = 0;
-  const queue: QueueItem[] = [];
+  const local = new PreviewScheduler(maxLocal, maxLocal);
+  const remote = new PreviewScheduler(maxNetwork, maxNetwork);
+  let id = 0;
+  let waiting = 0;
+  let activeLocal = 0;
+  let activeNetwork = 0;
 
-  function drain() {
-    let i = 0;
-    while (i < queue.length) {
-      const item = queue[i];
-      const hasCapacity = item.network
-        ? activeNetworkCount < maxNetwork
-        : activeLocalCount < maxLocal;
-
-      if (hasCapacity) {
-        queue.splice(i, 1);
-        if (item.network) activeNetworkCount++;
-        else activeLocalCount++;
-
-        item.run().finally(() => {
-          if (item.network) activeNetworkCount--;
-          else activeLocalCount--;
-          drain();
-        });
-      } else {
-        i++;
+  function enqueue(network: boolean, fn: () => Promise<void | string>) {
+    const pool = network ? remote : local;
+    waiting++;
+    return pool.request(String(++id), undefined, async () => {
+      waiting--;
+      if (network) activeNetwork++;
+      else activeLocal++;
+      try {
+        const file = await fn();
+        return typeof file === 'string' ? file : null;
+      } finally {
+        if (network) activeNetwork--;
+        else activeLocal--;
       }
-    }
-  }
-
-  function enqueue<T>(network: boolean, fn: () => Promise<T>): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      queue.push({
-        run: () => fn().then(resolve, reject),
-        network,
-      });
-      drain();
     });
   }
 
   return {
     enqueue,
-    getActiveLocal: () => activeLocalCount,
-    getActiveNetwork: () => activeNetworkCount,
-    getQueueLength: () => queue.length,
+    getActiveLocal: () => activeLocal,
+    getActiveNetwork: () => activeNetwork,
+    getQueueLength: () => waiting,
   };
 }
 

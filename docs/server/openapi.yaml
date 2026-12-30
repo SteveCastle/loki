@@ -8213,9 +8213,10 @@ paths:
         instead.
 
 
-        Lookup order: the path recorded in the item's thumbnail column (if the file or object still
-        exists), then for local media the deterministic cache path on disk, then generation
-        (throttled). Results are written back to the item's row.
+        Managed local previews resolve through the shared cache index, then deterministic
+        managed and legacy paths, then a prioritized generation queue. An optional dbPath
+        guards against a library switch. Server-managed previews have their own SQLite
+        index. No library schema migration is required.
 
 
         `cache` that is not a string, or an empty string, returns `null` without doing anything. A
@@ -8249,13 +8250,18 @@ paths:
                     for an explicit match at the beginning. Nonzero requests use a separate
                     cache file and leave the default thumbnail column untouched.
                   default: 0
+                dbPath:
+                  type: string
+                  description: Optional desktop library guard.
+                priority:
+                  type: string
+                  enum: [explicit, background]
                 searchPreview:
                   type: boolean
                   default: false
                   description: >-
-                    Cache a video match locally for up to 24 hours, subject to size limits.
-                    Zero selects the first frame in this mode. Saved tag and file previews
-                    stay separate.
+                    Register a transient search reference. A saved tag at the same time
+                    protects the shared object from expiry. Zero selects the first frame.
             example:
               path: D:/videos/clip.mp4
               cache: thumbnail_path_600
@@ -9159,6 +9165,111 @@ paths:
             text/plain:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/thumbnails/access:
+    get:
+      tags: [Media Library]
+      operationId: getThumbnailCapability
+      summary: Identify the active preview library and cache protocol.
+      x-access: admin
+      responses:
+        '200':
+          description: Returns version 1, dbPath and the local thumbnail root.
+        '503':
+          description: Managed previews are unavailable.
+    post:
+      tags: [Media Library]
+      operationId: touchThumbnails
+      summary: Batch thumbnail access times and notify the server of changed tags.
+      x-access: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dbPath:
+                  type: string
+                tagsChanged:
+                  type: boolean
+                items:
+                  type: array
+                  maxItems: 8192
+                  items:
+                    type: object
+                    required: [path]
+                    properties:
+                      path:
+                        type: string
+                      cache:
+                        $ref: '#/components/schemas/ThumbnailCache'
+                      timeStamp:
+                        type: number
+                        description: Default 0, explicit first frame -1, otherwise seconds.
+                      searchPreview:
+                        type: boolean
+      responses:
+        '200':
+          description: Accesses queued for a batched update.
+        '409':
+          description: The active library changed.
+  /api/thumbnails/cache:
+    get:
+      tags: [Media Library]
+      operationId: getThumbnailStorage
+      summary: Get retention policy, space usage and current maintenance status.
+      x-access: admin
+      responses:
+        '200':
+          description: Returns root, policy, stats, busy and message. Shared files count once in the total.
+        '503':
+          description: Managed previews are unavailable.
+    post:
+      tags: [Media Library]
+      operationId: manageThumbnailStorage
+      summary: Save a complete policy, pin previews or schedule local maintenance.
+      x-access: admin
+      description: >
+        Zero disables an age or size limit. Observation protects general files while
+        search retention stays active. Pin and unpin use the standard profile and
+        distinguish an omitted timestamp from an explicit first frame at zero.
+        Poll GET for completion of asynchronous actions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [save, analyze, clean, clear-search, inventory, reconcile, rebuild, consolidate, pin, unpin]
+                policy:
+                  type: object
+                  example: {automatic: true, observe: true, searchHours: 24, searchMiB: 1024, imageDays: 180, largeDays: 60, videoDays: 180, maxMiB: 0, webpQuality: 85}
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [path]
+                    properties:
+                      path:
+                        type: string
+                      timeStamp:
+                        type: number
+                        minimum: 0
+                      searchPreview:
+                        type: boolean
+      responses:
+        '200':
+          description: Saved settings or changed pin protection.
+        '202':
+          description: Maintenance scheduled.
+        '400':
+          description: Invalid action or policy.
+        '409':
+          description: Maintenance already running.
   /api/thumbnails/regenerate:
     post:
       tags:
@@ -9363,10 +9474,10 @@ paths:
         path, and finally generation (throttled). Generated paths are stored on the item's row.
 
 
-        Local thumbnails are sent with `Cache-Control: public, max-age=86400, immutable` and an
-        `ETag` of `"<file name>-<size>"`; a matching `If-None-Match` answers `304`, and `Range` is
-        supported. Video thumbnails are short `.mp4` clips (`video/mp4`). Image thumbnails are PNG
-        data in extensionless files, so they are labelled `application/octet-stream`.
+        Managed previews use private browser caching. Transient matches are served with
+        no-store. Local video profiles share a four-second H.264 MP4 up to 448 pixels on
+        the long edge across standard and large requests. Photos use WebP or PNG.
+        Existing cache files are adopted on access.
       x-access: read
       parameters:
         - name: path

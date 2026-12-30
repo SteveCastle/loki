@@ -6,7 +6,7 @@ import { GlobalStateContext } from '../../state';
 import { ScaleModeOption, clampVolume } from 'settings';
 import Skeleton, { SkeletonTheme } from 'react-loading-skeleton';
 import type HlsType from 'hls.js';
-import { mediaUrl, hlsUrl, playableVideo, fetchMediaPreview as platformFetchMediaPreview, findSubtitle, searchPreviewUrl } from '../../platform';
+import { mediaUrl, hlsUrl, playableVideo, fetchMediaPreview as platformFetchMediaPreview, findSubtitle, searchPreviewUrl, reportThumbnailAccess } from '../../platform';
 import { toVttString, vttBlobUrl } from './subtitle-loader';
 import { useVisibilityLoader } from '../../hooks/useVisibilityLoader';
 import { estimateFrameRate } from '../../video-frame';
@@ -138,7 +138,7 @@ export function Video({
   const revision = useThumbnailRevision(cache ? path : '') || version;
   const [retryVersion, setRetryVersion] = useState(0);
   const retrying = useRef(false);
-  const previewVersion = isMoment && cache ? Math.max(revision, retryVersion) : revision;
+  const previewVersion = cache ? Math.max(revision, retryVersion) : revision;
   const directUrl = cache && isMoment
     ? searchPreviewUrl?.(path, cache, previewTime, previewVersion)
     : undefined;
@@ -147,6 +147,7 @@ export function Video({
     fetchMediaPreview(path, cache, previewTime, isMoment),
     {
       enabled: shouldLoad && !!cache && !directUrl,
+      staleTime: 30000,
       retry: 3,
       retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 10000),
     }
@@ -891,12 +892,13 @@ export function Video({
       className={`Video ${scaleMode} ${orientation}`}
       onLoadedData={(e) => {
         retrying.current = false;
+        reportThumbnailAccess?.(path, cache, previewTime, isMoment);
         handleLoad && handleLoad(e);
       }}
       onError={(err) => {
         // A temporary file may have expired while this tile was mounted.
         // Resolve it once more and bypass the browser's cached response.
-        if (isMoment && !retrying.current) {
+        if (!retrying.current) {
           retrying.current = true;
           setRetryVersion(Math.max(Date.now(), previewVersion + 1));
           return;
