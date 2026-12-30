@@ -23,10 +23,12 @@ type MomentQuery struct {
 	Refine            bool
 	Limit             int
 	Allowed           func(string) bool
+	frameQuery        []float32
 }
 
 type MomentHit struct {
-	Path                   string
+	Path, Transcript       string
+	Photo                  bool // whole-file hit without a temporal match
 	TimeMS, StartMS, EndMS int64
 	Score                  float32
 	step                   int64
@@ -173,7 +175,7 @@ func topMoments(ctx context.Context, db *sql.DB, model string, motion bool, quer
 			heap.Fix(&h, 0)
 		}
 	}
-	err := media.ScanMoments(ctx, db, model, motion, q.Allowed, func(src media.MomentSource, start, end int64, b []byte) error {
+	err := media.ScanMoments(ctx, db, model, motion, q.Allowed, func(src media.MomentSource, start, end int64, b []byte, excerpt string) error {
 		if len(query) != len(b) {
 			return fmt.Errorf("incompatible %s video index, rebuild it with Video Embedding", model)
 		}
@@ -192,6 +194,15 @@ func topMoments(ctx context.Context, db *sql.DB, model string, motion bool, quer
 			step = int64(1000 / src.FPS)
 		}
 		hit := MomentHit{Path: src.Path, TimeMS: (start + end) / 2, StartMS: start, EndMS: end, Score: dot / float32(math.Sqrt(float64(norm))), step: step}
+		// Cues are independent phrases. Keep their starts even when adjacent
+		// phrases have very similar scores, then apply the usual time grouping.
+		if model == media.TranscriptModel {
+			hit.TimeMS, hit.Transcript = start, excerpt
+			prev = hit
+			push()
+			prev = MomentHit{}
+			return nil
+		}
 		if prev.Path != src.Path || hit.TimeMS-prev.TimeMS > max(2000, step*2) {
 			push()
 			left = -2
@@ -248,7 +259,9 @@ func absMillis(t int64) int64 {
 }
 
 // Reciprocal rank fusion avoids comparing raw cosine values from two
-// unrelated model spaces. Give overlapping clips the matching frame's PTS.
+// unrelated model spaces. Fuse frames with clips first, then fuse that
+// visual ranking with speech. A cue must contain the visual timestamp on
+// the same path. Use its start so playback includes the whole phrase.
 func fuseMoments(frames, clips []MomentHit, limit int) []MomentHit {
 	if len(frames) == 0 {
 		return clips
@@ -266,7 +279,7 @@ func fuseMoments(frames, clips []MomentHit, limit int) []MomentHit {
 		frames[i].Score = rank(i)
 		byTime[key{frames[i].Path, frames[i].TimeMS / 1000}] = i
 	}
-	out := frames
+	out := append(make([]MomentHit, 0, len(frames)+len(clips)), frames...)
 	for i, c := range clips {
 		c.Score = rank(i)
 		best := -1
@@ -279,7 +292,13 @@ func fuseMoments(frames, clips []MomentHit, limit int) []MomentHit {
 			out = append(out, c)
 			continue
 		}
-		if out[best].EndMS == out[best].StartMS {
+		if c.Transcript != "" {
+			// Only the highest ranked overlapping cue contributes to a visual hit.
+			if out[best].Transcript == "" {
+				c.Score += out[best].Score
+				out[best] = c
+			}
+		} else if out[best].EndMS == out[best].StartMS {
 			out[best].Score += c.Score
 			out[best].StartMS, out[best].EndMS = c.StartMS, c.EndMS
 		}
@@ -336,8 +355,16 @@ func refineMoments(ctx context.Context, hits []MomentHit, enc MomentEncoder, que
 	}
 }
 
-func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit, error) {
-	if q.Scope != "both" && q.Scope != "motion" && q.Scope != "frames" {
+func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery) ([]MomentHit, error) {
+	speech := q.Scope == "transcript" || q.Scope == "all"
+	if speech {
+		for _, term := range q.Terms {
+			if term.Kind != "text" || strings.TrimSpace(term.Value) == "" {
+				return nil, errors.New("transcript search requires a text query")
+			}
+		}
+	}
+	if !speech && q.Scope != "both" && q.Scope != "motion" && q.Scope != "frames" {
 		return nil, errors.New("invalid video search scope")
 	}
 	if q.FrameModel == "" {
@@ -349,10 +376,11 @@ func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit,
 	if q.Limit < 1 || len(q.Terms) == 0 {
 		return nil, errors.New("empty video search")
 	}
-	var frames, clips []MomentHit
+	var frames, clips, cues []MomentHit
+	var motionText []float32
 	var available bool
 	for _, motion := range []bool{false, true} {
-		if (motion && q.Scope == "frames") || (!motion && q.Scope == "motion") {
+		if q.Scope == "transcript" || (motion && q.Scope == "frames") || (!motion && q.Scope == "motion") {
 			continue
 		}
 		model := q.FrameModel
@@ -377,7 +405,13 @@ func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit,
 		if err != nil {
 			return nil, err
 		}
-		hits, err := topMoments(ctx, db, model, motion, v, q)
+		if speech && motion {
+			motionText = v
+		}
+		if !motion {
+			q.frameQuery = v
+		}
+		hits, err := topMoments(ctx, db, model, motion, v, *q)
 		if err != nil {
 			return nil, err
 		}
@@ -394,8 +428,32 @@ func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit,
 			frames = hits
 		}
 	}
-	if !available {
+	if speech {
+		var indexed bool
+		if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM video_transcript_state WHERE model=?)", media.TranscriptModel).Scan(&indexed); err != nil {
+			return nil, err
+		}
+		if indexed {
+			available = true
+			// Motion and speech use the same text tower. Encode the prompt just once.
+			var err error
+			if motionText == nil {
+				motionText, err = embedTranscriptQuery(ctx, q.Terms)
+				if err != nil {
+					return nil, err
+				}
+			}
+			cues, err = topMoments(ctx, db, media.TranscriptModel, false, motionText, *q)
+			if err != nil {
+				return nil, err
+			}
+		} else if q.Scope == "transcript" {
+			return nil, errors.New("no indexed transcripts yet. Choose Transcripts under Index videos first")
+		}
+	}
+	if !available && q.Scope != "all" && q.Scope != "both" {
 		return nil, errors.New("no indexed video moments for this model yet. Choose Index videos in the context palette first")
 	}
-	return fuseMoments(frames, clips, q.Limit), nil
+	visual := fuseMoments(frames, clips, q.Limit)
+	return fuseMoments(visual, cues, q.Limit), nil
 }

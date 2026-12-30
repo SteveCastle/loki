@@ -1,16 +1,21 @@
 import { useEffect, useState } from 'react';
 import { mediaServerBase } from '../../platform';
 import { fmtSize } from '../../onboarding/requirements';
+import SearchModeSwitch from '../search-mode-switch';
 import {
   DINO,
   INDEX_OPTIONS_KEY,
+  includesSpeech,
+  momentNames,
+  momentScopes,
   SIGLIP,
   timeLabel,
   type MomentScope,
+  type SearchMode,
+  type VideoScope,
 } from '../../query/moments';
 
 interface IndexOptions {
-  mode: MomentScope;
   model: string;
   fps: number;
   window: number;
@@ -19,6 +24,7 @@ interface IndexOptions {
 interface IndexStatus {
   frames: number;
   clips: number;
+  transcripts: number;
   videos: number;
   bytes: number;
   motionReady: boolean;
@@ -32,8 +38,6 @@ function readOptions(): IndexOptions {
     // Browsing with storage disabled still works.
   }
   return {
-    mode:
-      saved.mode === 'motion' || saved.mode === 'frames' ? saved.mode : 'both',
     model: saved.model === DINO ? DINO : SIGLIP,
     fps: saved.fps && [0.5, 1, 2, 4].includes(saved.fps) ? saved.fps : 1,
     window: saved.window && [2, 4, 8].includes(saved.window) ? saved.window : 4,
@@ -43,9 +47,10 @@ function readOptions(): IndexOptions {
 type Props = {
   authToken: string;
   canIndex: boolean;
+  canVideo: boolean;
   // May need to materialize the exact current search results. Only compute
   // this after the user starts the job, never while opening the palette.
-  target: () => string;
+  target: (videoOnly: boolean) => string;
   reference?: 'video' | 'image';
   momentTime?: number;
   onSearch: (scope: MomentScope, model: string) => void;
@@ -55,6 +60,7 @@ type Props = {
 export default function VideoMoments({
   authToken,
   canIndex,
+  canVideo,
   target,
   reference,
   momentTime,
@@ -67,7 +73,22 @@ export default function VideoMoments({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [overwrite, setOverwrite] = useState(false);
-  const { mode, model, fps, window: seconds } = options;
+  const [generate, setGenerate] = useState(false);
+  const { model, fps, window: seconds } = options;
+  const [requested, setRequested] = useState<SearchMode>('everything');
+  const [custom, setCustom] = useState<VideoScope>('all');
+  const choice = canVideo ? requested : 'photo';
+  const mode = choice === 'video' ? custom : 'all';
+  const speech = choice !== 'photo' && includesSpeech(mode);
+  const frames =
+    choice !== 'photo' &&
+    (mode === 'frames' || mode === 'both' || mode === 'all');
+  const motion =
+    choice !== 'photo' &&
+    (mode === 'motion' || mode === 'both' || mode === 'all');
+  // Combined search uses the same text prompt for speech and visuals.
+  // DINOv2 is image-only and cannot encode that prompt.
+  const frameModel = mode === 'all' ? SIGLIP : model;
   const edit = (patch: Partial<IndexOptions>) => {
     const next = { ...options, ...patch };
     setOptions(next);
@@ -96,25 +117,31 @@ export default function VideoMoments({
   }, [expanded, authToken]);
 
   const submit = async (clear: boolean) => {
-    if (busy) return;
+    if (busy || (clear && choice !== 'video')) return;
     setError('');
     try {
-      const tail = target();
-      if (!tail) throw new Error('No matching videos to index.');
+      const tail = target(choice === 'video');
+      if (!tail) throw new Error('No matching files to index.');
       if (
         clear &&
         !window.confirm(
-          'Remove the selected video embeddings for matching files? The original videos and tags will be kept.'
+          `Clear the ${momentNames[
+            mode
+          ].toLowerCase()} index for matching videos? The videos, transcripts and tags will be kept.`
         )
       )
         return;
       setBusy(true);
       const input = [
-        'video-embed',
-        `--mode=${mode}`,
-        `--model=${model}`,
-        `--fps=${fps}`,
-        `--window=${seconds}`,
+        ...(choice === 'photo'
+          ? ['embed']
+          : [
+              'video-embed',
+              `--mode=${choice === 'everything' ? choice : mode}`,
+            ]),
+        ...(frames ? [`--model=${frameModel}`, `--fps=${fps}`] : []),
+        ...(motion ? [`--window=${seconds}`] : []),
+        ...(speech && generate && !clear ? ['--generate-missing'] : []),
         ...(clear ? ['--clear'] : overwrite ? ['--overwrite'] : []),
         tail,
       ].join(' ');
@@ -144,7 +171,7 @@ export default function VideoMoments({
 
   if (!canIndex && !reference) return null;
   return (
-    <section className="video-moments" aria-label="Video moments">
+    <section className="video-moments" aria-label="Search and indexing">
       {reference && (
         <div className="generate-mode-row">
           <span className="generate-label">Find similar</span>
@@ -152,7 +179,9 @@ export default function VideoMoments({
             <button
               type="button"
               className="mode-opt"
-              onClick={() => onSearch('frames', model)}
+              onClick={() =>
+                onSearch(reference === 'image' ? 'both' : 'frames', model)
+              }
               title={
                 reference === 'video' && momentTime == null
                   ? 'Search using the middle frame'
@@ -160,7 +189,7 @@ export default function VideoMoments({
               }
             >
               {reference === 'image'
-                ? 'Video frames'
+                ? 'Video moments'
                 : momentTime != null
                 ? 'This frame'
                 : 'Middle frame'}
@@ -183,32 +212,63 @@ export default function VideoMoments({
       {canIndex && (
         <>
           <div className="generate-mode-row">
+            <span className="generate-label">Index</span>
+            <SearchModeSwitch
+              index
+              video={canVideo}
+              mode={choice}
+              onChange={(next) => {
+                setRequested(next);
+                setCustom('all');
+                setGenerate(false);
+                setOverwrite(false);
+                setExpanded(false);
+                setError('');
+              }}
+            />
+          </div>
+          {speech && (
+            <label
+              className="capture-language video-transcript-mode"
+              title="Existing transcripts are used automatically. Enable this to transcribe videos without one."
+            >
+              <input
+                type="checkbox"
+                checked={generate}
+                onChange={(e) => setGenerate(e.target.checked)}
+              />
+              Generate missing transcripts
+            </label>
+          )}
+          <div className="generate-mode-row">
             <button
               type="button"
               className="generate-run-btn"
               disabled={busy}
               onClick={() => submit(false)}
-              title="Run Video Embedding on matching videos. Existing work is reused unless you choose to rebuild."
+              title={
+                choice === 'photo'
+                  ? 'Index photos and one thumbnail per video'
+                  : choice === 'video'
+                  ? 'Index matching video moments'
+                  : 'Index photos, video thumbnails, frames, motion and existing speech'
+              }
             >
               {busy
                 ? 'Queuing…'
                 : overwrite
-                ? 'Reindex videos'
-                : 'Index videos'}
+                ? 'Rebuild index'
+                : 'Start indexing'}
             </button>
             <button
               type="button"
               className="video-moments-options"
               aria-expanded={expanded}
               onClick={() => setExpanded(!expanded)}
-              title="Video embedding options and coverage"
+              title="Search index options and coverage"
             >
-              {mode === 'both'
-                ? 'Frames + motion'
-                : mode === 'frames'
-                ? 'Frames'
-                : 'Motion'}{' '}
-              {expanded ? '▴' : '▾'}
+              {expanded ? '▴' : '▾'}{' '}
+              {mode === 'all' ? 'Options' : momentNames[mode]}
             </button>
           </div>
           {expanded && (
@@ -216,25 +276,31 @@ export default function VideoMoments({
               className="video-index-fields"
               onKeyDown={(e) => e.stopPropagation()}
             >
-              <label className="capture-language">
-                <span>Index</span>
-                <select
-                  value={mode}
-                  onChange={(e) =>
-                    edit({ mode: e.target.value as MomentScope })
-                  }
-                >
-                  <option value="both">Frames + motion</option>
-                  <option value="frames">Frames only</option>
-                  <option value="motion">Motion only</option>
-                </select>
-              </label>
-              {mode !== 'motion' && (
+              {choice === 'video' && (
+                <label className="capture-language">
+                  <span>Include</span>
+                  <select
+                    value={mode}
+                    onChange={(e) => {
+                      setGenerate(false);
+                      setCustom(e.target.value as VideoScope);
+                    }}
+                  >
+                    {momentScopes.map((s) => (
+                      <option key={s} value={s}>
+                        {momentNames[s]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {frames && (
                 <>
                   <label className="capture-language">
                     <span>Frame model</span>
                     <select
-                      value={model}
+                      value={frameModel}
+                      disabled={mode === 'all'}
                       onChange={(e) => edit({ model: e.target.value })}
                     >
                       <option value={SIGLIP}>SigLIP 2</option>
@@ -255,7 +321,7 @@ export default function VideoMoments({
                   </label>
                 </>
               )}
-              {mode !== 'frames' && (
+              {motion && (
                 <label className="capture-language">
                   <span>Clipstral</span>
                   <select
@@ -278,28 +344,32 @@ export default function VideoMoments({
                 />
                 Rebuild existing embeddings
               </label>
-              {status && (
+              {status && choice !== 'photo' && (
                 <p>
                   {status.videos.toLocaleString()} videos ·{' '}
                   {status.frames.toLocaleString()} frames ·{' '}
                   {status.clips.toLocaleString()} clips
+                  {' · '}
+                  {(status.transcripts ?? 0).toLocaleString()} transcript cues
                   {status.bytes > 0 && ` · ${fmtSize(status.bytes)}`}
                 </p>
               )}
-              {status?.motionReady === false && mode !== 'frames' && (
+              {status?.motionReady === false && (motion || speech) && (
                 <p>
-                  Motion requires Clipstral on the server. Choose frames only to
-                  use the image model.
+                  Motion and transcript search require Clipstral on the server.
+                  Choose Frames only to use the image model.
                 </p>
               )}
-              <button
-                type="button"
-                className="video-moments-options"
-                disabled={busy}
-                onClick={() => submit(true)}
-              >
-                Clear selected index for matching files…
-              </button>
+              {choice === 'video' && (
+                <button
+                  type="button"
+                  className="video-moments-options"
+                  disabled={busy}
+                  onClick={() => submit(true)}
+                >
+                  Clear video index · {momentNames[mode]}…
+                </button>
+              )}
             </div>
           )}
           {error && <span role="alert">{error}</span>}

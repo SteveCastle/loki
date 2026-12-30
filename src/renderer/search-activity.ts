@@ -8,6 +8,7 @@
 import type { Predicate, Query } from './query/types';
 import { predicateKey } from './query/types';
 import { displayTagLabel } from './tag-display';
+import { searchLabel } from './query/moments';
 
 export const isSearchInFlight = (state: any): boolean =>
   state.matches({ library: 'runningQuery' }) ||
@@ -67,8 +68,8 @@ const describePredicate = (p: Predicate): SearchDescription => {
   if (p.scope) {
     return {
       kind: 'vector',
-      verb: p.scope === 'motion' ? 'Searching video motion' : 'Searching video moments',
-      slowHint: 'Video search scores individual moments. Use library filters to narrow the search.',
+      verb: `Searching ${searchLabel(p).toLowerCase()}`,
+      slowHint: 'Use library filters to narrow the search.',
     };
   }
   switch (p.type) {

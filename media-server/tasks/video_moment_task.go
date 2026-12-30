@@ -22,7 +22,8 @@ import (
 )
 
 var videoEmbedOptions = []TaskOption{
-	{Name: "mode", Label: "Index", Type: "enum", Choices: []string{"both", "frames", "motion"}, Default: "both"},
+	{Name: "mode", Label: "Index", Type: "enum", Choices: []string{"both", "frames", "motion", "transcript", "all", "everything"}, Default: "both", Description: "Both indexes frames and motion. All adds timestamped speech. Everything also indexes photos and representative video frames for ordinary visual search."},
+	{Name: "generate-missing", Label: "Transcribe missing speech locally", Type: "bool", Default: false, Description: "In modes with speech, use Faster-Whisper for videos without transcript metadata or subtitles. Existing text is preserved."},
 	{Name: "model", Label: "Frame model", Type: "enum", Choices: func() []string {
 		var ids []string
 		for _, m := range EmbedModelList() {
@@ -246,7 +247,10 @@ func videoTracks(opts map[string]any) ([]*momentTrack, error) {
 	window := optFloat(opts, "window")
 	model := optString(opts, "model")
 	var tracks []*momentTrack
-	if mode == "frames" || mode == "both" {
+	if mode == "everything" && optBool(opts, "clear") {
+		return nil, errors.New("choose a specific video index to clear. Everything cannot clear photo embeddings")
+	}
+	if mode == "frames" || mode == "both" || mode == "all" || mode == "everything" {
 		if _, ok := EmbedModelByID(model); !ok {
 			return nil, fmt.Errorf("unknown frame model %q", model)
 		}
@@ -255,26 +259,45 @@ func videoTracks(opts map[string]any) ([]*momentTrack, error) {
 		}
 		tracks = append(tracks, &momentTrack{model: model, fps: rate})
 	}
-	if mode == "motion" || mode == "both" {
+	if mode == "motion" || mode == "both" || mode == "all" || mode == "everything" {
 		if !slices.Contains([]float64{2, 4, 8}, window) {
 			return nil, errors.New("video-embed: window must be 2, 4 or 8 seconds")
 		}
 		tracks = append(tracks, &momentTrack{model: MomentMotionModel, window: int64(window) * 1000})
 	}
-	if len(tracks) == 0 {
+	if len(tracks) == 0 && mode != "transcript" {
 		return nil, fmt.Errorf("unknown video-embed mode %q", mode)
 	}
 	return tracks, nil
 }
 
-// Both indexes share one decode pass, even when loading a partially indexed
-// video. Rewind to a whole grid boundary to preserve sampling after a seek.
-func indexMomentStreams(ctx context.Context, db *sql.DB, local string, writers []*momentWriter, logf func(string)) error {
-	path, cleanup, err := localizeItem(ctx, local)
+// Everything shares one resolved selection, one pause/cancel handle and one
+// download per visual input. Use the existing embed op so ordinary search
+// gets the same representative frame, active-index update and stats.
+func indexMomentFile(ctx context.Context, db *sql.DB, path string, photo *ItemProcessor, writers []*momentWriter, logf func(string)) (bool, error) {
+	local, cleanup, err := localizeItem(ctx, path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer cleanup()
+	changed := false
+	if photo != nil {
+		var c *ItemCommit
+		c, err = photo.Process(ctx, path, local)
+		if err == nil && c != nil {
+			err = retryLocked(ctx, c.Commit)
+			changed = err == nil
+		}
+	}
+	if len(writers) > 0 && ctx.Err() == nil {
+		err = errors.Join(err, indexMomentStreams(ctx, db, local, writers, logf))
+	}
+	return changed, err
+}
+
+// Both indexes share one decode pass, even when loading a partially indexed
+// video. Rewind to a whole grid boundary to preserve sampling after a seek.
+func indexMomentStreams(ctx context.Context, db *sql.DB, path string, writers []*momentWriter, logf func(string)) error {
 	var still *momentWriter
 	var motion *motionBuffer
 	var hz float64
@@ -314,7 +337,7 @@ func indexMomentStreams(ctx context.Context, db *sql.DB, local string, writers [
 	// A frame-only pass adds scene cuts. A shared decode keeps uniform
 	// sampling for the temporal encoder and subsamples the stills below.
 	cuts := motion == nil
-	err = decodeMomentStream(ctx, ffmpeg, path, start, 0, hz, cuts, func(ms int64, jpeg []byte) error {
+	err := decodeMomentStream(ctx, ffmpeg, path, start, 0, hz, cuts, func(ms int64, jpeg []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -330,7 +353,7 @@ func indexMomentStreams(ctx context.Context, db *sql.DB, local string, writers [
 			}
 		}
 		if time.Since(lastLog) >= 10*time.Second {
-			progress := fmt.Sprintf("%s at %.1fs", filepath.Base(local), float64(ms)/1000)
+			progress := fmt.Sprintf("%s at %.1fs", filepath.Base(path), float64(ms)/1000)
 			if duration > 0 {
 				progress += fmt.Sprintf(" of %.1fs (%.0f%%)", float64(duration)/1000, 100*float64(ms)/float64(duration))
 			}
@@ -390,14 +413,29 @@ func videoEmbedTask(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mutex) error {
 	if err != nil {
 		return fail(err)
 	}
-	paths := slices.DeleteFunc(res.Paths, func(p string) bool { return !mediaext.IsVideo(p) })
+	mode := optString(opts, "mode")
+	withPhotos := mode == "everything"
+	paths := slices.DeleteFunc(res.Paths, func(p string) bool { return !mediaext.IsVideo(p) && !(withPhotos && mediaext.IsImage(p)) })
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
 	q.SetJobItems(j.ID, paths)
 	n := len(paths)
 	clearOnly := optBool(opts, "clear")
 	overwrite := optBool(opts, "overwrite")
-	logf(fmt.Sprintf("Video Embedding: %d unique video(s), mode=%s model=%s fps=%g window=%gs overwrite=%t clear=%t",
+	withSpeech := mode == "transcript" || mode == "all" || withPhotos
+	var photoOp *ItemProcessor
+	var photoLoadErr error
+	defer func() {
+		if photoOp != nil && photoOp.Close != nil {
+			photoOp.Close()
+		}
+	}()
+	speech := transcriptIndexer{q: q, jobID: j.ID, embed: embedTranscript, logf: logf}
+	if withSpeech && !clearOnly && optBool(opts, "generate-missing") {
+		speech.generate = speech.generateLocal
+		logf("Local transcription enabled for videos with no existing transcript.")
+	}
+	logf(fmt.Sprintf("Video Embedding: %d unique file(s), mode=%s model=%s fps=%g window=%gs overwrite=%t clear=%t",
 		n, optString(opts, "mode"), optString(opts, "model"), optFloat(opts, "fps"), optFloat(opts, "window"), overwrite, clearOnly))
 	// Overwrite otherwise destroys the checkpoint of a preemptively paused
 	// item. Ordinary resumptions recheck the index itself for every source.
@@ -416,7 +454,29 @@ func videoEmbedTask(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mutex) error {
 		path := paths[i]
 		var writers []*momentWriter
 		var itemErr error
-		for _, t := range tracks {
+		var photo *ItemProcessor
+		if withPhotos && photoLoadErr == nil {
+			var indexed bool
+			err := q.Db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM media_embedding WHERE media_path=? AND model=?) FROM media WHERE path=?", path, optString(opts, "model"), path).Scan(&indexed)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				logf("Skipped file outside the library: " + path)
+			case err != nil:
+				itemErr = err
+			case !indexed || overwrite:
+				if photoOp == nil {
+					photoOp, photoLoadErr = prepareEmbedOp(&ItemRun{Job: j, Queue: q, Opts: opts, Workers: 1, Background: true})
+					itemErr = photoLoadErr
+				}
+				photo = photoOp
+			}
+		}
+		isVideo := mediaext.IsVideo(path)
+		fileTracks := tracks
+		if !isVideo {
+			fileTracks = nil
+		}
+		for _, t := range fileTracks {
 			if clearOnly {
 				err := retryLocked(ctx, func() error { return media.ClearMoments(ctx, q.Db, path, t.model) })
 				if err != nil {
@@ -463,10 +523,17 @@ func videoEmbedTask(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mutex) error {
 			}
 			writers = append(writers, w)
 		}
-		if len(writers) > 0 {
-			if err := indexMomentStreams(ctx, q.Db, path, writers, logf); err != nil {
-				itemErr = errors.Join(itemErr, err)
-			}
+		var photoChanged bool
+		if photo != nil || len(writers) > 0 {
+			var indexErr error
+			photoChanged, indexErr = indexMomentFile(ctx, q.Db, path, photo, writers, logf)
+			itemErr = errors.Join(itemErr, indexErr)
+		}
+		var speechChanged bool
+		if withSpeech && isVideo && ctx.Err() == nil {
+			var speechErr error
+			speechChanged, speechErr = speech.index(ctx, path, overwrite, clearOnly)
+			itemErr = errors.Join(itemErr, speechErr)
 		}
 		if ctx.Err() != nil {
 			return fail(ctx.Err())
@@ -478,14 +545,14 @@ func videoEmbedTask(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mutex) error {
 			if firstErr == nil {
 				firstErr = itemErr
 			}
-		case len(writers) > 0 || clearOnly:
+		case len(writers) > 0 || clearOnly || speechChanged || photoChanged:
 			processed++
 			_ = q.RegisterOutputFile(j.ID, path)
 		default:
 			skipped++
 		}
 		_ = q.SetJobProgress(j.ID, i+1, n)
-		if !slices.ContainsFunc(tracks, func(t *momentTrack) bool { return t.loadErr == nil }) {
+		if !withSpeech && !slices.ContainsFunc(tracks, func(t *momentTrack) bool { return t.loadErr == nil }) {
 			break
 		}
 	}

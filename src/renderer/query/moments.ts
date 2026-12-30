@@ -4,11 +4,36 @@ export const SIGLIP = 'siglip2-base-patch16-224';
 export const DINO = 'dinov2-base';
 export const INDEX_OPTIONS_KEY = 'loki.video.indexOptions';
 export type MomentScope = NonNullable<Predicate['scope']>;
+export type VideoScope = Exclude<MomentScope, 'everything'>;
+export type SearchMode = 'everything' | 'photo' | 'video';
 export const momentNames = {
-  frames: 'Video frames',
-  motion: 'Video motion',
-  both: 'Video moments',
+  all: 'Visuals + speech',
+  both: 'Visuals only',
+  transcript: 'Speech only',
+  frames: 'Frames only',
+  motion: 'Motion only',
 };
+export const momentScopes = Object.keys(momentNames) as VideoScope[];
+
+export function includesSpeech(scope?: MomentScope) {
+  return scope === 'transcript' || scope === 'all';
+}
+
+export function textOnly(p: Predicate) {
+  return p.type === 'visual' && !p.nodes?.some((n) => n.kind !== 'text');
+}
+
+export function videoDefault(p?: Predicate): VideoScope {
+  return !p || textOnly(p) ? 'all' : 'both';
+}
+
+export function searchLabel(p: Predicate) {
+  if (!p.scope) return 'Photo';
+  if (p.scope === 'everything') return 'Everything';
+  return p.scope === videoDefault(p)
+    ? 'Video'
+    : `Video · ${momentNames[p.scope]}`;
+}
 
 export function isMomentSource(p: Predicate) {
   return p.type === 'similar' || p.type === 'clip' || p.type === 'visual';
@@ -44,7 +69,7 @@ export function changeMomentScope(
     if (p !== source && !p.scope) return p;
     const next = { ...p };
     if (p === source && scope) {
-      next.scope = scope;
+      next.scope = includesSpeech(scope) && !textOnly(p) ? 'both' : scope;
       next.frameModel = hasText(p)
         ? SIGLIP
         : frameModel ?? preferredFrameModel();

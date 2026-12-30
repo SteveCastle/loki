@@ -1,4 +1,4 @@
-import { exec, execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
@@ -39,22 +39,32 @@ export function writeFilePaths(filePaths: string[]): void {
  * Sets files to clipboard in a format that Windows Explorer can paste.
  */
 function writeFilePathsWindows(filePaths: string[]): void {
-  // Normalize paths to Windows format
-  const normalizedPaths = filePaths.map((p) => path.resolve(p));
-
-  // Build PowerShell script that uses System.Windows.Forms.Clipboard
-  // Use semicolons for statement separation to work as single-line command
-  const pathsArray = normalizedPaths
-    .map((p) => `'${p.replace(/'/g, "''")}'`)
-    .join(',');
-
-  // Single-line PowerShell script with semicolon separators
-  const psScript = `Add-Type -AssemblyName System.Windows.Forms; $files = New-Object System.Collections.Specialized.StringCollection; @(${pathsArray}) | ForEach-Object { $files.Add($_) | Out-Null }; [System.Windows.Forms.Clipboard]::SetFileDropList($files)`;
+  // Never send filenames through cmd.exe or PowerShell's command parser.
+  // NUL is forbidden in Windows paths, so it unambiguously separates entries
+  // on stdin even when a selection exceeds the process command-line limit.
+  const paths = filePaths.map((file) => {
+    if (file.includes('\0')) throw new Error('Invalid file path');
+    return path.win32.resolve(file);
+  });
+  const psScript = `
+    $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName System.Windows.Forms
+    $reader = [System.IO.StreamReader]::new([Console]::OpenStandardInput(), [System.Text.Encoding]::UTF8)
+    $files = [System.Collections.Specialized.StringCollection]::new()
+    $files.AddRange($reader.ReadToEnd().Split([char]0))
+    [System.Windows.Forms.Clipboard]::SetFileDropList($files)
+  `;
 
   try {
-    execSync(`powershell -NoProfile -NonInteractive -Command "${psScript}"`, {
-      windowsHide: true,
-    });
+    execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-STA', '-Command', psScript],
+      {
+        input: Buffer.from(paths.join('\0'), 'utf8'),
+        shell: false,
+        windowsHide: true,
+      }
+    );
   } catch (error) {
     console.error('Failed to copy files to clipboard on Windows:', error);
     throw error;

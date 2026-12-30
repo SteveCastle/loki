@@ -46,7 +46,7 @@ import {
   libraryWithPaths,
   libraryWithout,
 } from './library-cursor';
-import { extendSelection } from './context-selection';
+import { extendSelection, previewKey, previewSource } from './context-selection';
 import { movedPath, moveRange } from './media-path';
 import filter, { passesTypeFilter } from './filter';
 import { appendUnique } from './scan-index';
@@ -74,6 +74,8 @@ export type Item = {
   timeStamp?: number;
   momentStart?: number;
   momentEnd?: number;
+  momentTranscript?: string;
+  photoFallback?: boolean;
   elo?: number | null;
   // Battles fought (from the battle log); drives anchor selection in
   // battle-mode pairing. NULL/undefined on legacy rows and fs loads.
@@ -195,6 +197,7 @@ type LibraryState = {
     // on — the range anchor — or null when opened off the list (detail view,
     // library background, tag/category).
     selection: string[];
+    previewSelection?: string[];
     anchorIdx: number | null;
   };
   // jobs: removed - now handled by external job runner service
@@ -1482,6 +1485,9 @@ export const libraryMachine = createMachine(
                   // A fresh open starts a fresh selection: the clicked file
                   // when there is one, seeded as the range anchor.
                   selection: target.type === 'file' ? [target.path] : [],
+                  previewSelection: target.type === 'file'
+                    ? [previewKey(target.path, target.momentTime)]
+                    : [],
                   anchorIdx: typeof event.idx === 'number' ? event.idx : null,
                 };
               },
@@ -1510,16 +1516,21 @@ export const libraryMachine = createMachine(
                   context.settings.filters,
                   context.settings.sortBy
                 );
-                return {
-                  ...cp,
-                  selection: extendSelection(
-                    cp.selection ?? [],
+                const previewSelection = extendSelection(
+                    cp.previewSelection ?? cp.selection ?? [],
                     event.mode === 'range' ? 'range' : 'single',
                     cp.anchorIdx ?? null,
                     event.idx,
                     event.path,
-                    items
-                  ),
+                    items,
+                    true
+                );
+                return {
+                  ...cp,
+                  previewSelection,
+                  selection: Array.from(new Set(previewSelection.map((key) =>
+                    previewSource(key).path
+                  ))),
                 };
               },
             }),

@@ -37,6 +37,27 @@ func initMomentSchema(db *sql.DB) error {
  END;
  CREATE TRIGGER IF NOT EXISTS video_media_remove AFTER DELETE ON media BEGIN
    DELETE FROM video_index_state WHERE media_path=OLD.path;
+ END;
+ CREATE TABLE IF NOT EXISTS video_transcript_state (
+   id INTEGER PRIMARY KEY AUTOINCREMENT,
+   media_path TEXT NOT NULL UNIQUE, model TEXT NOT NULL, digest BLOB NOT NULL,
+   mtime INTEGER NOT NULL, size INTEGER NOT NULL,
+   dim INTEGER NOT NULL, samples INTEGER NOT NULL
+ );
+ CREATE TABLE IF NOT EXISTS video_transcript_embedding (
+   source INTEGER NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
+   excerpt TEXT NOT NULL, vector BLOB NOT NULL,
+   PRIMARY KEY(source,start_ms)
+ ) WITHOUT ROWID;
+ CREATE TRIGGER IF NOT EXISTS video_transcript_remove AFTER DELETE ON video_transcript_state BEGIN
+   DELETE FROM video_transcript_embedding WHERE source=OLD.id;
+ END;
+ CREATE TRIGGER IF NOT EXISTS video_transcript_media_remove AFTER DELETE ON media BEGIN
+   DELETE FROM video_transcript_state WHERE media_path=OLD.path;
+ END;
+ CREATE TRIGGER IF NOT EXISTS video_transcript_changed AFTER UPDATE OF transcript ON media
+ WHEN NEW.transcript IS NOT OLD.transcript BEGIN
+   DELETE FROM video_transcript_state WHERE media_path=OLD.path;
  END;`)
 	return err
 }
@@ -157,10 +178,20 @@ type MomentSource struct {
 
 // Scan in temporal order with bounded memory. Filter at the source level so
 // restrictive library filters can skip entire ranges of the vector index.
-func ScanMoments(ctx context.Context, db *sql.DB, model string, motion bool, allowed func(string) bool, visit func(MomentSource, int64, int64, []byte) error) error {
-	rows, err := db.QueryContext(ctx, `SELECT s.id,s.media_path,s.fps,s.window_ms FROM video_index_state s
+func ScanMoments(ctx context.Context, db *sql.DB, model string, motion bool, allowed func(string) bool, visit func(MomentSource, int64, int64, []byte, string) error) error {
+	sourcesSQL := `SELECT s.id,s.media_path,s.fps,s.window_ms FROM video_index_state s
   JOIN media m ON m.path=s.media_path WHERE s.model=? AND (s.window_ms>0)=? AND s.samples>0
-  AND s.mtime=coalesce(m.mtime,0) AND s.size=coalesce(m.size,0) ORDER BY s.id`, model, motion)
+  AND s.mtime=coalesce(m.mtime,0) AND s.size=coalesce(m.size,0) ORDER BY s.id`
+	args := []any{model, motion}
+	samplesSQL := "SELECT start_ms,end_ms,vector FROM " + momentTable(motion) + " WHERE source=? ORDER BY start_ms"
+	if model == TranscriptModel {
+		sourcesSQL = `SELECT s.id,s.media_path,0,0 FROM video_transcript_state s
+   JOIN media m ON m.path=s.media_path WHERE s.model=? AND s.mtime=coalesce(m.mtime,0)
+   AND s.size=coalesce(m.size,0) ORDER BY s.id`
+		samplesSQL = "SELECT start_ms,end_ms,vector,excerpt FROM video_transcript_embedding WHERE source=? ORDER BY start_ms"
+		args = []any{model}
+	}
+	rows, err := db.QueryContext(ctx, sourcesSQL, args...)
 	if err != nil {
 		return err
 	}
@@ -182,7 +213,7 @@ func ScanMoments(ctx context.Context, db *sql.DB, model string, motion bool, all
 	if len(sources) == 0 {
 		return nil
 	}
-	stmt, err := db.PrepareContext(ctx, "SELECT start_ms,end_ms,vector FROM "+momentTable(motion)+" WHERE source=? ORDER BY start_ms")
+	stmt, err := db.PrepareContext(ctx, samplesSQL)
 	if err != nil {
 		return err
 	}
@@ -195,11 +226,17 @@ func ScanMoments(ctx context.Context, db *sql.DB, model string, motion bool, all
 		for rows.Next() {
 			var start, end int64
 			var blob sql.RawBytes
-			if err := rows.Scan(&start, &end, &blob); err != nil {
+			var excerpt string
+			if model == TranscriptModel {
+				err = rows.Scan(&start, &end, &blob, &excerpt)
+			} else {
+				err = rows.Scan(&start, &end, &blob)
+			}
+			if err != nil {
 				rows.Close()
 				return err
 			}
-			if err := visit(s, start, end, blob); err != nil {
+			if err := visit(s, start, end, blob, excerpt); err != nil {
 				rows.Close()
 				return err
 			}

@@ -29,6 +29,8 @@ func TestVideoEmbedOptions(t *testing.T) {
 		n    int
 	}{
 		{nil, 2},
+		{[]string{"--mode=everything"}, 2},
+		{[]string{"--mode=everything", "--clear"}, 0},
 		{[]string{"--mode=motion", "--window=8"}, 1},
 		{[]string{"--mode", "frames", "--model=dinov2-base", "--fps=0.5"}, 1},
 		{[]string{"--mode=unknown"}, 0},
@@ -231,6 +233,32 @@ func TestVideoEmbedSelection(t *testing.T) {
 	}
 }
 
+func TestEverythingTaskSelection(t *testing.T) {
+	db := newMomentTestDB(t)
+	dir := t.TempDir()
+	image := filepath.Join(dir, "chosen.jpg")
+	for _, name := range []string{"chosen.jpg", "chosen.mp3", "another.mp4", "another.jpg"} {
+		if _, err := db.Exec("INSERT INTO media(path) VALUES (?)", filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := media.UpsertEmbedding(db, image, "dinov2-base", []float32{1}, 0); err != nil {
+		t.Fatal(err)
+	}
+	query := "--query64=" + base64.StdEncoding.EncodeToString([]byte(`path:"*chosen.*"`))
+	q, j := newItemOpsJob(t, db, "video-embed", []string{"--mode=everything", "--model=dinov2-base"}, query)
+	defer q.Close()
+	if err := videoEmbedTask(j, q, nil); err != nil {
+		t.Fatal(err)
+	}
+	if job := q.GetJob(j.ID); job.ProgressTotal != 1 || job.ProgressDone != 1 {
+		t.Fatal("expected only the matching photo")
+	}
+	if ok, err := media.HasEmbedding(db, image, "dinov2-base"); err != nil || !ok {
+		t.Fatal("lost photo embedding")
+	}
+}
+
 // Opt in with LOWKEY_MOMENT_SMOKE=1 and compile the test binary next to
 // media-server/bin. Use installed encoders but never open a real library.
 func TestVideoEmbedInstalled(t *testing.T) {
@@ -248,13 +276,27 @@ func TestVideoEmbedInstalled(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("create source: %v %s", err, out)
 	}
-	if _, err := db.Exec("INSERT INTO media(path) VALUES (?)", path); err != nil {
+	photo := filepath.Join(filepath.Dir(path), "still.jpg")
+	if err := runFFmpegSingleFrame(ctx, path, photo, 1); err != nil {
 		t.Fatal(err)
 	}
-	q, j := newItemOpsJob(t, db, "video-embed", []string{"--mode=both"}, path)
+	if err := os.WriteFile(path+".vtt", []byte(testMomentVTT), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO media(path) VALUES (?), (?), (?)", path, photo, filepath.Join(filepath.Dir(path), "other.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	q, j := newItemOpsJob(t, db, "video-embed", []string{"--mode=everything"}, path+"\n"+photo+"\n"+path)
 	defer q.Close()
 	if err := videoEmbedTask(j, q, nil); err != nil {
 		t.Fatal(err)
+	}
+	rows, err := media.LoadAllEmbeddings(db, DefaultEmbedModelID)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("ordinary search: %d rows, %v", len(rows), err)
+	}
+	if ok, err := media.TranscriptIndexed(ctx, db, path, testMomentVTT); err != nil || !ok {
+		t.Fatalf("speech index: %v %v", ok, err)
 	}
 	for model, want := range map[string]int{DefaultEmbedModelID: 6, MomentMotionModel: 2} {
 		var n int

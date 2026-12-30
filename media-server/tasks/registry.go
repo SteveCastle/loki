@@ -62,7 +62,7 @@ func init() {
 	RegisterTaskIO("thumbnail-cleanup", "Clean Up Orphaned Thumbnails", taskIO(CatLibrary, nil), thumbnailCleanupOptions, thumbnailCleanupTask)
 	RegisterTaskIO("autotag", "Auto Tag (ONNX)", libraryIO(PortMedia), itemOpTaskOptions("autotag"), makeItemOpTaskFn("autotag"))
 	RegisterTaskIO("embed", "Visual Embedding (ONNX)", libraryIO(PortMedia), itemOpTaskOptions("embed"), makeItemOpTaskFn("embed"))
-	RegisterTaskIO("video-embed", "Video Embedding", libraryIO(PortVideo), videoEmbedOptions, videoEmbedTask)
+	RegisterTaskIO("video-embed", "Video Embedding", libraryIO(PortMedia, PortVideo, PortImage), videoEmbedOptions, videoEmbedTask)
 	RegisterTaskIO("describe", "Generate Descriptions", libraryIO(PortMedia), itemOpTaskOptions("describe"), makeItemOpTaskFn("describe"))
 	RegisterTaskIO(textCaptureOp, "Capture Text (transcribe and translate image text)", libraryIO(PortImage), itemOpTaskOptions(textCaptureOp), makeItemOpTaskFn(textCaptureOp))
 	RegisterTaskIO("transcribe", "Generate Transcripts", libraryIO(PortMedia, PortVideo, PortAudio), itemOpTaskOptions("transcribe"), makeItemOpTaskFn("transcribe"))

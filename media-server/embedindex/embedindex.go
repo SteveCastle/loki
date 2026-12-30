@@ -106,6 +106,9 @@ type VectorIndex interface {
 	// SearchScored is SearchFiltered with an explicit scoring mode; pass
 	// ScorePlain for cross-modal (text) queries.
 	SearchScored(query []float32, k int, allow map[string]struct{}, s Scoring) []SearchHit
+	// SearchWhere applies a path predicate before ranking, without a second
+	// copy of the library's paths or an arbitrary overfetch limit.
+	SearchWhere(query []float32, k int, keep func(string) bool, s Scoring) []SearchHit
 	// SearchShared ranks candidates by similarity to ALL of the spec's
 	// positive examples at once (see embedvec.SharedQuery) instead of to
 	// their average, restricted to allow when non-nil.
@@ -313,6 +316,20 @@ func (x *exactIndex) Search(query []float32, k int) []SearchHit {
 // O(|allow|·dim) rather than O(N·dim).
 func (x *exactIndex) SearchFiltered(query []float32, k int, allow map[string]struct{}) []SearchHit {
 	return x.SearchScored(query, k, allow, ScoreDefault)
+}
+
+func (x *exactIndex) SearchWhere(query []float32, k int, keep func(string) bool, s Scoring) []SearchHit {
+	x.maybeRecenter()
+	var slots []int
+	for i, path := range x.paths {
+		if keep(path) {
+			slots = append(slots, i)
+		}
+	}
+	if len(slots) == 0 {
+		return nil
+	}
+	return x.scanTopK(slots, k, x.singleScorer(query, s))
 }
 
 func (x *exactIndex) SearchScored(query []float32, k int, allow map[string]struct{}, s Scoring) []SearchHit {

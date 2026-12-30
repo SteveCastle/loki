@@ -266,14 +266,26 @@ describe('context palette scope toggle', () => {
     mockContext.contextPalette.selection = [FILE, path, path];
     renderPalette();
     await act(async () => {
-      fireEvent.click(screen.getByText('Index videos'));
+      fireEvent.click(screen.getByText('Start indexing'));
     });
     const input = lastJobInput();
-    expect(input).toMatch(/^video-embed --mode=both /);
-    expect(input.split('"')).toEqual([expect.any(String), path, '']);
+    expect(input).toMatch(/^video-embed --mode=everything /);
+    expect(input.split('"')).toEqual([expect.any(String), `${FILE}\n${path}`, '']);
+    expect(input).not.toContain('--generate-missing');
+    fireEvent.click(screen.getByRole('button', { name: 'Photo' }));
+    await act(async () => {
+      fireEvent.click(screen.getByText('Start indexing'));
+    });
+    expect(lastJobInput()).toBe(`embed "${FILE}\n${path}"`);
+    fireEvent.click(screen.getByRole('button', { name: 'Video' }));
+    await act(async () => {
+      fireEvent.click(screen.getByText('Start indexing'));
+    });
+    expect(lastJobInput()).toMatch(/^video-embed --mode=all /);
+    expect(lastJobInput().split('"')).toEqual([expect.any(String), path, '']);
     fireEvent.click(screen.getByText('Entire library'));
     await act(async () => {
-      fireEvent.click(screen.getByText('Index videos'));
+      fireEvent.click(screen.getByText('Start indexing'));
     });
     expect(decodeQuery64(lastJobInput())).toBe('tag:"cats"');
   });
@@ -292,7 +304,7 @@ describe('context palette scope toggle', () => {
     });
     fireEvent.click(screen.getByText('Entire library'));
     await act(async () => {
-      fireEvent.click(screen.getByText('Index videos'));
+      fireEvent.click(screen.getByText('Start indexing'));
     });
     expect(lastJobInput().split('"')).toEqual([expect.any(String), path, '']);
     expect(lastJobInput()).not.toContain('--query64');
@@ -302,19 +314,48 @@ describe('context palette scope toggle', () => {
     mockContext.contextPalette.target = { type: 'tag', tag: 'cats' };
     mockContext.contextPalette.selection = [];
     renderPalette();
+    fireEvent.click(screen.getByRole('button', { name: 'Video' }));
     await act(async () => {
-      fireEvent.click(screen.getByTitle('Video embedding options and coverage'));
+      fireEvent.click(screen.getByTitle('Search index options and coverage'));
     });
-    fireEvent.change(screen.getByLabelText('Index'), { target: { value: 'frames' } });
+    fireEvent.change(screen.getByLabelText('Include'), { target: { value: 'frames' } });
     fireEvent.change(screen.getByLabelText('Frame model'), { target: { value: 'dinov2-base' } });
     fireEvent.change(screen.getByLabelText('Sample rate'), { target: { value: '2' } });
     fireEvent.click(screen.getByLabelText('Rebuild existing embeddings'));
     await act(async () => {
-      fireEvent.click(screen.getByText('Reindex videos'));
+      fireEvent.click(screen.getByText('Rebuild index'));
     });
     expect(lastJobInput()).toContain('--mode=frames --model=dinov2-base --fps=2');
     expect(lastJobInput()).toContain('--overwrite --query64=');
     expect(decodeQuery64(lastJobInput())).toBe('tag:"cats"');
+  });
+
+  it.each(['transcript', 'all', 'everything'])('only generates missing transcripts by request in %s mode', async (mode) => {
+    mockContext.contextPalette.target = { type: 'tag', tag: 'cats' };
+    mockContext.contextPalette.selection = [];
+    renderPalette();
+    if (mode !== 'everything') fireEvent.click(screen.getByRole('button', { name: 'Video' }));
+    await act(async () => {
+      fireEvent.click(screen.getByTitle('Search index options and coverage'));
+    });
+    if (mode !== 'everything') {
+      fireEvent.change(screen.getByLabelText('Include'), { target: { value: mode } });
+    } else {
+      expect(screen.queryByText(/Clear video index/)).toBeNull();
+    }
+    const index = async () => act(async () => {
+      fireEvent.click(screen.getByText('Start indexing'));
+    });
+    await index();
+    expect(lastJobInput()).toContain(`--mode=${mode} `);
+    expect(lastJobInput()).not.toContain('--generate-missing');
+    expect(decodeQuery64(lastJobInput())).toBe('tag:"cats"');
+    fireEvent.click(screen.getByLabelText('Generate missing transcripts'));
+    await index();
+    expect(lastJobInput()).toContain('--generate-missing');
+    fireEvent.click(screen.getByRole('button', { name: 'Photo' }));
+    await index();
+    expect(lastJobInput()).not.toContain('--generate-missing');
   });
 
   it('is not offered when no job can be launched (signed out)', () => {

@@ -1753,10 +1753,13 @@ components:
             are skipped.
         scope:
           type: string
-          enum: [frames, motion, both]
+          enum: [everything, frames, motion, both, transcript, all]
           description: >-
-            Search indexed video moments with one similar, clip or visual predicate.
-            Omit for ordinary whole-file search. Scoped queries support weighted blends.
+            Omit for Photo (whole files, including video thumbnails). Everything
+            combines photos with video moments. For Video, both searches frames
+            and motion, all adds speech, and transcript searches speech alone.
+            The latter two require text-only terms. Everything includes speech
+            for text-only queries. Scoped queries support weighted blends.
         frameModel:
           type: string
           enum: [siglip2-base-patch16-224, dinov2-base]
@@ -1856,6 +1859,12 @@ components:
         timeStamp:
           type: number
           description: Playback time in seconds for the matching moment or driving tag assignment.
+        photoFallback:
+          type: boolean
+          description: A whole-video thumbnail match without a matched timestamp.
+        momentTranscript:
+          type: string
+          description: Text of the matching spoken cue, when available.
         momentStart:
           type: number
           description: Start of a video match in seconds. Zero is a valid match.
@@ -7451,11 +7460,16 @@ paths:
       description: >-
         Use POST /create with input `video-embed --mode=both --fps=1 --window=4 "D:/Videos/a.mp4"`
         to index a library video. The last token may also be a quoted newline-separated
-        selection or --query64= followed by a base64 task query. The modes are frames,
-        motion and both. Choose a frame encoder with --model, a frame rate of 0.5, 1, 2 or 4
+        selection or --query64= followed by a base64 task query. Modes include frames,
+        motion, both (frames and motion), transcript, all (both plus speech), and
+        everything (photo embeddings plus all video tracks). Speech uses existing timed
+        captions unless --generate-missing is set, which enables local Faster-Whisper
+        for missing transcripts. Existing untimed text is preserved and skipped.
+        Choose a frame encoder with --model, a frame rate of 0.5, 1, 2 or 4
         with --fps and a clip duration of 2, 4 or 8 seconds with --window.
         Rerunning resumes partial work and skips unchanged videos. Use --overwrite
-        for a rebuild or --clear to remove selected vectors for the matching videos.
+        for a rebuild or --clear to remove selected video vectors for the matching
+        videos. Clear is unavailable in everything mode.
       responses:
         '200':
           description: Counts across models, including committed samples from jobs in progress.
@@ -7463,12 +7477,15 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [frames, clips, videos, bytes, motionReady]
+                required: [frames, clips, transcripts, videos, bytes, motionReady]
                 properties:
                   frames:
                     type: integer
                   clips:
                     type: integer
+                  transcripts:
+                    type: integer
+                    description: Number of indexed speech cues.
                   videos:
                     type: integer
                   bytes:
@@ -7513,8 +7530,11 @@ paths:
 
 
         One visual predicate can request a video scope. A video can appear at multiple
-        timestamps with distinct scores. The limit applies to moments. Combined search
-        uses reciprocal rank fusion when both indexes contribute. Exclusion still applies
+        timestamps with distinct scores. The limit applies to results. Combined video
+        search uses reciprocal rank fusion and starts at the matching speech cue.
+        When no timestamped results are available, both and all can return video
+        thumbnails. Everything interleaves photo and moment rankings without
+        duplicating a matched video as a thumbnail. Exclusion still applies
         to entire files. Video reference queries accept a timestamp of zero.
 
 
@@ -7545,15 +7565,15 @@ paths:
                     - type: orientation
                       value: landscape
                       join: OR
-                videoMoments:
-                  summary: Locate actions in indexed videos
-                  value:
-                    predicates:
-                      - type: visual
-                        value: a person jumping into a swimming pool
-                        scope: both
-                        limit: 50
-                similarBlend:
+              videoMoments:
+                summary: Locate actions or speech in indexed videos
+                value:
+                  predicates:
+                    - type: visual
+                      value: a person jumping into a swimming pool
+                      scope: all
+                      limit: 50
+              similarBlend:
                 summary: Similarity with a composite blend, inside a tag
                 value:
                   mode: AND

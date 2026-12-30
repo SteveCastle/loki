@@ -23,8 +23,81 @@ const props = {
   onSubmitVisual: jest.fn(),
 };
 
+beforeEach(() => jest.clearAllMocks());
+
+const modeButton = (name: string) => screen.getByRole('button', { name });
+
+it('defaults to Everything and submits an unscoped Photo search only when selected', () => {
+  render(<QueryInput {...props} query={{ predicates: [] }} />);
+  const submit = () =>
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+  expect(modeButton('Everything').getAttribute('aria-pressed')).toBe('true');
+  submit();
+  expect(props.onSubmitVisual).toHaveBeenLastCalledWith(
+    'walking',
+    'everything'
+  );
+  fireEvent.click(modeButton('Photo'));
+  submit();
+  expect(props.onSubmitVisual).toHaveBeenLastCalledWith('walking');
+  fireEvent.click(modeButton('Video'));
+  submit();
+  expect(props.onSubmitVisual).toHaveBeenLastCalledWith('walking', 'all');
+});
+
+it.each(['transcript', 'all'])(
+  'runs one text search for %s and keeps it in history',
+  (scope) => {
+    const query = { predicates: [] };
+    const { rerender } = render(<QueryInput {...props} query={query} />);
+    fireEvent.click(modeButton('Video'));
+    fireEvent.click(screen.getByText('Options'));
+    fireEvent.change(screen.getByLabelText('Search in'), {
+      target: { value: scope },
+    });
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    expect(props.onSubmitVisual).toHaveBeenCalledWith('walking', scope);
+
+    const text: Predicate = {
+      type: 'visual',
+      value: 'walking',
+      exclude: false,
+      scope: 'all',
+    };
+    rerender(<QueryInput {...props} query={{ predicates: [text] }} />);
+    fireEvent.change(screen.getByLabelText('Search in'), {
+      target: { value: scope },
+    });
+    const [next] = props.onScopeQuery.mock.calls[0][0];
+    expect(next).toMatchObject({ type: 'visual', value: 'walking', scope });
+    expect(queryStateKey({ predicates: [next] })).not.toBe(
+      queryStateKey({ predicates: [text] })
+    );
+  }
+);
+
+it('keeps speech search text-only when an image is added', () => {
+  const text: Predicate = {
+    type: 'visual',
+    value: 'running',
+    exclude: false,
+    scope: 'all',
+  };
+  const query = addBlendNode({ predicates: [text] }, predicateKey(text), {
+    kind: 'image',
+    value: 'a.jpg',
+  });
+  expect(query.predicates[0].scope).toBe('both');
+  render(<QueryInput {...props} query={query} />);
+  fireEvent.click(screen.getByText('Options'));
+  expect(screen.queryByRole('option', { name: 'Speech only' })).toBeNull();
+  expect(screen.queryByRole('option', { name: 'Visuals + speech' })).toBeNull();
+});
+
 it('selects a video index before submitting a text description', () => {
   render(<QueryInput {...props} query={{ predicates: [] }} />);
+  fireEvent.click(modeButton('Video'));
+  fireEvent.click(screen.getByText('Options'));
   fireEvent.change(screen.getByLabelText('Search in'), {
     target: { value: 'motion' },
   });
@@ -42,9 +115,8 @@ it('changes captured-image scope without losing tags or composite nodes', () => 
     blendMode: 'shared',
   };
   render(<QueryInput {...props} query={{ predicates: [tag, image] }} />);
-  fireEvent.change(screen.getByLabelText('Search in'), {
-    target: { value: 'both' },
-  });
+  expect(modeButton('Photo').getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(modeButton('Video'));
   expect(props.onScopeQuery).toHaveBeenCalledWith([
     tag,
     expect.objectContaining({

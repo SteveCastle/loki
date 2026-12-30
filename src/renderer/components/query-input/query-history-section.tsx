@@ -15,7 +15,7 @@ import type { Query, Predicate } from '../../query/types';
 import { queryStateKey, type QueryHistoryEntry } from '../../query/history';
 import { effectiveBlendNodes } from '../../query/reducer';
 import { displayTagLabel } from '../../tag-display';
-import { momentNames, timeLabel } from '../../query/moments';
+import { isMomentSource, searchLabel, timeLabel } from '../../query/moments';
 import type { SuggestionItem } from '../taxonomy/suggestion-sections';
 import './query-input.css';
 
@@ -134,7 +134,7 @@ function HistoryMiniChip({ p, first }: { p: Predicate; first: boolean }) {
           <span className="query-history-chip-glyph">{TYPE_GLYPH[p.type]}</span>
         )}
         <span className="query-history-chip-value">
-          {p.scope && `${momentNames[p.scope]} · `}
+          {isMomentSource(p) && `${searchLabel(p)} · `}
           {predicateMiniLabel(p)}
           {p.scope && p.momentTime != null && ` · ${timeLabel(p.momentTime)}`}
         </span>

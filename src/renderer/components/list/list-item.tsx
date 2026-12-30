@@ -20,6 +20,7 @@ import './list-item.css';
 import Tags from '../metadata/tags';
 import FilePathInfo from '../metadata/file-path-info';
 import { timeLabel } from '../../query/moments';
+import { previewKey } from '../../context-selection';
 
 type Props = {
   item: Item;
@@ -130,7 +131,11 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
     libraryService,
     (state) =>
       state.context.contextPalette.display &&
-      selectionSet(state.context.contextPalette.selection).has(item.path)
+      (state.context.contextPalette.previewSelection
+        ? selectionSet(state.context.contextPalette.previewSelection).has(
+            previewKey(item.path, item.timeStamp)
+          )
+        : selectionSet(state.context.contextPalette.selection).has(item.path))
   );
   // Individual fields, never the settings object: every grid cell runs these,
   // and a whole-object selector re-rendered all of them on ANY setting change
@@ -344,6 +349,9 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
         height,
       }}
       className={classNames}
+      title={item.photoFallback
+        ? 'Matched the video thumbnail using Photo search. No timestamp is available.'
+        : item.momentTranscript || undefined}
       onClick={handleClick}
       onContextMenu={handleContextMenu}
     >
@@ -385,7 +393,9 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
       {showFileInfo === 'all' || showFileInfo === 'list' ? (
         <FilePathInfo path={item.path} onNavigate={handleFilePathClick} />
       ) : null}
-      {item.momentStart != null && item.timeStamp != null && (
+      {item.photoFallback ? (
+        <div className="moment-badge">Photo match</div>
+      ) : item.momentStart != null && item.timeStamp != null && (
         <div className="moment-badge">{timeLabel(item.timeStamp)}</div>
       )}
       {sortBy === 'similarity' && Number.isFinite(item.score) ? (
@@ -404,6 +414,8 @@ export const ListItem = React.memo(
       prevProps.height === nextProps.height &&
       prevProps.item.timeStamp === nextProps.item.timeStamp &&
       prevProps.item.momentStart === nextProps.item.momentStart &&
+      prevProps.item.momentTranscript === nextProps.item.momentTranscript &&
+      prevProps.item.photoFallback === nextProps.item.photoFallback &&
       prevProps.item.elo === nextProps.item.elo &&
       prevProps.item.weight === nextProps.item.weight &&
       prevProps.item.score === nextProps.item.score

@@ -12,9 +12,10 @@ import {
 } from '../../query/types';
 import { effectiveBlendNodes } from '../../query/reducer';
 import {
-  changeMomentScope, DINO, hasText, isMomentSource, momentNames,
-  SIGLIP, timeLabel, type MomentScope,
+  changeMomentScope, includesSpeech, isMomentSource, textOnly,
+  timeLabel, type MomentScope,
 } from '../../query/moments';
+import SearchMode from './search-mode';
 import { displayTagLabel } from '../../tag-display';
 import { TYPE_GLYPH } from './query-history-section';
 import type { FilterModeOption } from '../../../settings';
@@ -156,15 +157,13 @@ export default function QueryInput({
   // the gate (server reachable + logged in) can close while the sticky
   // shared mode is still on, and the field must not keep advertising it.
   const meaningActive = meaningMode && Boolean(onSubmitVisual);
-  const [draftScope, setDraftScope] = useState<MomentScope>();
+  const [draftScope, setDraftScope] = useState<MomentScope | undefined>('everything');
   const source = query.predicates.find((p) => isMomentSource(p) && !p.exclude);
   const scope = source ? source.scope : draftScope;
-  const showFrameOptions = source && (scope === 'frames' || scope === 'both');
   const setScope = (next?: MomentScope, model = source?.frameModel, refine = source?.refine) => {
+    if (!source || textOnly(source)) setDraftScope(next);
     if (source) {
       onScopeQuery?.(changeMomentScope(query.predicates, source, next, model, refine));
-    } else {
-      setDraftScope(next);
     }
   };
   const toggleMeaningMode = useCallback(() => {
@@ -720,7 +719,9 @@ export default function QueryInput({
                     onBlur={scheduleBlendClose}
                   />
                   <span className="query-blend-pop-hint">
-                    Similar images added in ∩/∪ mode stack here as nodes.
+                    {includesSpeech(p.scope)
+                      ? 'Adding an image switches to video search.'
+                      : 'Similar images added in ∩/∪ mode stack here as nodes.'}
                   </span>
                 </span>
               )}
@@ -730,40 +731,7 @@ export default function QueryInput({
         </div>
       )}
       {onScopeQuery && (meaningActive || source) && (
-        <div className="query-video-scope" onKeyDown={(e) => e.stopPropagation()}>
-          <label>
-            Search in
-            <select
-              value={scope ?? ''}
-              onChange={(e) => setScope((e.target.value || undefined) as MomentScope | undefined)}
-            >
-              <option value="">Media</option>
-              <option value="frames">{momentNames.frames}</option>
-              <option value="motion">{momentNames.motion}</option>
-              <option value="both">Frames + motion</option>
-            </select>
-          </label>
-          {showFrameOptions && !hasText(source) && (
-            <select
-              aria-label="Frame search model"
-              value={source.frameModel ?? SIGLIP}
-              onChange={(e) => setScope(scope, e.target.value)}
-            >
-              <option value={SIGLIP}>SigLIP 2</option>
-              <option value={DINO}>DINOv2</option>
-            </select>
-          )}
-          {source && scope && (
-            <label title="Rescore frames near top matches for a more precise timestamp">
-              <input
-                type="checkbox"
-                checked={source.refine !== false}
-                onChange={(e) => setScope(scope, source.frameModel, e.target.checked)}
-              />
-              Refine
-            </label>
-          )}
-        </div>
+        <SearchMode source={source} scope={scope} onChange={setScope} />
       )}
       <div
         className={`query-input-field${meaningActive ? ' meaning-mode' : ''}`}
@@ -773,7 +741,11 @@ export default function QueryInput({
           type="text"
           placeholder={
             meaningActive
-              ? 'Describe what you’re looking for…'
+              ? scope === 'transcript'
+                ? 'What was said?'
+                : scope === 'all' || scope === 'everything'
+                ? 'Describe a scene or what was said…'
+                : 'Describe what you’re looking for…'
               : 'Search & filter'
           }
           value={textValue}

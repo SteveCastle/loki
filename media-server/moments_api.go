@@ -5,22 +5,26 @@ import (
 	"net/http"
 	"sort"
 
+	"github.com/stevecastle/shrike/mediaext"
+
 	"github.com/stevecastle/shrike/tasks"
 )
 
 func momentStatusHandler(deps *Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var frames, clips, videos, bytes int64
+		var frames, clips, transcripts, videos, bytes int64
 		err := deps.DB.QueryRowContext(r.Context(), `SELECT
    coalesce(sum(CASE WHEN window_ms=0 THEN samples END),0),
    coalesce(sum(CASE WHEN window_ms>0 THEN samples END),0),
+   coalesce(sum(CASE WHEN window_ms IS NULL THEN samples END),0),
    count(DISTINCT media_path),coalesce(sum(samples*dim),0)
-   FROM video_index_state WHERE samples>0`).Scan(&frames, &clips, &videos, &bytes)
+   FROM (SELECT media_path,window_ms,samples,dim FROM video_index_state WHERE samples>0
+   UNION ALL SELECT media_path,NULL,samples,dim FROM video_transcript_state)`).Scan(&frames, &clips, &transcripts, &videos, &bytes)
 		if err != nil {
 			httpError(w, err.Error(), 500)
 			return
 		}
-		writeJSON(w, map[string]any{"frames": frames, "clips": clips, "videos": videos, "bytes": bytes, "motionReady": tasks.MomentMotionReady()})
+		writeJSON(w, map[string]any{"frames": frames, "clips": clips, "transcripts": transcripts, "videos": videos, "bytes": bytes, "motionReady": tasks.MomentMotionReady()})
 	}
 }
 
@@ -76,7 +80,15 @@ func expandMoments(items []mediaItemJSON, hits []tasks.MomentHit, scores map[str
 			continue
 		}
 		for _, h := range matches {
+			if h.Photo {
+				item.PhotoFallback = mediaext.IsVideo(h.Path)
+				item.TimeStamp, item.MomentStart, item.MomentEnd = nil, nil, nil
+				item.Score = &h.Score
+				out = append(out, item)
+				continue
+			}
 			t, start, end := float64(h.TimeMS)/1000, float64(h.StartMS)/1000, float64(h.EndMS)/1000
+			item.MomentTranscript = h.Transcript
 			item.TimeStamp, item.MomentStart, item.MomentEnd, item.Score = &t, &start, &end, &h.Score
 			out = append(out, item)
 		}

@@ -35,7 +35,7 @@ export interface Predicate {
   type: PredicateType;
   // Only visual/similar/clip predicates can target the separate video indexes.
   // A missing scope is the existing whole-file search. Zero is a real time.
-  scope?: 'frames' | 'motion' | 'both';
+  scope?: 'everything' | 'frames' | 'motion' | 'both' | 'transcript' | 'all';
   frameModel?: string;
   momentTime?: number;
   refine?: boolean;

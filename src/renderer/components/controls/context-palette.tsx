@@ -34,13 +34,15 @@ import {
   buildLibraryPathQuery,
   buildLegacyQuery,
   isIndexableVideo,
-  videoJobInput,
+  isIndexableImage,
+  indexJobInput,
   quoteValue,
   LEGACY_PREFIX,
 } from './context-query';
 import { groupSimilarPredicate } from '../../query/reducer';
 import { referenceQuery } from '../../query/moments';
 import VideoMoments from './video-moments';
+import CopyThumbnails from './copy-thumbnails';
 import {
   fetchStatus,
   startModelDownload,
@@ -93,6 +95,8 @@ type Scope = 'selection' | 'library';
 
 type MetadataType = {
   label: string;
+  // Keep persisted chip names stable when changing a user-facing label.
+  displayLabel?: string;
   // The per-item operation(s) this chip contributes. Chips multi-select:
   // every selected op joins ONE `process` job — a single pass that applies
   // all of them to each file together, with unified overwrite (`all` mode
@@ -114,7 +118,7 @@ const METADATA_TYPES: MetadataType[] = [
   // only touches the files it applies to).
   { label: 'Transcripts', ops: ['transcribe', 'capture-text'] },
   { label: 'File info', ops: ['hash', 'dimensions'] },
-  { label: 'Embeddings', ops: ['embed'] },
+  { label: 'Embeddings', displayLabel: 'Photo index', ops: ['embed'] },
   { label: 'Faces', ops: ['faces'] },
 ];
 
@@ -229,8 +233,8 @@ interface JobInfo {
 const JOB_TITLES: Record<string, string> = {
   metadata: 'Metadata',
   autotag: 'Auto-Tagging',
-  embed: 'Visual Embedding',
-  'video-embed': 'Video Embedding',
+  embed: 'Photo index',
+  'video-embed': 'Search index',
   faces: 'Face Scan',
   'faces-cluster': 'Face Clustering',
   dedupe: 'Deduplicate',
@@ -463,6 +467,10 @@ export default function ContextPalette() {
   const selection = useSelector(
     libraryService,
     (state) => state.context.contextPalette.selection ?? EMPTY_SELECTION
+  );
+  const previews = useSelector(
+    libraryService,
+    (state) => state.context.contextPalette.previewSelection
   );
   const currentStateType = useSelector(
     libraryService,
@@ -811,10 +819,13 @@ export default function ContextPalette() {
     libraryService.send({
       type: 'ADD_PREDICATE',
       data: {
-        predicate: groupSimilarPredicate(
-          similarSearchPaths,
-          filteringMode === 'OR' ? 'OR' : 'AND'
-        ),
+        predicate: {
+          ...groupSimilarPredicate(
+            similarSearchPaths,
+            filteringMode === 'OR' ? 'OR' : 'AND'
+          ),
+          scope: 'everything',
+        },
       },
     });
     libraryService.send('HIDE_CONTEXT_PALETTE');
@@ -1288,7 +1299,7 @@ export default function ContextPalette() {
             type: 'info',
             title: `${req.feature} needs a one-time download`,
             message: `Use the Download button under the ${
-              meta.label
+              meta.displayLabel ?? meta.label
             } chip (${fmtSize(dep.size_bytes)}).`,
           },
         });
@@ -1439,22 +1450,23 @@ export default function ContextPalette() {
 
   if (!display || !canWrite) return null;
 
-  const videoFiles =
+  const indexFiles =
     hasSelection ? selection : effectiveTarget.type === 'file' ? [effectiveTarget.path] : null;
-  const referencePath = videoFiles?.length === 1 ? videoFiles[0] : '';
+  const referencePath = indexFiles?.length === 1 ? indexFiles[0] : '';
   const anchor = libraryService.getSnapshot().context.contextPalette.anchorIdx;
   const referenceTime = target.type === 'file' && target.path === referencePath
     ? target.momentTime ?? (anchor != null && items[anchor]?.path === referencePath
         ? items[anchor].timeStamp
         : undefined)
     : undefined;
-  const videoTarget = () => {
-    if (videoFiles) return videoJobInput(videoFiles);
+  const indexTarget = (videoOnly: boolean) => {
+    if (indexFiles) return indexJobInput(indexFiles, videoOnly);
     // Legacy queries cannot represent a visual predicate. Passing just the
     // SQL part would silently index unrelated files or clear their vectors.
     if (effectiveTarget.type === 'library' &&
-        (predicates.some((p) => !LEGACY_PREFIX[p.type]) || !!textFilter)) {
-      return videoJobInput(items.map((i) => i.path));
+        (predicates.some((p) => !LEGACY_PREFIX[p.type]) || !!textFilter ||
+          filters === 'static' || (filters === 'video' && !videoOnly))) {
+      return indexJobInput(items.map((i) => i.path), videoOnly);
     }
     return queryString ? `--query64=${query64}` : '';
   };
@@ -1682,14 +1694,25 @@ export default function ContextPalette() {
         </div>
       )}
 
+      {isElectron && hasSelection && (
+        <CopyThumbnails
+          selection={previews ?? selection}
+          notify={(event) => libraryService.send(event)}
+          close={() => libraryService.send('HIDE_CONTEXT_PALETTE')}
+        />
+      )}
+
       {serverAvailable && authToken && (
         <VideoMoments
+          key={effectiveTarget.type}
           authToken={authToken}
-          canIndex={videoFiles ? videoFiles.some(isIndexableVideo) :
+          canIndex={indexFiles ? indexFiles.some((p) => isIndexableImage(p) || isIndexableVideo(p)) :
+            effectiveTarget.type !== 'library' || filters !== 'audio'}
+          canVideo={indexFiles ? indexFiles.some(isIndexableVideo) :
             effectiveTarget.type !== 'library' || (filters !== 'static' && filters !== 'audio')}
-          target={videoTarget}
+          target={indexTarget}
           reference={isIndexableVideo(referencePath)
-            ? 'video' : mediaKind(referencePath) === 'image' ? 'image' : undefined}
+            ? 'video' : isIndexableImage(referencePath) ? 'image' : undefined}
           momentTime={referenceTime}
           onSearch={(searchScope, model) => {
             const next = referenceQuery(
@@ -1932,6 +1955,7 @@ export default function ContextPalette() {
           </div>
           <div className="type-chips">
             {METADATA_TYPES.map((meta) => {
+              const chipLabel = meta.displayLabel ?? meta.label;
               const req = TASK_REQUIREMENTS[meta.label];
               const dep = req ? deps.get(req.depId) : undefined;
               const needsDownload =
@@ -1955,12 +1979,12 @@ export default function ContextPalette() {
                     needsDownload
                       ? `${req!.feature} needs a one-time download first`
                       : isSelected
-                      ? `Remove ${meta.label.toLowerCase()} from this run`
-                      : `Add ${meta.label.toLowerCase()} to this run`
+                      ? `Remove ${chipLabel.toLowerCase()} from this run`
+                      : `Add ${chipLabel.toLowerCase()} to this run`
                   }
                 >
                   {isSelected && <span className="chip-check">✓</span>}
-                  {meta.label}
+                  {chipLabel}
                   {needsDownload && <span className="dep-badge">setup</span>}
                   {downloading && (
                     <span className="dep-badge downloading">…</span>

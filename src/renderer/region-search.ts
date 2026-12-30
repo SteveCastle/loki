@@ -56,7 +56,12 @@ export async function runRegionSearch(
   dispatch({
     type: 'ADD_PREDICATE',
     data: {
-      predicate: { type: mode, value: pngToDataUrl(png), exclude: false },
+      predicate: {
+        type: mode,
+        value: pngToDataUrl(png),
+        exclude: false,
+        ...(mode === 'clip' ? { scope: 'everything' } : {}),
+      },
     },
   });
 }

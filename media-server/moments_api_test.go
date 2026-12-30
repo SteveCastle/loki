@@ -65,10 +65,56 @@ func TestMomentQueryInstalled(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil || len(items) != 2 || items[0].Path != "wanted.mp4" || items[1].Path != "wanted.mp4" || *items[0].TimeStamp != 0 || *items[1].TimeStamp != 3.125 {
 		t.Fatal(rec.Body.String(), err)
 	}
+
+	enc, err := tasks.NewMomentEncoder(ctx, tasks.MomentMotionModel, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc.Close()
+	speech, err := enc.Text("a red ball")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"wanted.mp4", "other.mp4"} {
+		if err := media.SaveTranscriptMoments(ctx, db, path, "example", []media.TranscriptMoment{
+			{StartMS: 2875, EndMS: 4321, Text: "a red ball", Vector: speech},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := media.UpsertEmbedding(db, "wanted.mp4", m.ID, v, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO media(path) VALUES('wanted.jpg')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := media.UpsertEmbedding(db, "wanted.jpg", m.ID, v, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"transcript", "all", "everything"} {
+		body := `{"mode":"AND","predicates":[{"type":"path","value":"wanted"},{"type":"visual","value":"a red ball","scope":"` + scope + `","refine":false}]}`
+		req := httptest.NewRequest(http.MethodPost, "/api/media/query", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		lokiMediaQueryHandler(&Dependencies{DB: db})(rec, req)
+		var found []mediaItemJSON
+		if err := json.Unmarshal(rec.Body.Bytes(), &found); err != nil || len(found) == 0 || found[0].Path != "wanted.mp4" || found[0].MomentTranscript != "a red ball" || *found[0].TimeStamp != 2.875 || *found[0].MomentEnd != 4.321 {
+			t.Fatal(scope, rec.Body.String(), err)
+		}
+		if (scope == "transcript" && len(found) != 1) || (scope == "all" && len(found) != 2) {
+			t.Fatal(scope, rec.Body.String())
+		}
+		if scope == "everything" && (len(found) != 3 || found[1].Path != "wanted.jpg" || found[1].TimeStamp != nil || found[2].Path != "wanted.mp4" || *found[2].TimeStamp != 0) {
+			t.Fatal(scope, rec.Body.String())
+		}
+	}
 }
 
 func TestMomentExpansionKeepsTimestampZeroAndDistinctHits(t *testing.T) {
 	tag := 42.0
+	fallback := expandMoments([]mediaItemJSON{{Path: "a.mp4", TimeStamp: &tag}}, []tasks.MomentHit{{Path: "a.mp4", Photo: true}}, nil)
+	if len(fallback) != 1 || fallback[0].TimeStamp != nil || !fallback[0].PhotoFallback {
+		t.Fatal(fallback)
+	}
 	items := []mediaItemJSON{{Path: "a", TimeStamp: &tag}, {Path: "a"}, {Path: "b"}}
 	hits := []tasks.MomentHit{
 		{Path: "a", Score: .91, TimeMS: 4250, StartMS: 3000, EndMS: 5000},
@@ -140,8 +186,16 @@ func TestMomentPreviewCacheAndStats(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	momentStatusHandler(deps)(rec, httptest.NewRequest(http.MethodGet, "/api/media/moments/status", nil))
-	var stats struct{ Frames, Clips, Videos, Bytes int }
+	var stats struct{ Frames, Clips, Transcripts, Videos, Bytes int }
 	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil || stats.Frames != 1 || stats.Clips != 0 || stats.Videos != 1 || stats.Bytes != 2 {
+		t.Fatal(rec.Body.String(), err)
+	}
+	if err := media.SaveTranscriptMoments(t.Context(), db, path, "example", []media.TranscriptMoment{{EndMS: 1000, Text: "test", Vector: []float32{1, 0, 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	momentStatusHandler(deps)(rec, httptest.NewRequest(http.MethodGet, "/api/media/moments/status", nil))
+	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil || stats.Frames != 1 || stats.Transcripts != 1 || stats.Videos != 1 || stats.Bytes != 5 {
 		t.Fatal(rec.Body.String(), err)
 	}
 }

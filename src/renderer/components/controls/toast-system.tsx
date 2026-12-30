@@ -150,9 +150,9 @@ export const getJobTitle = (job: JobRunnerJob): string => {
     case 'move':
       return 'Moving Media';
     case 'embed':
-      return 'Visual Embedding';
+      return 'Photo index';
     case 'video-embed':
-      return 'Video Embedding';
+      return 'Search index';
     case 'autotag':
       return 'Auto-Tagging';
     case 'retouch':
@@ -241,9 +241,9 @@ export const getJobTitle = (job: JobRunnerJob): string => {
 const getJobSubtitle = (job: JobRunnerJob): string | null => {
   switch (job.command) {
     case 'embed':
-      return 'Indexing images so you can search by visual similarity.';
+      return 'Indexing photos and video thumbnails.';
     case 'video-embed':
-      return 'Updating the searchable moments in matching videos.';
+      return 'Updating search for matching files.';
     case 'autotag':
       return 'Detecting tags from each image’s content.';
     case 'retouch':

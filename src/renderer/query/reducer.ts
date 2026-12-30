@@ -1,6 +1,6 @@
 // src/renderer/query/reducer.ts
 import type { BlendNode, Predicate, Query } from './types';
-import { SIGLIP } from './moments';
+import { includesSpeech, SIGLIP } from './moments';
 import { predicateKey, isSimilarityPredicate, similarityLimit, SIMILARITY_LIMIT_MAX, SIMILARITY_LIMIT_STEP } from './types';
 
 export function addPredicate(q: Query, p: Predicate): Query {
@@ -177,7 +177,12 @@ export function addBlendNode(q: Query, key: string, node: BlendNode): Query {
       // DINOv2 has no text encoder. Keep the displayed frame model in sync
       // when a user adds a description to a visual reference.
       const frameModel = p.scope && node.kind === 'text' ? { frameModel: SIGLIP } : {};
-      return { ...p, ...frameModel, nodes: [...nodes, node] };
+      // Image examples can refine the visual search, but speech accepts only
+      // text. Keep the description and search the video indexes in this case.
+      const scope = includesSpeech(p.scope) && node.kind !== 'text'
+        ? { scope: 'both' as const }
+        : {};
+      return { ...p, ...frameModel, ...scope, nodes: [...nodes, node] };
     }),
   };
 }

@@ -39,6 +39,7 @@ var movablePathColumns = []pathColumn{
 	{Table: "media_tag_by_category", Column: "media_path", quoted: "media_path"},
 	{Table: "media_embedding", Column: "media_path", quoted: "media_path"},
 	{Table: "video_index_state", Column: "media_path", quoted: "media_path"},
+	{Table: "video_transcript_state", Column: "media_path", quoted: "media_path"},
 	{Table: "face", Column: "media_path", quoted: "media_path"},
 	{Table: "face_scan", Column: "media_path", quoted: "media_path"},
 	{Table: "battle", Column: "winner_path", quoted: "winner_path"},

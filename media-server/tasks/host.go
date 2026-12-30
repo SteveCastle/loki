@@ -146,6 +146,10 @@ func ResolveResources(command string, arguments []string, input string) []string
 	switch command {
 	case "describe", "transcribe", "embed", "autotag", "faces", textCaptureOp:
 		ops = []string{command}
+	case "video-embed":
+		// The embed host serializes indexes. Also reserve a local slot for
+		// the temporal encoder and optional speech recognition.
+		return []string{HostBucketLocalCompute}
 	case enhancePromptCommand, promptEnhanceCommand, generateTextCommand, judgeCommand:
 		// a text-model run like a describe: same buckets
 		ops = []string{"describe"}

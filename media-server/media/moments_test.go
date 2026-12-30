@@ -52,7 +52,7 @@ func TestMomentIndexLifecycle(t *testing.T) {
 	scan := func(want int) {
 		t.Helper()
 		count := 0
-		err := ScanMoments(ctx, db, "f", false, nil, func(s MomentSource, a, b int64, vec []byte) error {
+		err := ScanMoments(ctx, db, "f", false, nil, func(s MomentSource, a, b int64, vec []byte, _ string) error {
 			if s.Path != "b.mp4" || a != b || len(vec) != 3 || int8(vec[0]) != -127 || vec[1] != 64 {
 				t.Fatalf("bad moment %+v %d %v", s, a, vec)
 			}

@@ -9,6 +9,17 @@
 
 export type ExtendMode = 'range' | 'single';
 
+// File actions operate on unique paths. Preview actions also distinguish
+// multiple selected moments in the same file. NUL cannot occur in a path.
+export function previewKey(path: string, seconds?: number): string {
+  return seconds == null ? path : `${path}\0${seconds}`;
+}
+
+export function previewSource(key: string) {
+  const [path, seconds] = key.split('\0');
+  return { path, timeStamp: seconds == null ? undefined : Number(seconds) };
+}
+
 /**
  * extendSelection returns the new selection after a modifier-click on `path`
  * (at display index `idx`) while the palette is open.
@@ -27,20 +38,27 @@ export function extendSelection(
   anchorIdx: number | null,
   idx: number | undefined,
   path: string,
-  items: Array<{ path: string }>
+  items: Array<{ path: string; timeStamp?: number }>,
+  timed = false
 ): string[] {
+  const itemKey = (i: number) =>
+    timed && items[i]
+      ? previewKey(items[i].path, items[i].timeStamp)
+      : items[i]?.path;
   if (mode === 'single' || anchorIdx === null || typeof idx !== 'number') {
-    if (mode === 'single' && existing.includes(path)) {
-      return existing.filter((p) => p !== path);
+    const key =
+      timed && idx != null && items[idx]?.path === path ? itemKey(idx) : path;
+    if (mode === 'single' && existing.includes(key)) {
+      return existing.filter((p) => p !== key);
     }
-    return existing.includes(path) ? existing : [...existing, path];
+    return existing.includes(key) ? existing : [...existing, key];
   }
   const lo = Math.max(0, Math.min(anchorIdx, idx));
   const hi = Math.min(items.length - 1, Math.max(anchorIdx, idx));
   const have = new Set(existing);
   const added: string[] = [];
   for (let i = lo; i <= hi; i++) {
-    const p = items[i]?.path;
+    const p = itemKey(i);
     if (p && !have.has(p)) {
       have.add(p);
       added.push(p);

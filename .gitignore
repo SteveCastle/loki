@@ -3,6 +3,7 @@ logs
 *.log
 query-log.jsonl
 *.exe
+*.exe~
 *.exe.bak
 # Runtime data
 pids
