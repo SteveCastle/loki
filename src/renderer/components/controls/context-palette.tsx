@@ -143,6 +143,7 @@ const METADATA_TYPES: MetadataType[] = [
 
 // The chip selection persists across palette opens and app restarts.
 const SELECTED_TYPES_STORAGE_KEY = 'loki.contextPalette.selectedTypes';
+const TAB_STORAGE_KEY = 'loki.contextPalette.tab';
 
 // SelectionTags fetches per-item tags for the whole working set to compute
 // the shared-tag intersection — one request per path. Fine for a hand-picked
@@ -568,6 +569,15 @@ export default function ContextPalette() {
   // renderer when the leveldb couldn't be opened cleanly. Nothing may touch
   // localStorage before the user's media is on screen.
   const [selectedTypes, setSelectedTypes] = useState<string[]>(EMPTY_SELECTION);
+  const [chosenTab, setChosenTab] = useState<string>();
+  const selectTab = (tab: ContextTab) => {
+    setChosenTab(tab);
+    try {
+      localStorage.setItem(TAB_STORAGE_KEY, tab);
+    } catch {
+      // Keep the tab in memory when storage is unavailable.
+    }
+  };
   const selectionHydrated = useRef(false);
   useEffect(
     () =>
@@ -577,19 +587,23 @@ export default function ContextPalette() {
         // If the user already toggled chips before hydration, their live
         // choice wins over the stored one.
         setSelectedTypes((prev) => (prev === EMPTY_SELECTION ? stored : prev));
+        try {
+          const tab = localStorage.getItem(TAB_STORAGE_KEY);
+          if (tab) setChosenTab((prev) => prev ?? tab);
+        } catch {
+          // Use the default tab.
+        }
       }),
     []
   );
   // Job scope. Resets to the narrow `selection` on every open for the same
   // reason genMode does — a sticky library-wide scope would silently turn the
   // next single-file right-click into a whole-library job.
-  const [chosenTab, setChosenTab] = useState<ContextTab>();
   const [scope, setScope] = useState<Scope>('selection');
   useEffect(() => {
     if (display) {
       setGenMode('missing');
       setScope('selection');
-      setChosenTab(undefined);
     }
   }, [display]);
   useEffect(() => {
@@ -1722,12 +1736,10 @@ export default function ContextPalette() {
   if (canTrainLora || canContinueLora || samples.length) tabs.push('Train');
   if (canManageSelection || canDedupe) tabs.push('Cleanup');
   if (online) tabs.push('Jobs');
+  // A temporary fallback for this selection shouldn't replace the preference.
   const activeTab =
-    chosenTab && tabs.includes(chosenTab)
-      ? chosenTab
-      : personTarget && online
-      ? 'Metadata'
-      : tabs[0];
+    tabs.find((tab) => tab === chosenTab) ??
+    (personTarget && online ? 'Metadata' : tabs[0]);
 
   const similarButton = (quick: boolean) =>
     canSearch &&
@@ -2496,7 +2508,7 @@ export default function ContextPalette() {
         <ContextTabs
           tabs={tabs}
           active={activeTab}
-          onSelect={setChosenTab}
+          onSelect={selectTab}
           jobCount={activeJobs.length}
           panels={{
             Search: searchPanel,

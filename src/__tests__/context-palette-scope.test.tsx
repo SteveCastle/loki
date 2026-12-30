@@ -175,6 +175,7 @@ function decodeQuery64(input: string): string {
 describe('context palette scope toggle', () => {
   beforeEach(() => {
     resetContext();
+    localStorage.removeItem('loki.contextPalette.tab');
     localStorage.removeItem(SEARCH_OPTIONS_KEY);
     localStorage.removeItem('loki.video.indexOptions');
     mockSend.mockClear();
@@ -215,6 +216,33 @@ describe('context palette scope toggle', () => {
     } finally {
       platform.isElectron = false;
     }
+  });
+
+  it('remembers the tab across opens and temporary fallbacks while resetting scope', () => {
+    const { rerender } = renderPalette();
+    fireEvent.click(screen.getByText('Entire library'));
+    choose('Cleanup');
+
+    for (const display of [false, true]) {
+      mockContext.contextPalette.display = display;
+      rerender(
+        <QueryClientProvider client={client}>
+          <ContextPalette />
+        </QueryClientProvider>
+      );
+    }
+    expect(screen.queryByRole('tab', { name: 'Cleanup' })).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Search', selected: true })).toBeTruthy();
+    fireEvent.click(screen.getByText('Entire library'));
+    expect(screen.getByRole('tab', { name: 'Cleanup', selected: true })).toBeTruthy();
+  });
+
+  it('remembers keyboard tab choices across mounts', () => {
+    const { unmount } = renderPalette();
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Search' }), { key: 'ArrowDown' });
+    unmount();
+    renderPalette();
+    expect(screen.getByRole('tab', { name: 'Metadata', selected: true })).toBeTruthy();
   });
 
   it('navigates applicable tabs by keyboard and preserves unfinished index options', () => {
