@@ -33,7 +33,15 @@ Publication takes effect on the next search. The base encoder stays frozen. Mode
 - Speech uses the same local Clipstral text encoder as motion search. The server embeds each timed caption, preferring an edited local WebVTT sidecar over the library copy. Rerun indexing after editing sidecars. Unchanged captions are skipped.
 - Enable **Generate missing transcripts** to run local Faster-Whisper on videos without captions. Existing untimed text is preserved and skipped. Generated transcripts are saved in the library, with a new VTT sidecar where possible. Clearing the speech index keeps the subtitles.
 - Hover over a speech result to read the matching phrase. Combined text search favors visual and speech hits at the same point in the same video. Playback starts at the beginning of the matching phrase.
-- On Windows, select video results, choose **Copy thumbnails**, then paste into Explorer. This copies the MP4 previews at the selected timestamps. A selection can include multiple moments from the same file. Cache entries vary in duration and resolution. The concept trainer uses the middle four seconds or the entire clip if shorter.
+
+### Video thumbnails
+
+New video previews are silent MP4s up to four seconds long. The standard and large previews fit within 448 pixels on the long edge. The small tier stays at 100 pixels. Each clip centers on its timestamp or the video midpoint and shifts inward near the ends. Opening a search result still jumps to the match.
+
+- To upgrade existing clips, select videos or individual moments, open the context palette with Shift + right-click and choose **Regenerate thumbnails**. The server replaces the standard preview and any existing sizes for each selection. Each replacement is checked before the old file is removed. Updated tiles refresh when the task finishes. The job leaves the search index alone.
+- On Windows, choose **Copy thumbnails** and paste into Explorer to collect MP4s. You can select multiple moments from the same video. Paste temporary search previews promptly. Files pasted into a training folder are independent copies.
+- File and saved tag previews stay in their usual folders. New timestamped search results use a separate `search-previews` folder beside the library database. Cleanup removes previews older than 24 hours, then the oldest remaining files over a combined 1 GiB budget. Files under five minutes old are protected. The server checks at startup and hourly. Electron also checks on search preview use at most once an hour per library directory. The limits are approximate between sweeps. Expired previews are generated again on demand.
+- Existing thumbnails remain in place. Earlier searches shared filenames with saved tags, so cleanup leaves those folders alone.
 
 Indexing works on library files. You can pause the job, resume partial work, repeat it to pick up new files, or explicitly rebuild selected tracks. Changing the sampling rate or window replaces the affected track on the next run. Switching frame models retains the previous model's index. Clearing an index is available in Video options and affects only the chosen tracks.
 

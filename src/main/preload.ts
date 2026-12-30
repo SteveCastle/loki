@@ -164,14 +164,16 @@ const fetchTagCount = async (tag: string) => {
 };
 
 const fetchMediaPreview = async (
-  tag: string,
+  filePath: string,
   cache: string,
-  timeStamp: number
+  timeStamp: number,
+  searchPreview?: boolean
 ) => {
   const results = await ipcRenderer.invoke('fetch-media-preview', [
-    tag,
+    filePath,
     cache,
     timeStamp,
+    ...(searchPreview ? [true] : []),
   ]);
   if (!results) return null;
   return results;

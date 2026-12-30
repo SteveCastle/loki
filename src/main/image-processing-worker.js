@@ -87,7 +87,7 @@ async function createThumbnail(filePath, basePath, cache, timeStamp, sourcePath)
   const fileType = getFileType(filePath);
   if (fileType === FileTypes.Video) {
     thumbnailFullPath += '.mp4';
-    await createVideoThumbnail(filePath, thumbnailFullPath, timeStamp);
+    await createVideoThumbnail(filePath, thumbnailFullPath, timeStamp, cache);
   } else if (fileType === FileTypes.Image) {
     await createImageThumbnail(sourcePath || filePath, thumbnailFullPath, cache);
   } else {
@@ -139,8 +139,10 @@ async function getVideoMetadata(videoFilePath) {
       'quiet',
       '-print_format',
       'json',
-      '-show_format',
-      '-show_streams',
+      '-select_streams',
+      'V:0',
+      '-show_entries',
+      'stream=duration:format=duration',
       videoFilePath,
     ]);
     return JSON.parse(stdout);
@@ -159,18 +161,20 @@ async function generateVideoThumbnail(
   videoFilePath,
   thumbnailTime,
   thumbnailFullPath,
-  useMiddle
+  cache
 ) {
+  const size = Math.min(448, cacheSizes[cache] || 448);
   const ffmpegArgs = [
     '-y',
-    useMiddle ? '-ss' : '-i',
-    useMiddle ? thumbnailTime : videoFilePath,
-    useMiddle ? '-i' : '-ss',
-    useMiddle ? videoFilePath : thumbnailTime,
+    ...(thumbnailTime > 0 ? ['-ss', thumbnailTime.toFixed(3)] : []),
+    '-i',
+    videoFilePath,
+    '-map',
+    '0:V:0',
     '-vf',
-    "scale='min(400,iw)':'min(400,ih)':force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+    `scale='min(${size},iw)':'min(${size},ih)':force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p`,
     '-t',
-    '2',
+    '4',
     '-an',
     thumbnailFullPath,
   ];
@@ -223,32 +227,32 @@ async function mp4HasFrames(filePath) {
 async function createVideoThumbnail(
   videoFilePath,
   thumbnailFullPath,
-  timeStamp
+  timeStamp,
+  cache
 ) {
   try {
     const metadata = await getVideoMetadata(videoFilePath);
-    const duration_sec = Number(metadata.format.duration) || 0;
-    let thumbnailTime = Math.max(0, timeStamp || duration_sec / 2);
-    // Seeking near the end of a very short file (e.g. a single-frame GIF,
-    // duration ~0.04s) lands after the only frame and encodes nothing —
-    // take the first frame instead.
-    if (
-      duration_sec > 0 &&
-      ((!timeStamp && duration_sec < 1) || thumbnailTime >= duration_sec)
-    ) {
-      thumbnailTime = 0;
-    }
-    const useMiddle = duration_sec > 6;
+    const duration =
+      [metadata.streams?.[0]?.duration, metadata.format?.duration]
+        .map(Number)
+        .find((d) => Number.isFinite(d) && d > 0) || 0;
+    // Zero requests the midpoint. A negative timestamp means the first frame.
+    // Shift the whole window at either edge to retain four seconds if available.
+    const center = timeStamp || duration / 2;
+    const thumbnailTime = Math.max(
+      0,
+      Math.min(center - 2, duration ? duration - 4 : Infinity)
+    );
 
     await generateVideoThumbnail(
       videoFilePath,
       thumbnailTime,
       thumbnailFullPath,
-      useMiddle
+      cache
     );
     if (!(await mp4HasFrames(thumbnailFullPath))) {
       if (thumbnailTime > 0) {
-        await generateVideoThumbnail(videoFilePath, 0, thumbnailFullPath, false);
+        await generateVideoThumbnail(videoFilePath, 0, thumbnailFullPath, cache);
       }
       if (!(await mp4HasFrames(thumbnailFullPath))) {
         try {

@@ -109,7 +109,8 @@ declare global {
       fetchMediaPreview: (
         path: string,
         cache: 'thumbnail_path_1200' | 'thumbnail_path_600' | false,
-        timeStamp?: number
+        timeStamp?: number,
+        searchPreview?: boolean
       ) => Promise<string>;
       listThumbnails: (path: string) => Promise<
         {

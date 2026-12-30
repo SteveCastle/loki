@@ -2336,7 +2336,6 @@ func main() {
 	// Apply per-bucket concurrency caps from config. Safe to call before
 	// runners start since SetHostLimit only mutates the limits map.
 	tasks.ApplyHostLimits(queue, currentConfig)
-	currentRunners = runners.New(queue)
 
 	// ––– auth service –––
 	authService := auth.NewAuthService(db, currentConfig.JWTSecret)
@@ -2352,6 +2351,8 @@ func main() {
 	}
 	tasks.SetStorageRegistry(storageReg)
 	wireRemoteExistence(storageReg)
+	wireThumbnailRegeneration(storageReg)
+	currentRunners = runners.New(queue)
 	deps = &Dependencies{
 		Queue:   queue,
 		DB:      db,
@@ -2362,6 +2363,7 @@ func main() {
 	// Background idle scheduler (mode/config-gated; dormant when off). Reads
 	// deps.Queue on every tick, so it follows database switches transparently.
 	startAutoScheduler(deps)
+	go runSearchPreviewCleanup()
 
 	// ––– embedding vector index (best-effort, non-fatal) –––
 	// Build the in-memory index from all stored vectors so SimilarByPath

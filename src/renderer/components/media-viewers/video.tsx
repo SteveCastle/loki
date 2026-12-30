@@ -6,11 +6,12 @@ import { GlobalStateContext } from '../../state';
 import { ScaleModeOption, clampVolume } from 'settings';
 import Skeleton, { SkeletonTheme } from 'react-loading-skeleton';
 import type HlsType from 'hls.js';
-import { mediaUrl, hlsUrl, playableVideo, fetchMediaPreview as platformFetchMediaPreview, findSubtitle } from '../../platform';
+import { mediaUrl, hlsUrl, playableVideo, fetchMediaPreview as platformFetchMediaPreview, findSubtitle, searchPreviewUrl } from '../../platform';
 import { toVttString, vttBlobUrl } from './subtitle-loader';
 import { useVisibilityLoader } from '../../hooks/useVisibilityLoader';
 import { estimateFrameRate } from '../../video-frame';
 import { loopedBack } from '../../video-loop';
+import { useThumbnailRevision } from '../../thumbnail-revision';
 
 import './video.css';
 import './sizing.css';
@@ -42,14 +43,16 @@ const fetchMediaPreview =
   (
     item: string,
     cache: 'thumbnail_path_1200' | 'thumbnail_path_600' | false,
-    timeStamp: number
+    timeStamp: number,
+    searchPreview: boolean
   ) =>
   async ({ signal }: { signal?: AbortSignal }): Promise<string | null> => {
     const path = await platformFetchMediaPreview(
       item,
       cache,
       timeStamp,
-      signal
+      signal,
+      searchPreview || undefined
     );
     return path;
   };
@@ -74,7 +77,7 @@ export function Video({
   mediaRef,
   showControls = false,
   initialTimestamp = 0,
-  startTime = 0,
+  startTime: requestedTime,
   isMoment = false,
   coverSize = { width: 0, height: 0 },
   orientation = 'unknown',
@@ -128,18 +131,30 @@ export function Video({
   // When loadDelay is 0, load immediately (detail view)
   const shouldLoad = useVisibilityLoader(loadDelay);
 
-  // In the thumbnail protocol 0 requests a default (midpoint) preview.
-  // Keep a match on the first frame distinct from that cache entry.
-  const previewTime = isMoment && startTime === 0 ? -1 : startTime;
-  const { data, isLoading, isFetched, isError } = useQuery<string | null, Error>(
-    ['media', 'preview', path, cache, previewTime, version],
-    fetchMediaPreview(path, cache, previewTime),
+  // An omitted time means midpoint. An explicit 0, whether from a tag
+  // or a search hit, uses the thumbnail protocol's first-frame key.
+  const startTime = requestedTime ?? 0;
+  const previewTime = requestedTime === 0 ? -1 : startTime;
+  const revision = useThumbnailRevision(cache ? path : '') || version;
+  const [retryVersion, setRetryVersion] = useState(0);
+  const retrying = useRef(false);
+  const previewVersion = isMoment && cache ? Math.max(revision, retryVersion) : revision;
+  const directUrl = cache && isMoment
+    ? searchPreviewUrl?.(path, cache, previewTime, previewVersion)
+    : undefined;
+  const { data: previewPath, isLoading, isFetched, isError } = useQuery<string | null, Error>(
+    ['media', 'preview', path, cache, previewTime, previewVersion, isMoment],
+    fetchMediaPreview(path, cache, previewTime, isMoment),
     {
-      enabled: shouldLoad && !!cache,
+      enabled: shouldLoad && !!cache && !directUrl,
       retry: 3,
       retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 10000),
     }
   );
+
+  useEffect(() => {
+    retrying.current = false;
+  }, [path, previewTime, revision]);
 
   const [error, setError] = useState<boolean>(false);
   // A video the browser couldn't decode is played from a converted copy. Only
@@ -205,9 +220,10 @@ export function Video({
       conversion.current = null;
       if (pending?.started) playableVideo?.cancel(pending.path);
     };
-  }, [path]);
+  }, [path, previewVersion]);
   useEffect(() => {
-    // Cached previews already start at the requested position.
+    // Cached clips contain their own window around the requested time.
+    // Only seek the original video using an absolute timestamp.
     if (cache) return;
     if (mediaRef && mediaRef.current && initialTimestamp) {
       mediaRef.current.currentTime = initialTimestamp;
@@ -691,6 +707,11 @@ export function Video({
     );
   }
 
+  if (cache && isMoment && (error || (isError && isFetched))) {
+    // A missing search preview doesn't imply that the original is missing.
+    return <div className="ThumnailLoader">Preview unavailable</div>;
+  }
+
   if (error) {
     console.log('video error:', error);
     return (
@@ -840,7 +861,8 @@ export function Video({
     );
   }
 
-  if (!shouldLoad || (isLoading && !isFetched) || !data) {
+  const src = directUrl ?? (previewPath ? mediaUrl(previewPath, previewVersion) : null);
+  if (!shouldLoad || (!directUrl && isLoading && !isFetched) || !src) {
     // In cached mode: show skeleton while loading, while fetching,
     // or when thumbnail is not yet available — never fall back to
     // the original file path which may be on slow network storage.
@@ -868,10 +890,18 @@ export function Video({
       ref={mediaRef}
       className={`Video ${scaleMode} ${orientation}`}
       onLoadedData={(e) => {
+        retrying.current = false;
         handleLoad && handleLoad(e);
       }}
       onError={(err) => {
-        console.log('video error:', err.currentTarget?.error?.code, data);
+        // A temporary file may have expired while this tile was mounted.
+        // Resolve it once more and bypass the browser's cached response.
+        if (isMoment && !retrying.current) {
+          retrying.current = true;
+          setRetryVersion(Math.max(Date.now(), previewVersion + 1));
+          return;
+        }
+        console.log('video error:', err.currentTarget?.error?.code, src);
 
         setError(true);
       }}
@@ -879,7 +909,7 @@ export function Video({
         e.preventDefault();
       }}
       muted={!playSound}
-      src={mediaUrl(data, version)}
+      src={src}
       controls={false}
       controlsList={'nodownload nofullscreen'}
       autoPlay

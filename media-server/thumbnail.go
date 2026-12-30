@@ -106,21 +106,22 @@ func thumbKey(mediaPath, cache string, timeStamp float64) string {
 	return fmt.Sprintf("%s|%s|%s", mediaPath, cache, formatTimeStamp(timeStamp))
 }
 
-// generateThumbnailThrottled wraps generateThumbnail with a concurrency semaphore
-// and deduplication. If the same thumbnail is already being generated, it waits
-// for that to finish instead of spawning a second ffmpeg process.
-// Returns the thumbnail path and any error.
-//
-// Waiting (for a semaphore slot or for another request's in-flight run) ends
-// when ctx does: a fast scroll past hundreds of uncached tiles used to queue
-// an ffmpeg run for every one of them, and the tiles actually on screen
-// waited behind the abandoned ones. A generation that has started is left
-// to finish so its result is cached.
 func generateThumbnailThrottled(ctx context.Context, mediaPath, basePath, cache string, timeStamp float64) (string, error) {
-	key := thumbKey(mediaPath, cache, timeStamp)
-	thumbPath := getThumbnailPath(mediaPath, basePath, cache, timeStamp)
+	return withThumbnailSlot(ctx, thumbKey(mediaPath, cache, timeStamp), func() (string, error) {
+		path := getThumbnailPath(mediaPath, basePath, cache, timeStamp)
+		if thumbnailFileValid(path) {
+			return path, nil
+		}
+		// A scroll can cancel the wait. Finish an encode once started so the
+		// next tile can reuse it. Explicit regeneration jobs stay cancellable.
+		return generateThumbnail(context.Background(), mediaPath, basePath, cache, timeStamp)
+	})
+}
 
-	for attempt := 0; ; attempt++ {
+// Reads and explicit rebuilds share a per-key lock and an FFmpeg concurrency
+// limit. Recheck cache hits inside the lock so a waiter reuses a fresh result.
+func withThumbnailSlot(ctx context.Context, key string, run func() (string, error)) (string, error) {
+	for {
 		inflightMu.Lock()
 		ch, busy := inflight[key]
 		if !busy {
@@ -132,15 +133,6 @@ func generateThumbnailThrottled(ctx context.Context, mediaPath, basePath, cache 
 		case <-ch:
 		case <-ctx.Done():
 			return "", ctx.Err()
-		}
-		// The other goroutine already generated it; check the result on disk
-		if thumbnailFileValid(thumbPath) {
-			return thumbPath, nil
-		}
-		// Its requester may have given up before generating; try once
-		// ourselves rather than failing.
-		if attempt > 0 {
-			return "", fmt.Errorf("in-flight thumbnail generation failed for %s", mediaPath)
 		}
 	}
 	// Register ourselves as in-flight (inflightMu is held)
@@ -163,7 +155,10 @@ func generateThumbnailThrottled(ctx context.Context, mediaPath, basePath, cache 
 	}
 	defer func() { <-thumbSem }()
 
-	return generateThumbnail(mediaPath, basePath, cache, timeStamp)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return run()
 }
 
 // Thumbnail sizes matching the Electron app
@@ -225,41 +220,27 @@ func getS3ThumbnailPath(mediaPath string, backend *storage.S3Backend, cache stri
 }
 
 func generateS3ThumbnailThrottled(ctx context.Context, mediaPath string, backend *storage.S3Backend, cache string, timeStamp float64) (string, error) {
-	key := thumbKey(mediaPath, cache, timeStamp)
+	return cachedS3Thumbnail(ctx, mediaPath, backend, cache, timeStamp, false)
+}
 
-	inflightMu.Lock()
-	if ch, ok := inflight[key]; ok {
-		inflightMu.Unlock()
-		select {
-		case <-ch:
-		case <-ctx.Done():
-			return "", ctx.Err()
+func cachedS3Thumbnail(ctx context.Context, mediaPath string, backend *storage.S3Backend, cache string, timeStamp float64, force bool) (string, error) {
+	// S3 shares one key across sizes, including timestamped previews.
+	path := getS3ThumbnailPath(mediaPath, backend, cache, timeStamp)
+	return withThumbnailSlot(ctx, path, func() (string, error) {
+		if !force {
+			exists, err := backend.Exists(ctx, path)
+			if err != nil {
+				return "", err
+			}
+			if exists {
+				return path, nil
+			}
 		}
-		thumbPath := getS3ThumbnailPath(mediaPath, backend, cache, timeStamp)
-		exists, _ := backend.Exists(ctx, thumbPath)
-		if exists {
-			return thumbPath, nil
-		}
-		return "", fmt.Errorf("in-flight S3 thumbnail generation failed for %s", mediaPath)
-	}
-	done := make(chan struct{})
-	inflight[key] = done
-	inflightMu.Unlock()
+		return generateS3Thumbnail(ctx, mediaPath, backend, cache, timeStamp)
+	})
+}
 
-	defer func() {
-		inflightMu.Lock()
-		delete(inflight, key)
-		close(done)
-		inflightMu.Unlock()
-	}()
-
-	select {
-	case thumbSem <- struct{}{}:
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
-	defer func() { <-thumbSem }()
-
+func downloadThumbnailSource(ctx context.Context, mediaPath string, backend *storage.S3Backend) (string, error) {
 	// Download source to temp file
 	reader, err := backend.Download(ctx, mediaPath)
 	if err != nil {
@@ -273,13 +254,25 @@ func generateS3ThumbnailThrottled(ctx context.Context, mediaPath string, backend
 		return "", fmt.Errorf("failed to create temp file: %w", err)
 	}
 	tmpSourcePath := tmpSource.Name()
-	defer os.Remove(tmpSourcePath)
 	if _, err := io.Copy(tmpSource, reader); err != nil {
 		tmpSource.Close()
+		os.Remove(tmpSourcePath)
 		return "", fmt.Errorf("failed to write temp source: %w", err)
 	}
-	tmpSource.Close()
+	if err := tmpSource.Close(); err != nil {
+		os.Remove(tmpSourcePath)
+		return "", err
+	}
+	return tmpSourcePath, nil
+}
 
+func generateS3Thumbnail(ctx context.Context, mediaPath string, backend *storage.S3Backend, cache string, timeStamp float64) (string, error) {
+	tmpSourcePath, err := downloadThumbnailSource(ctx, mediaPath, backend)
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmpSourcePath)
+	ext := filepath.Ext(mediaPath)
 	// Generate thumbnail to temp output using existing ffmpeg functions
 	ffmpegPath := depspkg.BundledOrEmpty("ffmpeg")
 	if ffmpegPath == "" {
@@ -319,11 +312,15 @@ func generateS3ThumbnailThrottled(ctx context.Context, mediaPath string, backend
 			return "", err
 		}
 	case "video":
-		if err := generateVideoThumbnail(ffmpegPath, tmpSourcePath, tmpOutputPath, cache, timeStamp); err != nil {
+		if err := generateVideoThumbnailContext(ctx, ffmpegPath, tmpSourcePath, tmpOutputPath, cache, timeStamp); err != nil {
 			return "", err
 		}
 	default:
 		return "", fmt.Errorf("unsupported file type: %s", ext)
+	}
+
+	if !thumbnailFileValid(tmpOutputPath) {
+		return "", fmt.Errorf("empty thumbnail for %s", mediaPath)
 	}
 
 	// Upload result to S3
@@ -347,7 +344,7 @@ func generateS3ThumbnailThrottled(ctx context.Context, mediaPath string, backend
 
 // generateThumbnail creates a thumbnail for the given media file using ffmpeg.
 // Returns the full path to the generated thumbnail.
-func generateThumbnail(mediaPath, basePath, cache string, timeStamp float64) (string, error) {
+func generateThumbnail(ctx context.Context, mediaPath, basePath, cache string, timeStamp float64) (string, error) {
 	ffmpegPath := depspkg.BundledOrEmpty("ffmpeg")
 	if ffmpegPath == "" {
 		return "", fmt.Errorf("ffmpeg not found")
@@ -380,7 +377,7 @@ func generateThumbnail(mediaPath, basePath, cache string, timeStamp float64) (st
 			return "", err
 		}
 	case "video":
-		if err := generateVideoThumbnail(ffmpegPath, mediaPath, thumbPath, cache, timeStamp); err != nil {
+		if err := replaceVideoThumbnail(ctx, ffmpegPath, mediaPath, thumbPath, cache, timeStamp); err != nil {
 			return "", err
 		}
 	default:
@@ -424,74 +421,97 @@ func generateImageThumbnail(ffmpegPath, mediaPath, thumbPath, cache string) erro
 }
 
 func generateVideoThumbnail(ffmpegPath, mediaPath, thumbPath, cache string, timeStamp float64) error {
-	ffprobePath := depspkg.BundledOrEmpty("ffprobe")
+	return generateVideoThumbnailContext(context.Background(), ffmpegPath, mediaPath, thumbPath, cache, timeStamp)
+}
+
+func generateVideoThumbnailContext(ctx context.Context, ffmpegPath, mediaPath, thumbPath, cache string, timeStamp float64) error {
+	return generateVideoThumbnailWithProbe(ctx, ffmpegPath, depspkg.BundledOrEmpty("ffprobe"), mediaPath, thumbPath, cache, timeStamp)
+}
+
+// The API reserves zero for a midpoint preview and -1 for the first frame.
+// Shift the window at the ends to retain four seconds whenever possible.
+func videoThumbnailStart(duration, timeStamp float64) float64 {
+	center := timeStamp
+	if center == 0 {
+		center = duration / 2
+	}
+	start := center - 2
+	if duration > 0 {
+		start = min(start, duration-4)
+	}
+	return max(0, start)
+}
+
+func generateVideoThumbnailWithProbe(ctx context.Context, ffmpegPath, ffprobePath, mediaPath, thumbPath, cache string, timeStamp float64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// Get video duration using ffprobe (with its own timeout)
 	durationSec := 0.0
 	if ffprobePath != "" {
-		probeCtx, probeCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		probeCtx, probeCancel := context.WithTimeout(ctx, 15*time.Second)
 		defer probeCancel()
 
 		probeArgs := []string{
 			"-v", "quiet",
 			"-print_format", "json",
-			"-show_format",
+			"-select_streams", "V:0",
+			"-show_entries", "stream=duration:format=duration",
 			mediaPath,
 		}
 		cmd := exec.CommandContext(probeCtx, ffprobePath, probeArgs...)
 		platform.HideSubprocessWindow(cmd)
 		if output, err := cmd.Output(); err == nil {
+			type timing struct {
+				Duration string `json:"duration"`
+			}
 			var result struct {
-				Format struct {
-					Duration string `json:"duration"`
-				} `json:"format"`
+				Streams []timing `json:"streams"`
+				Format  timing   `json:"format"`
 			}
 			if json.Unmarshal(output, &result) == nil {
-				fmt.Sscanf(result.Format.Duration, "%f", &durationSec)
+				// Audio can outlast the video. Prefer the selected video stream.
+				for _, source := range append(result.Streams, result.Format) {
+					if d, err := strconv.ParseFloat(source.Duration, 64); err == nil && d > 0 {
+						durationSec = d
+						break
+					}
+				}
 			}
+		} else if ctx.Err() != nil {
+			return ctx.Err()
 		} else if probeCtx.Err() == context.DeadlineExceeded {
 			log.Printf("ffprobe timed out for %s, proceeding without duration", mediaPath)
 		}
 	}
 
-	// The preview API reserves zero for the default thumbnail and -1 for an explicit first frame.
-	thumbnailTime := timeStamp
-	if thumbnailTime == 0 {
-		thumbnailTime = durationSec / 2
-	} else if thumbnailTime < 0 {
-		thumbnailTime = 0
-	}
-	// Seeking near the end of a very short file (e.g. a single-frame GIF,
-	// duration ~0.04s) lands after the only frame: ffmpeg exits 0 but
-	// encodes nothing. Take the first frame instead.
-	if durationSec > 0 && ((timeStamp == 0 && durationSec < 1) || thumbnailTime >= durationSec) {
-		thumbnailTime = 0
-	}
-	useMiddle := durationSec > 6
+	thumbnailTime := videoThumbnailStart(durationSec, timeStamp)
 
-	targetSize := 600
+	targetSize := 448
 	if sz, ok := cacheSizes[cache]; ok {
-		targetSize = sz
+		targetSize = min(targetSize, sz)
 	}
 	// Keep GIF and high-chroma sources playable on browser H.264 decoders.
 	scaleExpr := fmt.Sprintf("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p", targetSize, targetSize)
 
 	run := func(seek float64) error {
-		timeStr := fmt.Sprintf("%.3f", seek)
-		var args []string
-		if useMiddle && seek > 0 {
-			args = []string{"-y", "-ss", timeStr, "-i", mediaPath, "-vf", scaleExpr, "-t", "2", "-an", thumbPath}
-		} else {
-			args = []string{"-y", "-i", mediaPath, "-ss", timeStr, "-vf", scaleExpr, "-t", "2", "-an", thumbPath}
+		args := []string{"-y"}
+		if seek > 0 {
+			args = append(args, "-ss", fmt.Sprintf("%.3f", seek))
 		}
+		args = append(args, "-i", mediaPath, "-map", "0:V:0", "-vf", scaleExpr, "-t", "4", "-an", thumbPath)
 
-		ctx, cancel := context.WithTimeout(context.Background(), videoThumbTimeout)
+		encodeCtx, cancel := context.WithTimeout(ctx, videoThumbTimeout)
 		defer cancel()
 
-		cmd := exec.CommandContext(ctx, ffmpegPath, args...)
+		cmd := exec.CommandContext(encodeCtx, ffmpegPath, args...)
 		platform.HideSubprocessWindow(cmd)
 		if output, err := cmd.CombinedOutput(); err != nil {
-			if ctx.Err() == context.DeadlineExceeded {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if encodeCtx.Err() == context.DeadlineExceeded {
 				log.Printf("ffmpeg video thumbnail timed out after %v for %s", videoThumbTimeout, mediaPath)
 				return fmt.Errorf("ffmpeg timed out after %v", videoThumbTimeout)
 			}

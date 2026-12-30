@@ -22,6 +22,7 @@ import { TEXT_CAPTURE_LANGUAGES } from '../metadata/text-capture';
 import { subscribeStream, streamConnected } from '../../stream-bus';
 import { onIdleAfterFirstPaint } from '../../first-paint';
 import { displayTagLabel } from '../../tag-display';
+import { previewSource } from '../../context-selection';
 import type { Predicate } from '../../query/types';
 import useOnClickOutside from '../../hooks/useOnClickOutside';
 import { absorbNextClick } from '../../absorb-next-click';
@@ -154,7 +155,7 @@ function loadSelectedTypes(): string[] {
 
 type ContextTarget =
   | { type: 'library' }
-  | { type: 'file'; path: string; momentTime?: number }
+  | { type: 'file'; path: string; momentTime?: number; searchPreview?: boolean }
   | { type: 'tag'; tag: string }
   | { type: 'category'; category: string };
 
@@ -235,6 +236,7 @@ const JOB_TITLES: Record<string, string> = {
   autotag: 'Auto-Tagging',
   embed: 'Photo index',
   'video-embed': 'Search index',
+  'thumbnail-regenerate': 'Regenerate thumbnails',
   faces: 'Face Scan',
   'faces-cluster': 'Face Clustering',
   dedupe: 'Deduplicate',
@@ -794,13 +796,13 @@ export default function ContextPalette() {
   const isFolderContext =
     effectiveTarget.type === 'library' &&
     !(currentStateType === 'db' && dbQuery.tags.length > 0);
-  const encodeQuery64 = (q: string) =>
+  const encode64 = (q: string) =>
     btoa(
       new TextEncoder()
         .encode(q)
         .reduce((s, b) => s + String.fromCharCode(b), '')
     );
-  const query64 = encodeQuery64(queryString);
+  const query64 = encode64(queryString);
 
   // Visual/vector similarity search. With a discrete multi-selection it
   // searches for media most similar to the GROUP: one composite `similar`
@@ -1324,6 +1326,8 @@ export default function ContextPalette() {
     );
   };
 
+  const [queueingThumbnails, setQueueingThumbnails] = useState(false);
+
   // Launches the selected chips in the current mode. `missing` fills gaps;
   // `all` replaces (adds `--overwrite`). Everything becomes ONE job: a
   // single op runs as its own task, several run as a `process` job — one
@@ -1344,7 +1348,7 @@ export default function ContextPalette() {
         ? `${queryString} tagcount:<3`
         : queryString;
     const effectiveQuery64 =
-      effectiveQuery === queryString ? query64 : encodeQuery64(effectiveQuery);
+      effectiveQuery === queryString ? query64 : encode64(effectiveQuery);
 
     // The job target must be the LAST token (the server takes the final
     // ParseCommand token as the job input). An explicit selection is passed
@@ -1374,6 +1378,10 @@ export default function ContextPalette() {
         ? `${ops[0]}${overwrite} ${targetTail}`
         : `process --ops=${ops.join(',')}${overwrite} ${targetTail}`;
 
+    await submitJob(input, fields);
+  };
+
+  async function submitJob(input: string, fields?: Record<string, string>) {
     try {
       const headers: HeadersInit = { 'Content-Type': 'application/json' };
       if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
@@ -1398,7 +1406,7 @@ export default function ContextPalette() {
       });
       libraryService.send('HIDE_CONTEXT_PALETTE');
     }
-  };
+  }
 
   // A saved transform opens the Transform flow at its settings, to check and run.
   const handleOpenSavedTransform = (intent: IntentId, t: PromptTemplate) => {
@@ -1449,6 +1457,24 @@ export default function ContextPalette() {
   };
 
   if (!display || !canWrite) return null;
+
+  // Several selected moments can share a path. Preserve each timestamp,
+  // including 0 (the first frame), separately from an untimed preview.
+  const thumbnailTargets = hasSelection && serverAvailable && authToken
+    ? Array.from(new Set(previews ?? selection))
+        .map(previewSource)
+        .filter(({ path }) => isIndexableVideo(path) || /\.(gif|ogg)$/i.test(path))
+    : [];
+  const regenerateThumbnails = async () => {
+    if (!thumbnailTargets.length || queueingThumbnails) return;
+    setQueueingThumbnails(true);
+    try {
+      const encoded = encode64(JSON.stringify(thumbnailTargets));
+      await submitJob(`thumbnail-regenerate --items64=${encoded}`);
+    } finally {
+      setQueueingThumbnails(false);
+    }
+  };
 
   const indexFiles =
     hasSelection ? selection : effectiveTarget.type === 'file' ? [effectiveTarget.path] : null;
@@ -1700,6 +1726,18 @@ export default function ContextPalette() {
           notify={(event) => libraryService.send(event)}
           close={() => libraryService.send('HIDE_CONTEXT_PALETTE')}
         />
+      )}
+
+      {thumbnailTargets.length > 0 && (
+        <button
+          type="button"
+          className="merge-selection-btn"
+          title="Rebuild the selected video previews at their displayed timestamps"
+          onClick={regenerateThumbnails}
+          disabled={queueingThumbnails}
+        >
+          Regenerate thumbnails ({thumbnailTargets.length})
+        </button>
       )}
 
       {serverAvailable && authToken && (

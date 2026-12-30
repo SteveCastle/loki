@@ -125,9 +125,10 @@ type pathRequest struct {
 }
 
 type mediaPreviewRequest struct {
-	Path      string  `json:"path"`
-	Cache     any     `json:"cache"`
-	TimeStamp float64 `json:"timeStamp"`
+	SearchPreview bool    `json:"searchPreview"`
+	Path          string  `json:"path"`
+	Cache         any     `json:"cache"`
+	TimeStamp     float64 `json:"timeStamp"`
 }
 
 type gifMetadataResponse struct {
@@ -867,6 +868,20 @@ func lokiMediaPreviewHandler(deps *Dependencies) http.HandlerFunc {
 		default:
 			cache = "thumbnail_path_600"
 		}
+		if req.SearchPreview {
+			if currentConfig.DBPath == "" || getFileType(req.Path) != "video" {
+				httpError(w, "a library and video are required for search previews", http.StatusBadRequest)
+				return
+			}
+			root := filepath.Join(filepath.Dir(currentConfig.DBPath), searchPreviewDir)
+			path, err := searchThumbnail(r.Context(), deps.Storage, req.Path, root, cache, req.TimeStamp, false)
+			if err != nil {
+				httpError(w, "search preview generation failed", http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, path)
+			return
+		}
 		if req.TimeStamp == 0 {
 			deps.DB.QueryRow(
 				fmt.Sprintf("SELECT %s FROM media WHERE path = ?", cache),
@@ -1000,6 +1015,27 @@ func mediaThumbnailHandler(deps *Dependencies) http.HandlerFunc {
 			if v, err := strconv.ParseFloat(tsStr, 64); err == nil {
 				timeStamp = v
 			}
+		}
+
+		if search, _ := strconv.ParseBool(r.URL.Query().Get("searchPreview")); search {
+			if !mediaReadAllowed(deps, r, filePath) {
+				http.Error(w, "path is not within any configured storage root", http.StatusForbidden)
+				return
+			}
+			if currentConfig.DBPath == "" || getFileType(filePath) != "video" {
+				http.Error(w, "a library and video are required for search previews", http.StatusBadRequest)
+				return
+			}
+			root := filepath.Join(filepath.Dir(currentConfig.DBPath), searchPreviewDir)
+			path, err := searchThumbnail(r.Context(), deps.Storage, filePath, root, cache, timeStamp, false)
+			if err != nil {
+				http.Error(w, "Search preview generation failed", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.Header().Set("Content-Type", "video/mp4")
+			http.ServeFile(w, r, path)
+			return
 		}
 
 		// A thumbnail recorded in the DB wins — for S3 media it's an
@@ -2711,21 +2747,11 @@ func lokiRegenerateThumbnailHandler(deps *Dependencies) http.HandlerFunc {
 		}
 		basePath := filepath.Dir(dbPath)
 
-		// Delete existing thumbnail if present
-		oldPath := getThumbnailPath(req.Path, basePath, cache, req.TimeStamp)
-		os.Remove(oldPath)
-
-		generated, err := generateThumbnailThrottled(r.Context(), req.Path, basePath, cache, req.TimeStamp)
+		generated, err := rebuildThumbnail(r.Context(), deps.DB, deps.Storage, req.Path, basePath, cache, req.TimeStamp)
 		if err != nil {
 			httpError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-
-		// Update DB
-		deps.DB.Exec(
-			fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
-			generated, req.Path,
-		)
 
 		writeJSON(w, generated)
 	}

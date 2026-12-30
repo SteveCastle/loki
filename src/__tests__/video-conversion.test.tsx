@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { refreshThumbnails } from '../renderer/thumbnail-revision';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 // A format the browser can't decode errors the <video>. The player then asks
@@ -30,7 +31,7 @@ jest.mock('../renderer/state', () => {
 });
 jest.mock('../renderer/platform', () => ({
   __esModule: true,
-  mediaUrl: (p: string) => `media:${p}`,
+  mediaUrl: (p: string, v?: number) => `media:${p}${v ? `?v=${v}` : ''}`,
   hlsUrl: null,
   get playableVideo() {
     return mockConverts
@@ -98,22 +99,28 @@ it('seeks between moment hits from the same source including the first frame', (
 });
 
 it('keys a first-frame preview separately from the default midpoint', async () => {
-  const client = new QueryClient();
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const ref = createRef<HTMLVideoElement>();
-  mockPreview.mockResolvedValue('preview.mp4');
-  const tile = (time: number, moment: boolean) => (
+  mockPreview.mockClear().mockResolvedValue('preview.mp4');
+  const tile = (time: number | undefined, moment: boolean) => (
     <QueryClientProvider client={client}>
       <Video path="moments.mp4" orientation="landscape" mediaRef={ref} startTime={time}
         cache="thumbnail_path_600" isMoment={moment} />
     </QueryClientProvider>
   );
-  const r = render(tile(0, false));
+  const r = render(tile(undefined, false));
+  await settle();
+  r.rerender(tile(0, false));
   await settle();
   r.rerender(tile(0, true));
   await settle();
   r.rerender(tile(3.125, true));
   await settle();
-  expect(mockPreview.mock.calls.map((args) => args[2])).toEqual([0, -1, 3.125]);
+  r.rerender(tile(3.125, false));
+  await settle();
+  expect(mockPreview.mock.calls.map((args) => [args[2], args[4]])).toEqual([
+    [0, undefined], [-1, undefined], [-1, true], [3.125, true], [3.125, undefined],
+  ]);
 });
 
 it('can cancel without accepting a late response', async () => {
@@ -245,4 +252,39 @@ describe('a video that loads without a picture', () => {
     await settle();
     expect(mockOpen).not.toHaveBeenCalled();
   });
+});
+
+it('reloads a rewritten thumbnail URL and retains that version when remounted', async () => {
+  const client = new QueryClient();
+  mockPreview.mockClear().mockResolvedValue('same-preview.mp4');
+  const tile = () => render(
+    <QueryClientProvider client={client}>
+      <Video path="clip.mp4" orientation="landscape" cache="thumbnail_path_600" isMoment startTime={0} />
+    </QueryClientProvider>
+  );
+  const { unmount } = tile();
+  await waitFor(() => expect(video()?.getAttribute('src')).toBe('media:same-preview.mp4'));
+  act(() => refreshThumbnails(['clip.mp4']));
+  await waitFor(() => expect(video()?.getAttribute('src')).toMatch(/^media:same-preview\.mp4\?v=\d+$/));
+  expect(mockPreview.mock.calls.map((args) => args[2])).toEqual([-1, -1]);
+  const revised = video().getAttribute('src');
+  unmount();
+  tile();
+  await waitFor(() => expect(video()?.getAttribute('src')).toBe(revised));
+});
+
+it('resolves an expired search preview once without requesting a permanent thumbnail', async () => {
+  mockPreview.mockClear().mockResolvedValue('expired.mp4');
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Video path="expired-source.mp4" orientation="landscape" cache="thumbnail_path_600"
+        isMoment startTime={2} />
+    </QueryClientProvider>
+  );
+  await waitFor(() => expect(video()?.getAttribute('src')).toBe('media:expired.mp4'));
+  fireEvent.error(video());
+  await waitFor(() => expect(video()?.getAttribute('src')).toMatch(/\?v=\d+$/));
+  fireEvent.error(video());
+  expect(screen.getByText('Preview unavailable')).toBeTruthy();
+  expect(mockPreview.mock.calls.map((args) => args[4])).toEqual([true, true]);
 });

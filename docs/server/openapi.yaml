@@ -6167,6 +6167,14 @@ paths:
         winning, so a `fields` entry overrides the same option given in `input`.
 
 
+        For selected video previews send `thumbnail-regenerate --items64=<base64>` as `input`.
+        Encode a UTF-8 JSON array of objects containing a library `path`, optional `timeStamp`
+        in seconds and optional `searchPreview` boolean. Omit the timestamp for the file
+        midpoint. Zero means the first frame. Set `searchPreview` to true with a timestamp
+        to replace the disposable search preview. Completed jobs report source paths in
+        `output_files` for refreshing tiles.
+
+
         The task id is not validated here: an unknown task is accepted and the job fails when it
         runs. The job is assigned to a fresh single-node workflow (its `workflow_id` is set).
       x-access: admin
@@ -8241,6 +8249,13 @@ paths:
                     for an explicit match at the beginning. Nonzero requests use a separate
                     cache file and leave the default thumbnail column untouched.
                   default: 0
+                searchPreview:
+                  type: boolean
+                  default: false
+                  description: >-
+                    Cache a video match locally for up to 24 hours, subject to size limits.
+                    Zero selects the first frame in this mode. Saved tag and file previews
+                    stay separate.
             example:
               path: D:/videos/clip.mp4
               cache: thumbnail_path_600
@@ -9149,11 +9164,11 @@ paths:
       tags:
         - Media Library
       operationId: regenerateMediaThumbnail
-      summary: Delete and regenerate one thumbnail of a local item.
+      summary: Regenerate one persistent thumbnail.
       description: >
-        Removes the cached file at the deterministic cache path, generates a new one, stores it in
-        the item's column and returns its path. Only local media is supported (there is no S3
-        branch). An unrecognised `cache` is treated as `thumbnail_path_600`.
+        Replaces the cached thumbnail and returns its path. Only untimed standard and large
+        thumbnails update the media row. Video replacements are validated before publication.
+        An unrecognised `cache` is treated as `thumbnail_path_600`.
 
 
         The handler does not check the method; clients send `POST`.
@@ -9377,6 +9392,14 @@ paths:
           schema:
             type: number
             default: 0
+        - name: searchPreview
+          in: query
+          description: >-
+            Serve a temporary video search clip from the local search cache with private,
+            no-store caching. Zero selects the first frame. Even S3 sources use local previews.
+          schema:
+            type: boolean
+            default: false
         - name: If-None-Match
           in: header
           required: false

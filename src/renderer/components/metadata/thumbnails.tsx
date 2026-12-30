@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { listThumbnails, regenerateThumbnail } from '../../platform';
+import { refreshThumbnails, useThumbnailRevision } from '../../thumbnail-revision';
 import { getFileType, FileTypes } from '../../../file-types';
 import { Image } from '../media-viewers/image';
 import { Video } from '../media-viewers/video';
@@ -17,7 +18,7 @@ export default function Thumbnails({ path }: { path: string }) {
   const [loading, setLoading] = useState(false);
   const [regening, setRegening] = useState<string | null>(null);
   const canWrite = useCanWrite();
-  const [version, setVersion] = useState(0);
+  const version = useThumbnailRevision(path);
 
   const fileType = useMemo(() => getFileType(path), [path]);
 
@@ -38,15 +39,13 @@ export default function Thumbnails({ path }: { path: string }) {
     return () => {
       cancelled = true;
     };
-  }, [path]);
+  }, [path, version]);
 
   const regenerate = async (cache: ThumbInfo['cache']) => {
     try {
       setRegening(cache);
       await regenerateThumbnail(path, cache);
-      const results = await listThumbnails(path);
-      setThumbs(results);
-      setVersion((v) => v + 1);
+      refreshThumbnails([path]);
     } catch (e) {
       console.error(e);
     } finally {
@@ -125,7 +124,6 @@ export default function Thumbnails({ path }: { path: string }) {
                       cache={
                         t.cache as 'thumbnail_path_1200' | 'thumbnail_path_600'
                       }
-                      startTime={0}
                       version={version}
                       handleLoad={handlePreviewLoaded}
                     />

@@ -14,12 +14,12 @@ beforeEach(() => jest.clearAllMocks());
 
 it('copies each selected video moment as a separate MP4 with one file-list write', async () => {
   const items = [
-    { path: 'one.mp4', timeStamp: 0 },
+    { path: 'one.mp4', timeStamp: 0, momentStart: 0 },
     { path: 'one.mp4', timeStamp: 4.25 },
     { path: 'photo.jpg' },
     { path: 'two.mov' },
   ];
-  const first = previewKey('one.mp4', 0);
+  const first = previewKey('one.mp4', 0, true);
   const selection = extendSelection(
     [first],
     'range',
@@ -45,7 +45,16 @@ it('copies each selected video moment as a separate MP4 with one file-list write
   expect(fetchMediaPreview).toHaveBeenCalledWith(
     'one.mp4',
     'thumbnail_path_600',
-    -1
+    -1,
+    undefined,
+    true
+  );
+  expect(fetchMediaPreview).toHaveBeenCalledWith(
+    'one.mp4',
+    'thumbnail_path_600',
+    4.25,
+    undefined,
+    undefined
   );
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(invoke).toHaveBeenCalledWith('copy-file-into-clipboard', [

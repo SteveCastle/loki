@@ -502,6 +502,13 @@ export let on: (
   callback: (...args: unknown[]) => void
 ) => () => void;
 export let mediaUrl: (path: string, version?: string | number) => string;
+// Stream web search previews from the source's thumbnail endpoint. A direct
+// cache path could expire or be outside the viewer's permitted media roots.
+export const searchPreviewUrl = isElectron
+  ? null
+  : (path: string, cache: string, ts: number, version: number) =>
+      `/media/thumbnail?path=${encodeURIComponent(path)}&cache=${cache}&ts=${ts}&searchPreview=1` +
+      (version ? `&v=${version}` : '');
 export let hlsUrl: ((path: string) => string) | null;
 /** Converted copies of videos the browser can't decode (main/playable-video.ts).
  * Null on the web, where HLS does that job. */
@@ -585,7 +592,8 @@ export let fetchMediaPreview: (
   timeStamp?: number,
   // Web only: aborts the request when the tile unmounts, which also stops
   // the server queueing a thumbnail nobody will see.
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  searchPreview?: boolean
 ) => Promise<string | null>;
 
 export let fetchTagPreview: (tag: string) => Promise<string | null>;
@@ -735,9 +743,11 @@ if (isElectron) {
     visual?.abort();
     invoke('cancel-media-query', []).catch(() => undefined);
   };
-  // Three args only: an AbortSignal can't cross IPC.
-  fetchMediaPreview = (path, cache, timeStamp) =>
-    window.electron.fetchMediaPreview(path, cache, timeStamp);
+  // An AbortSignal can't cross IPC.
+  fetchMediaPreview = (path, cache, timeStamp, _signal, searchPreview) =>
+    searchPreview
+      ? window.electron.fetchMediaPreview(path, cache, timeStamp, true)
+      : window.electron.fetchMediaPreview(path, cache, timeStamp);
   fetchTagPreview = window.electron.fetchTagPreview;
   fetchTagCount = window.electron.fetchTagCount;
   listThumbnails = window.electron.listThumbnails;
@@ -1009,8 +1019,10 @@ if (isElectron) {
     controller?.abort();
   };
 
-  fetchMediaPreview = (path, cache, timeStamp, signal) =>
-    jsonPost('/api/media/preview', { path, cache, timeStamp }, signal);
+  fetchMediaPreview = (path, cache, timeStamp, signal, searchPreview) =>
+    jsonPost('/api/media/preview', {
+      path, cache, timeStamp, searchPreview: searchPreview || undefined,
+    }, signal);
 
   fetchTagPreview = (tag) =>
     jsonPost('/api/tags/preview', { label: tag });

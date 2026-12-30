@@ -10,14 +10,20 @@
 export type ExtendMode = 'range' | 'single';
 
 // File actions operate on unique paths. Preview actions also distinguish
-// multiple selected moments in the same file. NUL cannot occur in a path.
-export function previewKey(path: string, seconds?: number): string {
-  return seconds == null ? path : `${path}\0${seconds}`;
+// multiple moments in the same file, and a temporary search preview from
+// a timestamped tag at the same time. NUL cannot occur in a path.
+export function previewKey(path: string, seconds?: number, searchPreview = false): string {
+  if (seconds == null) return path;
+  return `${path}\0${seconds}${searchPreview ? '\0search' : ''}`;
 }
 
 export function previewSource(key: string) {
-  const [path, seconds] = key.split('\0');
-  return { path, timeStamp: seconds == null ? undefined : Number(seconds) };
+  const [path, seconds, kind] = key.split('\0');
+  return {
+    path,
+    timeStamp: seconds == null ? undefined : Number(seconds),
+    searchPreview: kind === 'search' || undefined,
+  };
 }
 
 /**
@@ -38,12 +44,12 @@ export function extendSelection(
   anchorIdx: number | null,
   idx: number | undefined,
   path: string,
-  items: Array<{ path: string; timeStamp?: number }>,
+  items: Array<{ path: string; timeStamp?: number; momentStart?: number }>,
   timed = false
 ): string[] {
   const itemKey = (i: number) =>
     timed && items[i]
-      ? previewKey(items[i].path, items[i].timeStamp)
+      ? previewKey(items[i].path, items[i].timeStamp, items[i].momentStart != null)
       : items[i]?.path;
   if (mode === 'single' || anchorIdx === null || typeof idx !== 'number') {
     const key =

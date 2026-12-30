@@ -190,7 +190,7 @@ type LibraryState = {
     position: { x: number; y: number };
     target:
       | { type: 'library' }
-      | { type: 'file'; path: string; momentTime?: number }
+      | { type: 'file'; path: string; momentTime?: number; searchPreview?: boolean }
       | { type: 'tag'; tag: string }
       | { type: 'category'; category: string };
     // Multi-item selection built while the palette is open (shift+right-click
@@ -1488,7 +1488,7 @@ export const libraryMachine = createMachine(
                   // when there is one, seeded as the range anchor.
                   selection: target.type === 'file' ? [target.path] : [],
                   previewSelection: target.type === 'file'
-                    ? [previewKey(target.path, target.momentTime)]
+                    ? [previewKey(target.path, target.momentTime, target.searchPreview)]
                     : [],
                   anchorIdx: typeof event.idx === 'number' ? event.idx : null,
                 };

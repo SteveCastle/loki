@@ -1,4 +1,5 @@
-import { render, act, fireEvent } from '@testing-library/react';
+import { render, renderHook, act, fireEvent } from '@testing-library/react';
+import { useThumbnailRevision } from '../renderer/thumbnail-revision';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 // Job output never moves the user's view: new files are offered on the job's
@@ -98,6 +99,29 @@ describe('job results', () => {
     streamHandler = null;
     mockSend.mockClear();
     mockOpenInNewWindow.mockClear();
+  });
+
+  it('refreshes only successful thumbnails on a terminal job update', () => {
+    const { container } = renderToasts();
+    const { result } = renderHook(() => [
+      useThumbnailRevision('C:/media/test.mp4'),
+      useThumbnailRevision('C:/media/other.mp4'),
+    ]);
+    const preview = {
+      ...job, command: 'thumbnail-regenerate', input: '--items64=foo/bar',
+      output_files: ['c:\\MEDIA\\test.mp4'],
+    };
+    emitJob('update', preview);
+    expect(container.textContent).toContain('Regenerating Video Thumbnails');
+    expect(container.textContent).not.toContain('items64');
+    expect(result.current).toEqual([0, 0]);
+    emitJob('update', { ...preview, state: 'completed' });
+    expect(result.current[0]).toBeGreaterThan(0);
+    expect(result.current[1]).toBe(0);
+    const previous = result.current[0];
+    emitJob('update', { ...preview, id: 'job-2', state: 'error' });
+    expect(result.current[0]).toBeGreaterThan(previous);
+    expect(result.current[1]).toBe(0);
   });
 
   it('lists new files on the job toast and opens them in a new window, never moving the cursor', () => {

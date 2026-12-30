@@ -63,7 +63,7 @@ const GetPlayer = React.memo(
           mediaRef={mediaRef as React.RefObject<HTMLVideoElement>}
           orientation={orientation}
           cache={imageCache}
-          startTime={startTime}
+          startTime={props.startTime}
           handleLoad={onMediaLoad}
           loadDelay={LIST_LOAD_DELAY}
         />
@@ -133,7 +133,7 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
       state.context.contextPalette.display &&
       (state.context.contextPalette.previewSelection
         ? selectionSet(state.context.contextPalette.previewSelection).has(
-            previewKey(item.path, item.timeStamp)
+            previewKey(item.path, item.timeStamp, item.momentStart != null)
           )
         : selectionSet(state.context.contextPalette.selection).has(item.path))
   );
@@ -284,7 +284,12 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
         // background's shift+right-click.)
         libraryService.send('SHOW_CONTEXT_PALETTE', {
           position: { x: e.clientX, y: e.clientY },
-          target: { type: 'file', path: item.path, momentTime: item.timeStamp },
+          target: {
+            type: 'file',
+            path: item.path,
+            momentTime: item.timeStamp,
+            searchPreview: item.momentStart != null,
+          },
           idx,
         });
       } else {
@@ -293,7 +298,7 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
         });
       }
     },
-    [libraryService, idx, item.path, item.timeStamp]
+    [libraryService, idx, item.path, item.timeStamp, item.momentStart]
   );
 
   // Touch-only corner control (see list-item.css): opens this item

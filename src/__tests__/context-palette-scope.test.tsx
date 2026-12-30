@@ -132,6 +132,7 @@ jest.mock('../renderer/onboarding/requirements', () => ({
 }));
 
 import ContextPalette from '../renderer/components/controls/context-palette';
+import { previewKey } from '../renderer/context-selection';
 
 let client: QueryClient;
 
@@ -175,8 +176,36 @@ describe('context palette scope toggle', () => {
     ) as any;
   });
 
+  it('regenerates only selected video previews, preserving every distinct moment', async () => {
+    const path = 'C:/media/東京 film.mp4';
+    const gif = 'C:/media/loop.GIF';
+    mockContext.contextPalette.selection = [FILE, path, gif];
+    mockContext.contextPalette.previewSelection = [
+      FILE, previewKey(path, 0, true), previewKey(path, 5.25), previewKey(path, 0, true),
+      previewKey(path, 5.25, true), path, gif,
+    ];
+    renderPalette();
+    await act(async () => {
+      fireEvent.click(screen.getByText('Regenerate thumbnails (5)'));
+    });
+    const input = lastJobInput();
+    expect(input).toMatch(/^thumbnail-regenerate --items64=\S+$/);
+    const encoded = input.split('--items64=')[1];
+    expect(JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'))).toEqual([
+      { path, timeStamp: 0, searchPreview: true }, { path, timeStamp: 5.25 },
+      { path, timeStamp: 5.25, searchPreview: true }, { path }, { path: gif },
+    ]);
+    expect(mockSend).toHaveBeenCalledWith('HIDE_CONTEXT_PALETTE');
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('Entire library'));
+    });
+    expect(screen.queryByText(/Regenerate thumbnails/)).toBeNull();
+  });
+
   it('runs on the explicit path list by default, and on the library query once widened', async () => {
     renderPalette();
+    expect(screen.queryByText(/Regenerate thumbnails/)).toBeNull();
 
     // Default scope: the right-clicked file only.
     expect(screen.getByText('1 file')).toBeTruthy();

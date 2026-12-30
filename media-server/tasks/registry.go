@@ -60,6 +60,7 @@ func init() {
 	RegisterTaskIO("remove", "Remove Media", TaskIO{Category: CatLibrary, Inputs: ins(filesIn(PortMedia, "items")), Library: true}, nil, removeFromDB)
 	RegisterTaskIO("cleanup", "Clean Up Missing Media", taskIO(CatLibrary, nil), cleanupOptions, cleanUpFn)
 	RegisterTaskIO("thumbnail-cleanup", "Clean Up Orphaned Thumbnails", taskIO(CatLibrary, nil), thumbnailCleanupOptions, thumbnailCleanupTask)
+	RegisterTaskIO("thumbnail-regenerate", "Regenerate Video Thumbnails", libraryIO(PortMedia, PortVideo, PortImage), nil, thumbnailRegenerateTask)
 	RegisterTaskIO("autotag", "Auto Tag (ONNX)", libraryIO(PortMedia), itemOpTaskOptions("autotag"), makeItemOpTaskFn("autotag"))
 	RegisterTaskIO("embed", "Visual Embedding (ONNX)", libraryIO(PortMedia), itemOpTaskOptions("embed"), makeItemOpTaskFn("embed"))
 	RegisterTaskIO("video-embed", "Video Embedding", libraryIO(PortMedia, PortVideo, PortImage), videoEmbedOptions, videoEmbedTask)
@@ -311,7 +312,7 @@ func GetTasks() TaskMap {
 // restarts its interrupted item on resume. Add a task here only when its loop
 // really polls PauseRequested per item.
 var gracefulPauseTasks = map[string]bool{
-	"cleanup": true, "thumbnail-cleanup": true,
+	"cleanup": true, "thumbnail-cleanup": true, "thumbnail-regenerate": true,
 	"autotag": true, "embed": true, "describe": true, "transcribe": true, textCaptureOp: true,
 	"hash": true, "dimensions": true, "mtime": true, "process": true, "faces": true,
 	"assign-person": true, "metadata": true, "hls": true, "move": true,

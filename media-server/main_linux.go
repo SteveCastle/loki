@@ -2318,7 +2318,6 @@ func main() {
 	queue := jobqueue.NewQueueWithDB(db)
 	log.Printf("Job queue initialized. Current jobs: %d", len(queue.GetJobs()))
 	tasks.ApplyHostLimits(queue, currentConfig)
-	currentRunners = runners.New(queue)
 
 	// â€“â€“â€“ auth service â€“â€“â€“
 	authService := auth.NewAuthService(db, currentConfig.JWTSecret)
@@ -2334,6 +2333,8 @@ func main() {
 	}
 	tasks.SetStorageRegistry(storageReg)
 	wireRemoteExistence(storageReg)
+	wireThumbnailRegeneration(storageReg)
+	currentRunners = runners.New(queue)
 	deps = &Dependencies{
 		Queue:   queue,
 		DB:      db,
@@ -2344,6 +2345,7 @@ func main() {
 	// Background idle scheduler (mode/config-gated; dormant when off). Reads
 	// deps.Queue on every tick, so it follows database switches transparently.
 	startAutoScheduler(deps)
+	go runSearchPreviewCleanup()
 
 	// â€“â€“â€“ embedding vector index (best-effort, non-fatal) â€“â€“â€“
 	//

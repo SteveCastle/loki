@@ -4,6 +4,12 @@ import crypto from 'crypto';
 import * as clipboard from './clipboard';
 import type Store from 'electron-store';
 import { asyncCreateThumbnail } from './image-processing';
+import {
+  checkSearchPreviewPath,
+  scheduleSearchPreviewCleanup,
+  searchPreviewBase,
+  thumbnailTiers,
+} from './search-preview-cache';
 import { getFileType } from '../file-types';
 import { IpcMainInvokeEvent, shell } from 'electron';
 import fs from 'fs';
@@ -441,7 +447,8 @@ const loadMediaByTags =
 type FetchMediaPreviewInput = [
   filePath: string,
   cache?: string,
-  timeStamp?: number
+  timeStamp?: number,
+  searchPreview?: boolean
 ];
 const fetchMediaPreview =
   (db: Database, store: Store) =>
@@ -449,7 +456,10 @@ const fetchMediaPreview =
     const filePath = args[0];
     return enqueuePreview(filePath, async () => {
       const cache = args[1] || 'thumbnail_path_600';
-      const timeStamp = args[2] || 0;
+      const searchPreview = args[3] === true;
+      // Zero is a real hit at the first frame. Both preview generators
+      // reserve 0 for the default midpoint and use -1 for the first frame.
+      const timeStamp = args[2] || (searchPreview ? -1 : 0);
       const userHomeDirectory = require('os').homedir();
       const defaultBasePath = path.join(
         path.join(userHomeDirectory, '.lowkey')
@@ -459,16 +469,25 @@ const fetchMediaPreview =
         'regenerateMediaCache',
         false
       ) as boolean;
-      const basePath = path.dirname(dbPath);
+      const libraryDir = path.dirname(dbPath);
+      const basePath = searchPreview ? searchPreviewBase(libraryDir) : libraryDir;
       const thumbnailFullPath = getMediaCachePath(
         filePath,
         basePath,
         cache,
         timeStamp
       );
-      // await insertMedia(db, filePath);
-
-      const thumbnailExists = await checkIfMediaCacheExists(thumbnailFullPath);
+      let reusable = true;
+      if (searchPreview) {
+        reusable = await checkSearchPreviewPath(
+          libraryDir,
+          cache,
+          thumbnailFullPath
+        );
+        void scheduleSearchPreviewCleanup(libraryDir, thumbnailFullPath);
+      }
+      const thumbnailExists =
+        reusable && (await checkIfMediaCacheExists(thumbnailFullPath));
       if (!thumbnailExists || regenerateMediaCache) {
         await asyncCreateThumbnail(filePath, basePath, cache, timeStamp);
       }
@@ -1295,17 +1314,11 @@ export {
 // New helpers to manage thumbnails for a given media path
 type ListThumbnailsInput = [string];
 type ThumbnailInfo = {
-  cache: 'thumbnail_path_100' | 'thumbnail_path_600' | 'thumbnail_path_1200';
+  cache: (typeof thumbnailTiers)[number];
   path: string;
   exists: boolean;
   size: number;
 };
-
-const caches: ThumbnailInfo['cache'][] = [
-  'thumbnail_path_100',
-  'thumbnail_path_600',
-  'thumbnail_path_1200',
-];
 
 const listThumbnails =
   (store: Store) =>
@@ -1319,7 +1332,7 @@ const listThumbnails =
     const timeStamp = 0; // images ignore timestamp hashing; videos use it
 
     const results: ThumbnailInfo[] = await Promise.all(
-      caches.map(async (cache) => {
+      thumbnailTiers.map(async (cache) => {
         const thumbnailFullPath = getMediaCachePath(
           filePath,
           basePath,

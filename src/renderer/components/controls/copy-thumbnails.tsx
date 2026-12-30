@@ -20,12 +20,14 @@ export async function copyVideoThumbnails(
   async function work() {
     while (next < keys.length) {
       const i = next++;
-      const { path, timeStamp } = previewSource(keys[i]);
+      const { path, timeStamp, searchPreview } = previewSource(keys[i]);
       try {
         const file = await fetchMediaPreview(
           path,
           'thumbnail_path_600',
-          timeStamp === 0 ? -1 : timeStamp
+          timeStamp === 0 ? -1 : timeStamp,
+          undefined,
+          searchPreview
         );
         if (file && /\.mp4$/i.test(file) && file !== path) paths[i] = file;
       } catch {

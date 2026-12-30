@@ -495,6 +495,7 @@ export function Detail({ offset = 0 }: { offset?: number }) {
                 ? {
                     type: 'file',
                     path: item.path,
+                    searchPreview: item.momentStart != null,
                     momentTime: mediaRef.current instanceof HTMLVideoElement
                       ? mediaRef.current.currentTime
                       : undefined,

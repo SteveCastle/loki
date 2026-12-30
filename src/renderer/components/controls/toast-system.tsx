@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { GlobalStateContext } from '../../state';
 import { send, mediaServerBase, isElectron, on, openInNewWindow } from '../../platform';
 import { subscribeStream } from '../../stream-bus';
+import { refreshThumbnails } from '../../thumbnail-revision';
 import { baseName, jobInputPaths, navigateToMedia } from '../../job-paths';
 import filter from '../../filter';
 import {
@@ -35,6 +36,7 @@ interface JobRunnerJob {
   errored_at?: string;
   progress_done?: number;
   progress_total?: number;
+  output_files?: string[] | null;
   // Set between a pause request and the job actually parking (graceful
   // pauses wait for the current item; GPU runs stop at once).
   pause_requested?: boolean;
@@ -145,6 +147,11 @@ export const getJobTitle = (job: JobRunnerJob): string => {
       return 'Removing Media';
     case 'cleanup':
       return 'Cleaning Up';
+    case 'thumbnail-regenerate':
+      if (job.state === 'completed') return 'Video Thumbnails Regenerated';
+      if (job.state === 'error') return 'Could Not Regenerate All Thumbnails';
+      if (job.state === 'cancelled') return 'Thumbnail Regeneration Cancelled';
+      return 'Regenerating Video Thumbnails';
     case 'ingest':
       return 'Importing Media';
     case 'move':
@@ -447,7 +454,8 @@ const JobToast: React.FC<JobToastProps> = ({
     return null;
   };
 
-  const filePath = extractFilePath(job.input);
+  // A thumbnail selection is encoded as a single --items64 argument.
+  const filePath = job.command === 'thumbnail-regenerate' ? null : extractFilePath(job.input);
 
   const handleOpenJobDetail = () => {
     send('open-external', [`${mediaServerBase}/job/${job.id}`]);
@@ -763,6 +771,16 @@ export function ToastSystem() {
       // so data refreshes regardless of whether the toast is showing.
       if (!dismissedJobsRef.current.has(job.id)) {
         setJobs((prev) => new Map(prev).set(job.id, job));
+      }
+
+      // A partially successful job can have outputs even on cancellation or
+      // failure. Only refresh previews, leaving the current video playing.
+      if (
+        job.command === 'thumbnail-regenerate' &&
+        ['completed', 'cancelled', 'error'].includes(job.state) &&
+        job.output_files?.length
+      ) {
+        refreshThumbnails(job.output_files);
       }
 
       // Handle job completion

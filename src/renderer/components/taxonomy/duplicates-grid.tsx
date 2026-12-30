@@ -188,7 +188,6 @@ function MemberPreview({ path }: { path: string }) {
         scaleMode="cover"
         orientation="landscape"
         cache="thumbnail_path_600"
-        startTime={0}
       />
     );
   }
