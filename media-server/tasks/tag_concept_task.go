@@ -245,12 +245,14 @@ func runTagConcept(ctx context.Context, j *jobqueue.Job, q *jobqueue.Queue, log 
 	var last time.Time
 	progress := func(done, total int, message string) {
 		// Avoid a queue write and SSE broadcast per vector on large photo jobs.
-		if done == 0 || done >= total-2 || time.Since(last) >= time.Second {
+		update := done == 0 || done >= total-2 || time.Since(last) >= time.Second
+		if update {
 			_ = q.SetJobProgress(j.ID, done, total+1)
-			if message != "" {
-				log(message)
-			}
 			last = time.Now()
+		}
+		// Keep every skipped input in the log even during a fast batch.
+		if message != "" && (update || strings.HasPrefix(message, "Skipped ") || strings.HasPrefix(message, "Usable clips:")) {
+			log(message)
 		}
 	}
 	var model []byte

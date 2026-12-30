@@ -26,6 +26,8 @@ For a narrower search or indexing job, open **Video** and its options. Choose **
 
 To retrain, return to the same tag and mode. The last submitted choices are saved per library and tag name. **Use all** includes newly eligible matches the next time you train. Explicit picks and negatives stay fixed until edited. Stale picks must be removed or selected again. Editing a tag never starts a training job. A failed run leaves the previous classifier in service.
 
+Video training skips inaccessible sources and clips that fail to decode. Other timestamps in the same video can still contribute. The job log identifies skipped inputs and reports usable counts for each class. Training requires at least one usable positive and one usable negative. Skips leave your saved selections intact so a future run can retry repaired files.
+
 Search phrases are shared across the server's libraries and unique within each mode. The same phrase can have a Photo model and a Video model. The models live in the server account's `photo-concepts/` and `video-concepts/` directories, with private selections in each `selections/` subdirectory. The first successful training fixes the phrase. A phrase already owned by another tag or an existing script model must be changed before starting.
 
 ## Search with a learned motion

@@ -68,6 +68,82 @@ func TestFitVideoConceptRanges(t *testing.T) {
 	}
 }
 
+func TestConceptClipsSkipBrokenInputsOnly(t *testing.T) {
+	first, later := 2., 8.
+	samples := []ConceptSample{
+		{Path: "missing.mp4", Positive: true},
+		{Path: "missing.mp4", Positive: true, TimeStamp: &later},
+		{Path: "damaged.mp4", Positive: true, TimeStamp: &first},
+		{Path: "damaged.mp4", Positive: true, TimeStamp: &later},
+		{Path: "short.mp4"},
+		{Path: "valid.mp4"},
+	}
+	paths, groups, err := groupConceptSamples(t.Context(), samples, "test", "video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := func(_ context.Context, path string) (int64, error) {
+		if path == "missing.mp4" {
+			return 0, os.ErrNotExist
+		}
+		return 12000, nil
+	}
+	decode := func(_ context.Context, path string, start, span int64, fps float64, visit func(int64, []byte) error) error {
+		if err := visit(start, []byte{1}); err != nil {
+			return err
+		}
+		if path == "short.mp4" {
+			return nil
+		}
+		if err := visit(start+125, []byte{2}); err != nil {
+			return err
+		}
+		if path == "damaged.mp4" && start == 0 {
+			// FFmpeg can emit frames before it encounters corruption.
+			return errors.New("ffmpeg: [h264] Invalid NAL unit size")
+		}
+		return nil
+	}
+	calls := 0
+	enc := temporalTestEncoder{video: func([][]byte) ([]float32, error) {
+		calls++
+		v := make([]float32, 1024)
+		v[0] = 1
+		return v, nil
+	}}
+	last := 0
+	var lines []string
+	report := func(done int, message string) {
+		if done < last || done > len(samples) {
+			t.Fatalf("progress %d -> %d", last, done)
+		}
+		last = done
+		lines = append(lines, message)
+	}
+	rows, err := collectConceptClips(t.Context(), samples, paths, groups, true, enc, probe, decode, report)
+	if err != nil || len(rows) != 2 || !rows[0].positive || rows[1].positive || calls != 12 || last != len(samples) {
+		t.Fatal(len(rows), calls, last, err)
+	}
+	for _, part := range []string{"missing.mp4", "damaged.mp4", "Invalid NAL unit size", "short.mp4", "1 positive, 1 negative", "4 unreadable"} {
+		if !strings.Contains(strings.Join(lines, "\n"), part) {
+			t.Fatalf("missing %q in %v", part, lines)
+		}
+	}
+
+	ignore := func(int, string) {}
+	broken := errors.New("encoder disconnected")
+	enc.video = func([][]byte) ([]float32, error) { return nil, broken }
+	if _, err = collectConceptClips(t.Context(), samples, paths, groups, false, enc, probe, decode, ignore); !errors.Is(err, broken) {
+		t.Fatal("masked encoder failure", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stop := func(context.Context, string) (int64, error) { cancel(); return 0, os.ErrNotExist }
+	if _, err = collectConceptClips(ctx, samples, paths, groups, false, enc, stop, decode, ignore); !errors.Is(err, context.Canceled) {
+		t.Fatal("masked cancellation", err)
+	}
+}
+
 func TestFitConceptTemporalFeatures(t *testing.T) {
 	var frames []conceptFrame
 	decode := func(ctx context.Context, path string, start, span int64, fps float64, visit func(int64, []byte) error) error {

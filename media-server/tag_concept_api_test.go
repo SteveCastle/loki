@@ -30,6 +30,22 @@ func TestTagConceptVideoInstalled(t *testing.T) {
 	appconfig.Set(appconfig.Config{OnnxFileTimeoutSeconds: 120})
 	root := t.TempDir()
 	d := conceptTestLibrary(t, root)
+	addVideo := func(video, tag string) {
+		t.Helper()
+		if _, err := d.DB.Exec("insert into media(path) values(?)", video); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.DB.Exec("insert into media_tag_by_category(media_path,tag_label,category_label,time_stamp) values(?,?,'birds',3.5)", video, tag); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A tagged file can exist and still be undecodable. The other parrot
+	// and owl should suffice for both the linear and temporal classifiers.
+	broken := filepath.Join(root, "broken.mp4")
+	if err := os.WriteFile(broken, []byte("invalid video"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	addVideo(broken, "parrot")
 	for i, tag := range []string{"parrot", "owl"} {
 		video := filepath.Join(root, tag+".mp4")
 		pattern := []string{"testsrc2", "smptebars"}[i]
@@ -37,12 +53,7 @@ func TestTagConceptVideoInstalled(t *testing.T) {
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("fixture %v %s", err, b)
 		}
-		if _, err := d.DB.Exec("insert into media(path) values(?)", video); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := d.DB.Exec("insert into media_tag_by_category(media_path,tag_label,category_label,time_stamp) values(?,?,'birds',3.5)", video, tag); err != nil {
-			t.Fatal(err)
-		}
+		addVideo(video, tag)
 	}
 	handler := tagConceptHandler(d)
 	rr := postJSON(handler, map[string]any{"action": "examples", "mode": "video", "label": "parrot", "random": true, "limit": 1})
@@ -51,12 +62,28 @@ func TestTagConceptVideoInstalled(t *testing.T) {
 		t.Fatal(rr.Body.String())
 	}
 	sel := tasks.ConceptSelection{Label: "parrot", Phrase: "moving test", All: true, Negatives: page.Samples, Temporal: true}
-	rr = postJSON(handler, map[string]any{"action": "train", "mode": "video", "label": "parrot", "selection": sel})
-	var status tasks.TagConcept
-	if rr.Code != 202 || json.Unmarshal(rr.Body.Bytes(), &status) != nil {
-		t.Fatal(rr.Body.String())
+	train := func() string {
+		t.Helper()
+		rr := postJSON(handler, map[string]any{"action": "train", "mode": "video", "label": "parrot", "selection": sel})
+		var status tasks.TagConcept
+		if rr.Code != http.StatusAccepted || json.Unmarshal(rr.Body.Bytes(), &status) != nil || status.JobID == "" {
+			t.Fatal(rr.Body.String())
+		}
+		return status.JobID
 	}
-	runConceptJob(t, d.Queue, status.JobID, jobqueue.StateCompleted)
+	first := train()
+	runConceptJob(t, d.Queue, first, jobqueue.StateCompleted)
+	_, logs, ok := d.Queue.JobSnapshot(first, 60)
+	warned := false
+	for _, line := range logs {
+		if strings.Contains(strings.ToLower(line), "skip") && strings.Contains(line, "broken.mp4") {
+			warned = true
+			break
+		}
+	}
+	if !ok || !warned {
+		t.Fatalf("expected a warning naming the skipped video, got %v", logs)
+	}
 	files, err := filepath.Glob(filepath.Join(root, "video-concepts", "tag-*.json"))
 	if err != nil || len(files) != 1 {
 		t.Fatal(files, err)
@@ -64,6 +91,25 @@ func TestTagConceptVideoInstalled(t *testing.T) {
 	b, err := os.ReadFile(files[0])
 	if err != nil || !bytes.Contains(b, []byte(`"temporal"`)) || bytes.Contains(b, []byte(".mp4")) {
 		t.Fatal("expected a portable temporal model", err)
+	}
+
+	// Keep the assignment and media record valid. Only decoding the sole
+	// negative fails, so retraining must reject a one-class result.
+	if err := os.WriteFile(filepath.Join(root, "owl.mp4"), []byte("invalid video"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	second := train()
+	if second == first {
+		t.Fatal("retraining did not create a new job")
+	}
+	runConceptJob(t, d.Queue, second, jobqueue.StateError)
+	_, logs, ok = d.Queue.JobSnapshot(second, 60)
+	if !ok || len(logs) == 0 || !strings.Contains(strings.ToLower(logs[len(logs)-1]), "negative") {
+		t.Fatalf("expected an explanation of the missing negative class, got %v", logs)
+	}
+	after, err := os.ReadFile(files[0])
+	if err != nil || !bytes.Equal(b, after) {
+		t.Fatalf("failed retraining changed the previously published temporal model: %v", err)
 	}
 }
 

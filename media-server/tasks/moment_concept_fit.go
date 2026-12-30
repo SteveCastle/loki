@@ -26,41 +26,70 @@ func fitVideoConcept(ctx context.Context, samples []ConceptSample, phrase string
 	if err != nil {
 		return nil, err
 	}
-	done, total := 0, len(samples)+1
+	// Missing tools are a setup failure, not a reason to reject every example.
+	for _, tool := range []string{"ffprobe", "ffmpeg"} {
+		if deps.BundledOrEmpty(tool) == "" {
+			return nil, bundledMissing(tool)
+		}
+	}
+	total := len(samples) + 1
 	if temporal {
 		total++
 	}
-	report := func(message string) {
+	report := func(done int, message string) {
 		if progress != nil {
 			progress(done, total, message)
 		}
 	}
-	report("Preparing Clipstral")
+	report(0, "Preparing Clipstral")
 	enc, err := NewMomentEncoder(ctx, MomentMotionModel, true)
 	if err != nil {
 		return nil, err
 	}
 	defer enc.Close()
-	// Localize and probe a source once even if there are many tags on it.
-	// Only one clip's JPEGs are live. Keep float32 vectors between clips.
+	rows, err := collectConceptClips(ctx, samples, paths, groups, temporal, enc, conceptDuration, DecodeMoments, report)
+	if err != nil {
+		return nil, err
+	}
+	return conceptArtifact(ctx, rows, phrase, temporal, func(step int, message string) {
+		report(len(samples)+step, message)
+	}, MomentMotionModel, clipstralRevision, "center4-8fps-v1", temporalConceptDim)
+}
+
+// Only input errors are recoverable. In particular, never treat a failed
+// Clipstral worker or an invalid embedding as a bad video.
+type unreadableClip struct{ error }
+
+func collectConceptClips(ctx context.Context, samples []ConceptSample, paths []string, groups map[string][]int, temporal bool, enc MomentEncoder, probe func(context.Context, string) (int64, error), decode conceptDecoder, report func(int, string)) ([]conceptExample, error) {
 	rows := make([]conceptExample, 0, len(samples))
+	done, positive, duplicates := 0, 0, 0
+	// Probe each source once. If just one seek is corrupt, keep other
+	// independently decodable tagged moments from the same source.
 	for _, path := range paths {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		report("Reading " + filepath.Base(path))
-		err := func() error {
-			local, cleanup, err := localizeItem(ctx, path)
-			if err != nil {
-				return err
+		name := filepath.Base(path)
+		report(done, "Reading "+name)
+		indices := groups[path]
+		local, cleanup, err := localizeItem(ctx, path)
+		var duration int64
+		if err == nil {
+			duration, err = probe(ctx, local)
+		}
+		if err != nil {
+			cleanup()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
 			}
+			done += len(indices)
+			report(done, fmt.Sprintf("Skipped video %q (%d examples): %.500s", name, len(indices), err))
+			continue
+		}
+		err = func() error {
 			defer cleanup()
-			duration, err := conceptDuration(ctx, local)
-			if err != nil {
-				return err
-			}
 			seen := make(map[int64]bool)
-			for _, i := range groups[path] {
+			for _, i := range indices {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
@@ -70,27 +99,47 @@ func fitVideoConcept(ctx context.Context, samples []ConceptSample, phrase string
 					if label != s.Positive {
 						return fmt.Errorf("the same clip at %.3fs is both positive and negative", float64(start)/1000)
 					}
+					duplicates++
 					done++
-					report("Skipped duplicate clip")
 					continue
 				}
 				seen[start] = s.Positive
-				report(fmt.Sprintf("Encoding clip %d of %d", done+1, len(samples)))
-				row, err := conceptFeatures(ctx, local, start, span, temporal, enc, DecodeMoments)
+				report(done, fmt.Sprintf("Encoding clip %d of %d", done+1, len(samples)))
+				row, err := conceptFeatures(ctx, local, start, span, temporal, enc, decode)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				if err != nil {
-					return fmt.Errorf("clip at %.3fs: %w", float64(start)/1000, err)
+					var bad unreadableClip
+					if !errors.As(err, &bad) {
+						return fmt.Errorf("clip at %.3fs: %w", float64(start)/1000, err)
+					}
+					done++
+					report(done, fmt.Sprintf("Skipped clip %q at %.3fs: %.500s", name, float64(start)/1000, bad))
+					continue
 				}
 				row.positive = s.Positive
+				if row.positive {
+					positive++
+				}
 				rows = append(rows, row)
 				done++
 			}
 			return nil
 		}()
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 	}
-	return conceptArtifact(ctx, rows, phrase, temporal, func(step int, message string) { done = len(samples) + step; report(message) }, MomentMotionModel, clipstralRevision, "center4-8fps-v1", temporalConceptDim)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	negative := len(rows) - positive
+	report(done, fmt.Sprintf("Usable clips: %d positive, %d negative. Skipped %d unreadable and %d duplicate clips.", positive, negative, done-len(rows)-duplicates, duplicates))
+	if positive == 0 || negative == 0 {
+		return nil, fmt.Errorf("training needs at least one usable positive and one usable negative clip (found %d positive, %d negative). Previous model unchanged", positive, negative)
+	}
+	return rows, nil
 }
 
 type conceptExample struct {
@@ -262,11 +311,14 @@ func conceptFeatures(ctx context.Context, path string, start, span int64, tempor
 		return decodeCtx.Err()
 	})
 	cancel()
+	if ctx.Err() != nil {
+		return row, ctx.Err()
+	}
 	if err != nil {
-		return row, err
+		return row, unreadableClip{err}
 	}
 	if len(frames) < 2 {
-		return row, errors.New("need at least two decoded frames for motion")
+		return row, unreadableClip{errors.New("need at least two decoded frames for motion")}
 	}
 	length := float64(span) / 1000
 	window := func(at, duration float64) ([]float32, error) {
