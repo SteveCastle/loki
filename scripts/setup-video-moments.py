@@ -1,18 +1,10 @@
 """Install the optional local Clipstral encoder. Requires uv, no active venv."""
 import argparse
-import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 
-
-def data_dir():
-    if sys.platform == "win32":
-        return Path(os.environ["APPDATA"]) / "Lowkey Media Viewer"
-    if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/Lowkey Media Viewer"
-    return Path(os.getenv("XDG_DATA_HOME", Path.home() / ".local/share")) / "lowkey-media-viewer"
+from moment_runtime import REPOSITORY, REVISION, runtime_python
 
 
 def main():
@@ -22,8 +14,8 @@ def main():
     uv = shutil.which("uv")
     if not uv:
         sys.exit("Install uv from https://docs.astral.sh/uv/ and retry.")
-    root = data_dir() / "runtimes" / "moments"
-    python = root / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    python = runtime_python()
+    root = python.parent.parent
     if not python.is_file():
         subprocess.run([uv, "venv", root, "--python", "3.13"], check=True)
     install = [uv, "pip", "install", "--python", python]
@@ -42,13 +34,13 @@ def main():
                     "einops==0.8.2", "pillow==13.0.0"], check=True)
     # This revision includes model code. Keep it pinned in sync with moment_models.go.
     subprocess.run([python, "-I", "-c", """
+import sys
 from huggingface_hub import snapshot_download
 print(snapshot_download(
-    "mistralai/Mistral-Multimodal-Embed-1B",
-    revision="bfdaf7bd6fd65a1c3c5cbb3cecf884ce153751ff",
+    sys.argv[1], revision=sys.argv[2],
     allow_patterns=["*.py", "*.json", "*.safetensors", "LICENSE"],
 ))
-"""], check=True)
+""", REPOSITORY, REVISION], check=True)
     print("Installed the local video motion encoder in", root)
 
 

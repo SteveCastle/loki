@@ -43,4 +43,5 @@ CLAUDE.md
 .superpowers/
 docs/superpowers/
 .playwright-mcp/
+scripts/__pycache__/
 docs/models/
