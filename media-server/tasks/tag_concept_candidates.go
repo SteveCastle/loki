@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -240,6 +241,65 @@ func ResolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, 
 	if err != nil {
 		return nil, err
 	}
+	// Palette choices can come from outside the tag's category, including
+	// untagged items. Only accept exact media keys, even for paths which
+	// happen to be readable by this server.
+	manual := make(map[sampleMoment]bool)
+	var additions []ConceptSample
+	split := func(rows []ConceptSample, positive bool) ([]ConceptSample, error) {
+		if !slices.ContainsFunc(rows, func(s ConceptSample) bool { return s.Manual }) {
+			return rows, nil
+		}
+		var ordinary []ConceptSample
+		for _, s := range rows {
+			if !s.Manual {
+				ordinary = append(ordinary, s)
+				continue
+			}
+			k, err := checkedMoment(mode, s)
+			if err != nil {
+				return nil, err
+			}
+			if previous, ok := manual[k]; ok {
+				if previous != positive {
+					return nil, errors.New("the same example is both positive and negative")
+				}
+				continue
+			}
+			var path string
+			err = tx.QueryRowContext(ctx, "SELECT path FROM media WHERE path=?", k.path).Scan(&path)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, errors.New("a manually added example is no longer in this library")
+			}
+			if err != nil {
+				return nil, err
+			}
+			manual[k] = positive
+			sample := conceptSample(path, "", k.time, positive)
+			sample.Manual = true
+			additions = append(additions, sample)
+		}
+		return ordinary, nil
+	}
+	positives, err = split(positives, true)
+	if err != nil {
+		return nil, err
+	}
+	negatives, err = split(negatives, false)
+	if err != nil {
+		return nil, err
+	}
+	// An All exception paired with a manual negative is for the editor's
+	// counts. The override still applies if the source tag changes later.
+	overridden := func(s ConceptSample) bool {
+		k, err := checkedMoment(mode, s)
+		_, ok := manual[k]
+		return err == nil && ok
+	}
+	if len(manual) > 0 {
+		positives = slices.DeleteFunc(slices.Clone(positives), overridden)
+		negatives = slices.DeleteFunc(slices.Clone(negatives), overridden)
+	}
 	var out []ConceptSample
 	if all {
 		out, err = allConceptPositives(ctx, tx, mode, label, category, positives)
@@ -249,14 +309,27 @@ func ResolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, 
 	if err != nil {
 		return nil, err
 	}
-	if len(out) == 0 {
-		return nil, errors.New("select at least one positive example")
-	}
 	neg, err := checkConceptSelections(ctx, tx, mode, label, category, false, negatives)
 	if err != nil {
 		return nil, err
 	}
-	return append(out, neg...), nil
+	if all && len(manual) > 0 {
+		out = slices.DeleteFunc(out, overridden)
+	}
+	out = append(append(out, neg...), additions...)
+	positive := 0
+	for _, s := range out {
+		if s.Positive {
+			positive++
+		}
+	}
+	if positive == 0 {
+		return nil, errors.New("select at least one positive example")
+	}
+	if len(out) == positive {
+		return nil, errors.New("select at least one negative example")
+	}
+	return out, nil
 }
 
 func allConceptPositives(ctx context.Context, tx *sql.Tx, mode, label string, category sql.NullString, excluded []ConceptSample) ([]ConceptSample, error) {
@@ -299,6 +372,9 @@ func allConceptPositives(ctx context.Context, tx *sql.Tx, mode, label string, ca
 }
 
 func checkConceptSelections(ctx context.Context, tx *sql.Tx, mode, label string, category sql.NullString, positive bool, samples []ConceptSample) ([]ConceptSample, error) {
+	if len(samples) == 0 {
+		return nil, nil
+	}
 	eligible := "(" + conceptTime + ")=?"
 	if mode == "photo" {
 		eligible = conceptEmbedded

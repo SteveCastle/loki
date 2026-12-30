@@ -97,7 +97,11 @@ func TagConceptStatus(ctx context.Context, q *jobqueue.Queue, mode, label string
 	if err != nil {
 		return TagConcept{}, err
 	}
-	return files.read(q)
+	status, err := files.read(q)
+	if err == nil && status.Selection != nil && status.Selection.All {
+		err = projectAllChoices(ctx, q.Db, mode, status.Selection)
+	}
+	return status, err
 }
 
 func saveConceptFile(path string, data []byte) error {
@@ -131,6 +135,10 @@ func (files conceptFiles) checkPhrase(mode, phrase string) error {
 }
 
 func QueueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel ConceptSelection) (TagConcept, error) {
+	return queueTagConcept(ctx, q, mode, sel, "")
+}
+
+func queueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel ConceptSelection, expectedID string) (TagConcept, error) {
 	var empty TagConcept
 	files, err := tagConceptFiles(ctx, q.Db, mode, sel.Label)
 	if err != nil {
@@ -163,8 +171,11 @@ func QueueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel Co
 	if err != nil {
 		return empty, err
 	}
-	if old.State != nil && !old.State.IsTerminal() {
+	if conceptBusy(old) {
 		return empty, errors.New("this concept is already queued or training")
+	}
+	if expectedID != "" && old.JobID != expectedID {
+		return empty, errors.New("this concept changed, refresh and try again")
 	}
 	if old.TrainedAt != "" && old.Selection.Phrase != sel.Phrase {
 		return empty, errors.New("retrain using the existing search phrase")
@@ -177,6 +188,9 @@ func QueueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel Co
 	b, err := json.Marshal(next)
 	if err != nil {
 		return empty, err
+	}
+	if len(b) > 16<<20 {
+		return empty, errors.New("selection exceeds 16 MiB")
 	}
 	if err = saveConceptFile(files.selection, b); err != nil {
 		return empty, err
@@ -257,6 +271,9 @@ func runTagConcept(ctx context.Context, j *jobqueue.Job, q *jobqueue.Queue, log 
 	}
 	var model []byte
 	if mode == "photo" {
+		if err := prepareManualPhotos(ctx, q.Db, samples, log); err != nil {
+			return err
+		}
 		log("Using stored image embeddings")
 		model, err = fitPhotoConcept(ctx, q.Db, samples, sel.Phrase, progress)
 	} else {

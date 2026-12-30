@@ -7,6 +7,8 @@ type ConceptSample struct {
 	TimeStamp *float64 `json:"timeStamp"`
 	Tag       string   `json:"tag"`
 	Positive  bool     `json:"positive"`
+	// A palette choice is independent of tag/category membership.
+	Manual bool `json:"manual,omitempty"`
 }
 
 type ConceptSelection struct {
@@ -14,7 +16,8 @@ type ConceptSelection struct {
 	Phrase   string `json:"phrase"`
 	Temporal bool   `json:"temporal"`
 	All      bool   `json:"all"`
-	// When All is set, Positives are exceptions to the tag's current examples.
+	// With All, ordinary positives are exceptions; manual positives are
+	// always included. Negatives can be sibling examples or manual choices.
 	Positives []ConceptSample `json:"positives"`
 	Negatives []ConceptSample `json:"negatives"`
 }

@@ -88,6 +88,16 @@ func collectConceptClips(ctx context.Context, samples []ConceptSample, paths []s
 		}
 		err = func() error {
 			defer cleanup()
+			// Distinct timestamps at the ends of a video (or anywhere on a
+			// very short video) can clamp to the same four-second clip. The
+			// explicit choice for that clip overrides tag membership.
+			overrides := make(map[int64]bool)
+			for _, i := range indices {
+				if samples[i].Manual {
+					start, _ := conceptRange(duration, samples[i].TimeStamp)
+					overrides[start] = true
+				}
+			}
 			seen := make(map[int64]bool)
 			for _, i := range indices {
 				if err := ctx.Err(); err != nil {
@@ -95,6 +105,11 @@ func collectConceptClips(ctx context.Context, samples []ConceptSample, paths []s
 				}
 				s := samples[i]
 				start, span := conceptRange(duration, s.TimeStamp)
+				if overrides[start] && !s.Manual {
+					duplicates++
+					done++
+					continue
+				}
 				if label, ok := seen[start]; ok {
 					if label != s.Positive {
 						return fmt.Errorf("the same clip at %.3fs is both positive and negative", float64(start)/1000)

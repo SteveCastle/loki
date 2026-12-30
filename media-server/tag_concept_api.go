@@ -20,7 +20,9 @@ func tagConceptHandler(deps *Dependencies) http.HandlerFunc {
 		}
 		var req struct {
 			Action, Mode, Label, Sibling string
-			Positive, Random             bool
+			Positive                     *bool
+			Random                       bool
+			Samples                      []tasks.ConceptSample
 			Offset, Limit                int
 			Selection                    *tasks.ConceptSelection
 		}
@@ -35,7 +37,7 @@ func tagConceptHandler(deps *Dependencies) http.HandlerFunc {
 			}
 			return
 		}
-		if decoder.Decode(new(any)) != io.EOF || req.Label == "" || (req.Mode != "photo" && req.Mode != "video") {
+		if decoder.Decode(new(any)) != io.EOF || (req.Action != "list" && req.Label == "") || (req.Mode != "photo" && req.Mode != "video") {
 			httpError(w, "choose a tag and Photo or Video", 400)
 			return
 		}
@@ -47,16 +49,27 @@ func tagConceptHandler(deps *Dependencies) http.HandlerFunc {
 		ctx := r.Context()
 		var data any
 		var err error
+		positive := req.Positive != nil && *req.Positive
 		switch req.Action {
+		case "list":
+			var concepts []tasks.TrainedTagConcept
+			concepts, err = tasks.ListTrainedTagConcepts(ctx, q, req.Mode)
+			data = map[string]any{"concepts": concepts}
+		case "add":
+			if req.Positive == nil || len(req.Samples) == 0 || req.Selection != nil {
+				httpError(w, "choose media and a positive or negative class", 400)
+				return
+			}
+			data, err = tasks.AddConceptExamples(ctx, q, req.Mode, req.Label, positive, req.Samples)
 		case "examples":
 			if req.Limit == 0 {
 				req.Limit = 36
 			}
-			if req.Offset < 0 || req.Limit < 1 || req.Limit > 5000 || (!req.Random && req.Limit > 100) || req.Random && req.Positive {
+			if req.Offset < 0 || req.Limit < 1 || req.Limit > 5000 || (!req.Random && req.Limit > 100) || req.Random && positive {
 				httpError(w, "invalid example page", 400)
 				return
 			}
-			data, err = tasks.ListConceptCandidates(ctx, q.Db, req.Mode, req.Label, req.Positive, req.Sibling, req.Offset, req.Limit, req.Random)
+			data, err = tasks.ListConceptCandidates(ctx, q.Db, req.Mode, req.Label, positive, req.Sibling, req.Offset, req.Limit, req.Random)
 		case "status":
 			data, err = tasks.TagConceptStatus(ctx, q, req.Mode, req.Label)
 		case "train":
@@ -73,7 +86,7 @@ func tagConceptHandler(deps *Dependencies) http.HandlerFunc {
 			httpError(w, err.Error(), 400)
 			return
 		}
-		if req.Action == "train" {
+		if req.Action == "train" || req.Action == "add" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusAccepted)
 		}
