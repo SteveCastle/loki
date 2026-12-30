@@ -4,6 +4,21 @@
 
 import type { Predicate } from '../../query/types';
 
+// Same containers as mediaext.IsVideo. The task filters query matches again.
+export const isIndexableVideo = (path: string) =>
+  /\.(mp4|mov|avi|mkv|webm|wmv|m4v|mpeg|mpg)$/i.test(path);
+
+export function videoJobInput(paths: string[]): string {
+  const videos = Array.from(new Set(paths.filter(isIndexableVideo)));
+  if (!videos.length) return '';
+  // ParseCommand uses a quoted, newline-separated path list with no escape
+  // syntax. Do not let an unusual filename change which items get indexed.
+  if (videos.some((p) => /["\r\n]/.test(p))) {
+    throw new Error('This selection includes a filename with quotes or a line break. Use a folder or tag query.');
+  }
+  return `"${videos.join('\n')}"`;
+}
+
 // Wrap a value in double quotes so multi-word values (e.g. "Exchange Student")
 // survive the server lexer's whitespace splitting. Embedded quotes are escaped.
 export function quoteValue(value: string): string {

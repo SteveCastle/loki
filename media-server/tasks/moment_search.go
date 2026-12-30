@@ -1,0 +1,401 @@
+package tasks
+
+import (
+	"container/heap"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"sort"
+	"strings"
+
+	"github.com/stevecastle/shrike/embedvec"
+	"github.com/stevecastle/shrike/media"
+	"github.com/stevecastle/shrike/mediaext"
+)
+
+type MomentQuery struct {
+	Scope, FrameModel string
+	Time              *float64 // seconds, present for an explicit reference frame including zero
+	Terms             []QueryTerm
+	Refine            bool
+	Limit             int
+	Allowed           func(string) bool
+}
+
+type MomentHit struct {
+	Path                   string
+	TimeMS, StartMS, EndMS int64
+	Score                  float32
+	step                   int64
+}
+
+func (q MomentQuery) encode(ctx context.Context, enc MomentEncoder, motion bool) ([]float32, error) {
+	var vecs [][]float32
+	var weights []float32
+	for i, t := range q.Terms {
+		var v []float32
+		var err error
+		switch t.Kind {
+		case "text":
+			v, err = enc.Text(t.Value)
+		case "image":
+			v, err = enc.Image(t.Image)
+		case "path":
+			var pos *float64
+			if i == 0 {
+				pos = q.Time
+			}
+			v, err = encodeMomentPath(ctx, enc, t.Value, pos, motion)
+		default:
+			return nil, errors.New("unsupported moment query term")
+		}
+		if err != nil {
+			return nil, err
+		}
+		vecs = append(vecs, v)
+		weights = append(weights, t.Weight)
+	}
+	return embedvec.Combine(vecs, weights)
+}
+
+func encodeMomentPath(ctx context.Context, enc MomentEncoder, path string, pos *float64, motion bool) ([]float32, error) {
+	local, clean, err := localizeItem(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	defer clean()
+	if !mediaext.IsVideo(path) {
+		if !mediaext.IsImage(path) {
+			return nil, errors.New("choose a video or image reference")
+		}
+		img, tmp, err := extractFrameForFile(ctx, local, OnnxFileTimeout())
+		if err != nil {
+			return nil, err
+		}
+		if tmp != "" {
+			defer os.Remove(tmp)
+		}
+		data, err := os.ReadFile(img)
+		if err != nil {
+			return nil, err
+		}
+		return enc.Image(data)
+	}
+	duration := int64(probeVideoDuration(ctx, local) * 1000)
+	start := duration / 2
+	if pos != nil {
+		if *pos < 0 || *pos > 1e9 {
+			return nil, errors.New("invalid reference time")
+		}
+		start = int64(math.Round(*pos * 1000))
+	}
+	if !motion {
+		// A seek directly to the playhead can skip the frame on screen:
+		// FFmpeg discards frames before the seek time. Keep the last PTS
+		// at or before the playhead, including a paused very last frame.
+		var frame []byte
+		for _, lead := range []int64{125, 2000} {
+			from := max(0, start-lead)
+			err = DecodeMoments(ctx, local, from, start-from+1, 0, func(ms int64, b []byte) error {
+				if ms <= start {
+					frame = b
+				}
+				return nil
+			})
+			if err != nil && !errors.Is(err, errNoFrame) {
+				return nil, err
+			}
+			if frame != nil {
+				return enc.Image(frame)
+			}
+			if from == 0 {
+				break
+			}
+		}
+		return nil, errors.New("no frame at reference time")
+	}
+	const length = 4000
+	start = max(0, start-length/2)
+	if duration > 0 {
+		start = min(start, max(0, duration-length))
+	}
+	var frames [][]byte
+	err = DecodeMoments(ctx, local, start, length, 4, func(ms int64, b []byte) error {
+		frames = append(frames, b)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(frames) == 0 {
+		return nil, errors.New("no frames at reference time")
+	}
+	return enc.Video(MomentWindow(frames))
+}
+
+// A bounded min heap retains candidates only, never the library vectors.
+type momentHeap []MomentHit
+
+func (h momentHeap) Len() int           { return len(h) }
+func (h momentHeap) Less(i, j int) bool { return betterMoment(h[j], h[i]) }
+func (h momentHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *momentHeap) Push(v any)        { *h = append(*h, v.(MomentHit)) }
+func (h *momentHeap) Pop() any          { n := len(*h) - 1; v := (*h)[n]; *h = (*h)[:n]; return v }
+func betterMoment(a, b MomentHit) bool {
+	if a.Score != b.Score {
+		return a.Score > b.Score
+	}
+	if a.Path != b.Path {
+		return a.Path < b.Path
+	}
+	return a.TimeMS < b.TimeMS
+}
+
+func topMoments(ctx context.Context, db *sql.DB, model string, motion bool, query []float32, q MomentQuery) ([]MomentHit, error) {
+	query = embedvec.Normalize(query)
+	var h momentHeap
+	capacity := max(64, q.Limit*4)
+	// Collapse a run of adjacent high-scoring samples to its local peaks
+	// before it can crowd unrelated scenes out of the candidate heap.
+	var prev MomentHit
+	var left float32 = -2
+	push := func() {
+		if prev.Path == "" || prev.Score <= left {
+			return
+		}
+		if len(h) < capacity {
+			heap.Push(&h, prev)
+		} else if betterMoment(prev, h[0]) {
+			h[0] = prev
+			heap.Fix(&h, 0)
+		}
+	}
+	err := media.ScanMoments(ctx, db, model, motion, q.Allowed, func(src media.MomentSource, start, end int64, b []byte) error {
+		if len(query) != len(b) {
+			return fmt.Errorf("incompatible %s video index, rebuild it with Video Embedding", model)
+		}
+		var dot float32
+		var norm int64
+		for i, x := range query {
+			y := int64(int8(b[i]))
+			dot += x * float32(y)
+			norm += y * y
+		}
+		if norm == 0 {
+			return nil
+		}
+		step := src.WindowMS / 2
+		if !motion && src.FPS > 0 {
+			step = int64(1000 / src.FPS)
+		}
+		hit := MomentHit{Path: src.Path, TimeMS: (start + end) / 2, StartMS: start, EndMS: end, Score: dot / float32(math.Sqrt(float64(norm))), step: step}
+		if prev.Path != src.Path || hit.TimeMS-prev.TimeMS > max(2000, step*2) {
+			push()
+			left = -2
+		} else {
+			if prev.Score >= hit.Score {
+				push()
+			}
+			left = prev.Score
+		}
+		prev = hit
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	push()
+	return distinctMoments(h, q.Limit), nil
+}
+
+func distinctMoments(h []MomentHit, limit int) []MomentHit {
+	sort.Slice(h, func(i, j int) bool { return betterMoment(h[i], h[j]) })
+	// One key per two-second interval, checking neighboring bins as well.
+	type key struct {
+		path string
+		bin  int64
+	}
+	used := map[key]int64{}
+	out := h[:0]
+	for _, hit := range h {
+		bin := hit.TimeMS / 2000
+		near := false
+		for i := bin - 1; i <= bin+1; i++ {
+			if t, ok := used[key{hit.Path, i}]; ok && absMillis(t-hit.TimeMS) < 2000 {
+				near = true
+				break
+			}
+		}
+		if near {
+			continue
+		}
+		used[key{hit.Path, bin}] = hit.TimeMS
+		out = append(out, hit)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+func absMillis(t int64) int64 {
+	if t < 0 {
+		return -t
+	}
+	return t
+}
+
+// Reciprocal rank fusion avoids comparing raw cosine values from two
+// unrelated model spaces. Give overlapping clips the matching frame's PTS.
+func fuseMoments(frames, clips []MomentHit, limit int) []MomentHit {
+	if len(frames) == 0 {
+		return clips
+	}
+	if len(clips) == 0 {
+		return frames
+	}
+	type key struct {
+		path   string
+		second int64
+	}
+	byTime := map[key]int{}
+	rank := func(i int) float32 { return 30.5 / float32(61+i) }
+	for i := range frames {
+		frames[i].Score = rank(i)
+		byTime[key{frames[i].Path, frames[i].TimeMS / 1000}] = i
+	}
+	out := frames
+	for i, c := range clips {
+		c.Score = rank(i)
+		best := -1
+		for sec := c.StartMS / 1000; sec <= c.EndMS/1000; sec++ {
+			if j, ok := byTime[key{c.Path, sec}]; ok && frames[j].TimeMS >= c.StartMS && frames[j].TimeMS <= c.EndMS && (best < 0 || j < best) {
+				best = j
+			}
+		}
+		if best < 0 {
+			out = append(out, c)
+			continue
+		}
+		if out[best].EndMS == out[best].StartMS {
+			out[best].Score += c.Score
+			out[best].StartMS, out[best].EndMS = c.StartMS, c.EndMS
+		}
+	}
+	return distinctMoments(out, limit)
+}
+
+// Only re-decode the leading candidates, and only for local sources. A
+// missing/offline file does not make the rest of the search unusable.
+func refineMoments(ctx context.Context, hits []MomentHit, enc MomentEncoder, query []float32, motion bool) {
+	for i := range hits[:min(5, len(hits))] {
+		h := &hits[i]
+		if strings.HasPrefix(h.Path, "s3://") || ctx.Err() != nil {
+			continue
+		}
+		start, end := h.StartMS, h.EndMS
+		fps := float64(0)
+		if motion {
+			fps = 4
+		} else {
+			radius := min(1000, max(125, h.step/2))
+			start, end = max(0, h.TimeMS-radius), h.TimeMS+radius
+		}
+		bestTime, bestScore := h.TimeMS, h.Score
+		if motion {
+			bestScore = -2
+		}
+		count := 0
+		err := DecodeMoments(ctx, h.Path, start, end-start+1, fps, func(ms int64, b []byte) error {
+			if count >= 64 {
+				return nil
+			}
+			count++
+			v, err := enc.Image(b)
+			if err != nil {
+				return err
+			}
+			s := embedvec.CosineSim(query, v)
+			if s > bestScore {
+				bestScore = s
+				bestTime = ms
+			}
+			return nil
+		})
+		if err != nil || count == 0 {
+			continue
+		}
+		h.TimeMS = bestTime
+		if !motion {
+			h.Score = bestScore
+			h.StartMS = bestTime
+			h.EndMS = bestTime
+		}
+	}
+}
+
+func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit, error) {
+	if q.Scope != "both" && q.Scope != "motion" && q.Scope != "frames" {
+		return nil, errors.New("invalid video search scope")
+	}
+	if q.FrameModel == "" {
+		q.FrameModel = DefaultEmbedModelID
+	}
+	if _, ok := EmbedModelByID(q.FrameModel); !ok {
+		return nil, errors.New("unknown video frame model")
+	}
+	if q.Limit < 1 || len(q.Terms) == 0 {
+		return nil, errors.New("empty video search")
+	}
+	var frames, clips []MomentHit
+	var available bool
+	for _, motion := range []bool{false, true} {
+		if (motion && q.Scope == "frames") || (!motion && q.Scope == "motion") {
+			continue
+		}
+		model := q.FrameModel
+		if motion {
+			model = MomentMotionModel
+		}
+		var indexed bool
+		err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM video_index_state WHERE model=? AND samples>0)", model).Scan(&indexed)
+		if err != nil {
+			return nil, err
+		}
+		if !indexed {
+			continue
+		}
+		available = true
+		enc, err := NewMomentEncoder(ctx, model, false)
+		if err != nil {
+			return nil, err
+		}
+		defer enc.Close()
+		v, err := q.encode(ctx, enc, motion)
+		if err != nil {
+			return nil, err
+		}
+		hits, err := topMoments(ctx, db, model, motion, v, q)
+		if err != nil {
+			return nil, err
+		}
+		if q.Refine {
+			refineMoments(ctx, hits, enc, v, motion)
+			hits = distinctMoments(hits, q.Limit)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if motion {
+			clips = hits
+		} else {
+			frames = hits
+		}
+	}
+	if !available {
+		return nil, errors.New("no indexed video moments for this model yet. Choose Index videos in the context palette first")
+	}
+	return fuseMoments(frames, clips, q.Limit), nil
+}

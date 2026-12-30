@@ -200,7 +200,7 @@ func createHash(input string) string {
 func getThumbnailPath(mediaPath, basePath, cache string, timeStamp float64) string {
 	thumbDir := filepath.Join(basePath, cache)
 	hashInput := mediaPath
-	if timeStamp > 0 {
+	if timeStamp != 0 {
 		hashInput += formatTimeStamp(timeStamp)
 	}
 	fileName := createHash(hashInput)
@@ -212,7 +212,7 @@ func getThumbnailPath(mediaPath, basePath, cache string, timeStamp float64) stri
 
 func getS3ThumbnailPath(mediaPath string, backend *storage.S3Backend, cache string, timeStamp float64) string {
 	hashInput := mediaPath
-	if timeStamp > 0 {
+	if timeStamp != 0 {
 		hashInput += formatTimeStamp(timeStamp)
 	}
 	fileName := createHash(hashInput)
@@ -454,14 +454,17 @@ func generateVideoThumbnail(ffmpegPath, mediaPath, thumbPath, cache string, time
 		}
 	}
 
+	// The preview API reserves zero for the default thumbnail and -1 for an explicit first frame.
 	thumbnailTime := timeStamp
 	if thumbnailTime == 0 {
 		thumbnailTime = durationSec / 2
+	} else if thumbnailTime < 0 {
+		thumbnailTime = 0
 	}
 	// Seeking near the end of a very short file (e.g. a single-frame GIF,
 	// duration ~0.04s) lands after the only frame: ffmpeg exits 0 but
 	// encodes nothing. Take the first frame instead.
-	if durationSec > 0 && (durationSec < 1 || thumbnailTime >= durationSec) {
+	if durationSec > 0 && ((timeStamp == 0 && durationSec < 1) || thumbnailTime >= durationSec) {
 		thumbnailTime = 0
 	}
 	useMiddle := durationSec > 6

@@ -242,15 +242,19 @@ export default function CommandPaletteSearch({
           libraryService.send({ type: 'CLEAR_QUERY' });
           clearText();
         }}
+        onScopeQuery={(predicates) =>
+          libraryService.send({ type: 'APPLY_QUERY_STATE', data: { predicates } })
+        }
         onSubmitVisual={
           visualSearchAvailable
-            ? (t) => {
+            ? (t, scope) => {
                 libraryService.send({
                   type: 'ADD_PREDICATE',
                   data: {
                     predicate: {
                       type: 'visual',
                       value: t,
+                      scope,
                       exclude: false,
                       join,
                     },
@@ -278,11 +282,11 @@ export default function CommandPaletteSearch({
         <div className="commandPaletteMeaningHint">
           {hasText ? (
             <>
-              Press <kbd>↵</kbd> to search images by meaning:{' '}
+              Press <kbd>↵</kbd> to search for{' '}
               <span className="meaning-hint-query">“{text.trim()}”</span>
             </>
           ) : (
-            <>✨ Search by meaning — describe what an image looks like, then press <kbd>↵</kbd></>
+            <>Describe a scene or action and press <kbd>↵</kbd></>
           )}
         </div>
       )}

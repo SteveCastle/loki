@@ -19,6 +19,7 @@ import useTagDrop from 'renderer/hooks/useTagDrop';
 import './list-item.css';
 import Tags from '../metadata/tags';
 import FilePathInfo from '../metadata/file-path-info';
+import { timeLabel } from '../../query/moments';
 
 type Props = {
   item: Item;
@@ -39,6 +40,7 @@ const GetPlayer = React.memo(
     orientation: 'portrait' | 'landscape' | 'unknown';
     imageCache: 'thumbnail_path_1200' | 'thumbnail_path_600' | false;
     startTime?: number;
+    isMoment?: boolean;
     onMediaLoad?: React.ReactEventHandler<HTMLImageElement | HTMLVideoElement>;
   }) => {
     const {
@@ -54,7 +56,8 @@ const GetPlayer = React.memo(
       return (
         <Video
           path={path}
-          initialTimestamp={0.5}
+          initialTimestamp={props.isMoment ? 0 : 0.5}
+          isMoment={props.isMoment}
           scaleMode="cover"
           mediaRef={mediaRef as React.RefObject<HTMLVideoElement>}
           orientation={orientation}
@@ -276,7 +279,7 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
         // background's shift+right-click.)
         libraryService.send('SHOW_CONTEXT_PALETTE', {
           position: { x: e.clientX, y: e.clientY },
-          target: { type: 'file', path: item.path },
+          target: { type: 'file', path: item.path, momentTime: item.timeStamp },
           idx,
         });
       } else {
@@ -285,7 +288,7 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
         });
       }
     },
-    [libraryService, idx, item.path]
+    [libraryService, idx, item.path, item.timeStamp]
   );
 
   // Touch-only corner control (see list-item.css): opens this item
@@ -370,6 +373,7 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
           orientation={orientation}
           imageCache={imageCache}
           startTime={item.timeStamp}
+          isMoment={item.momentStart != null}
           onMediaLoad={onDimensionsLoaded ? handleMediaLoad : undefined}
         />
       </div>
@@ -381,6 +385,9 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
       {showFileInfo === 'all' || showFileInfo === 'list' ? (
         <FilePathInfo path={item.path} onNavigate={handleFilePathClick} />
       ) : null}
+      {item.momentStart != null && item.timeStamp != null && (
+        <div className="moment-badge">{timeLabel(item.timeStamp)}</div>
+      )}
       {sortBy === 'similarity' && Number.isFinite(item.score) ? (
         <div className="score-badge">{Math.round((item.score as number) * 100)}%</div>
       ) : null}
@@ -396,6 +403,7 @@ export const ListItem = React.memo(
       prevProps.idx === nextProps.idx &&
       prevProps.height === nextProps.height &&
       prevProps.item.timeStamp === nextProps.item.timeStamp &&
+      prevProps.item.momentStart === nextProps.item.momentStart &&
       prevProps.item.elo === nextProps.item.elo &&
       prevProps.item.weight === nextProps.item.weight &&
       prevProps.item.score === nextProps.item.score

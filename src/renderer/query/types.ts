@@ -33,6 +33,12 @@ export interface BlendNode {
 
 export interface Predicate {
   type: PredicateType;
+  // Only visual/similar/clip predicates can target the separate video indexes.
+  // A missing scope is the existing whole-file search. Zero is a real time.
+  scope?: 'frames' | 'motion' | 'both';
+  frameModel?: string;
+  momentTime?: number;
+  refine?: boolean;
   // Exact value for 'tag'/'category'; substring for 'path'/'description'/'hash'.
   // 'similar' = a media path (find visually similar media via embedding backend).
   // 'visual' = free text query (text→image search via embedding backend).

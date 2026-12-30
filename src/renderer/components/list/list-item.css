@@ -90,6 +90,19 @@
   min-width: 0;
 }
 
+.ListItem .moment-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 10;
+  pointer-events: none;
+  padding: 2px 5px;
+  background: rgba(0, 0, 0, 0.76);
+  color: #fff;
+  font: 600 11px/1.4 ui-monospace, monospace;
+  border-radius: 4px;
+}
+
 .ListItem .score-badge {
   position: absolute;
   top: 6px;

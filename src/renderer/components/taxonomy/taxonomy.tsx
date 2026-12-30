@@ -552,15 +552,19 @@ export default function Taxonomy() {
                 data: { key, mode },
               })
             }
+            onScopeQuery={(predicates) =>
+              libraryService.send({ type: 'APPLY_QUERY_STATE', data: { predicates } })
+            }
             onSubmitVisual={
               visualSearchAvailable
-                ? (t) => {
+                ? (t, scope) => {
                     libraryService.send({
                       type: 'ADD_PREDICATE',
                       data: {
                         predicate: {
                           type: 'visual',
                           value: t,
+                          scope,
                           exclude: false,
                           join: filteringMode === 'OR' ? 'OR' : 'AND',
                         },

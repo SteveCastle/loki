@@ -160,7 +160,10 @@ async function handleResponse(res: Response): Promise<any> {
     return;
   }
   if (res.status === 501) throw new Error('Not available in web mode');
-  if (!res.ok) throw new Error(`API error: ${res.status}`);
+  if (!res.ok) {
+    const data = await res.json().catch(() => undefined);
+    throw new Error(data?.error || `API error: ${res.status}`);
+  }
   const text = await res.text();
   return text ? JSON.parse(text) : undefined;
 }
@@ -718,8 +721,9 @@ if (isElectron) {
       if (visualQueryAbortRef === controller) visualQueryAbortRef = null;
     }
     if (!res.ok) {
+      const detail = await res.json().catch(() => undefined);
       throw new Error(
-        `Visual search failed (HTTP ${res.status}). Is the media server running?`
+        detail?.error || `Visual search failed (HTTP ${res.status}). Is the media server running?`
       );
     }
     const library = await res.json();

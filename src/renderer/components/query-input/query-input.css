@@ -10,6 +10,35 @@
   position: relative;
 }
 
+.query-video-scope,
+.query-video-scope label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+  color: #c3c7cd;
+}
+
+.query-video-scope {
+  padding: 5px 10px;
+  gap: 8px;
+}
+
+.query-video-scope select {
+  color: #e1e7ef;
+  font: inherit;
+  background: #24262c;
+  border: 1px solid #43464d;
+  border-radius: 4px;
+  padding: 2px;
+}
+
+.query-video-scope input[type="checkbox"] {
+  accent-color: #00c896;
+  margin: 0;
+}
+
 /* Chips (active unified query predicates) */
 .query-chips {
   display: flex;

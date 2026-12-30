@@ -1,0 +1,147 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stevecastle/shrike/appconfig"
+	"github.com/stevecastle/shrike/media"
+	"github.com/stevecastle/shrike/tasks"
+)
+
+// Exercise the same endpoint as Electron without touching a real library.
+// Use known scores to check the filter, order, and path-to-moments expansion.
+func TestMomentQueryInstalled(t *testing.T) {
+	if os.Getenv("LOWKEY_MOMENT_SMOKE") != "1" {
+		t.Skip("requires installed text model")
+	}
+	prev := appconfig.Get()
+	t.Cleanup(func() { appconfig.Set(prev) })
+	appconfig.Set(appconfig.Config{OnnxFileTimeoutSeconds: 120})
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if err := media.InitializeSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	v, m, err := tasks.TextQueryVector(ctx, "a red ball")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := make([]float32, len(v))
+	for i, x := range v {
+		bad[i] = -x
+	}
+	for _, path := range []string{"wanted.mp4", "other.mp4"} {
+		if _, err := db.Exec("INSERT INTO media(path) VALUES(?)", path); err != nil {
+			t.Fatal(err)
+		}
+		id, _, _, err := media.BeginMomentIndex(ctx, db, path, m.ID, 1, 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := media.SaveMoments(ctx, db, id, []media.Moment{
+			{Vector: v},
+			{StartMS: 1000, EndMS: 1000, Vector: bad},
+			{StartMS: 3125, EndMS: 3125, Vector: v},
+		}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/media/query", strings.NewReader(`{"mode":"AND","predicates":[{"type":"path","value":"wanted"},{"type":"visual","value":"a red ball","scope":"frames","refine":false}]}`))
+	rec := httptest.NewRecorder()
+	lokiMediaQueryHandler(&Dependencies{DB: db})(rec, req)
+	var items []mediaItemJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil || len(items) != 2 || items[0].Path != "wanted.mp4" || items[1].Path != "wanted.mp4" || *items[0].TimeStamp != 0 || *items[1].TimeStamp != 3.125 {
+		t.Fatal(rec.Body.String(), err)
+	}
+}
+
+func TestMomentExpansionKeepsTimestampZeroAndDistinctHits(t *testing.T) {
+	tag := 42.0
+	items := []mediaItemJSON{{Path: "a", TimeStamp: &tag}, {Path: "a"}, {Path: "b"}}
+	hits := []tasks.MomentHit{
+		{Path: "a", Score: .91, TimeMS: 4250, StartMS: 3000, EndMS: 5000},
+		{Path: "a", Score: .85},
+		{Path: "filtered", Score: 1},
+	}
+	out := expandMoments(items, hits, map[string]float32{"b": .9})
+	if len(out) != 3 || out[0].Path != "a" || *out[0].TimeStamp != 4.25 || *out[0].MomentEnd != 5 || out[1].Path != "b" || out[1].MomentStart != nil || *out[2].TimeStamp != 0 || *out[2].Score != .85 {
+		t.Fatalf("unexpected results: %+v", out)
+	}
+	raw, _ := json.Marshal(out[2])
+	if !strings.Contains(string(raw), `"timeStamp":0`) || !strings.Contains(string(raw), `"momentStart":0`) {
+		t.Fatal(string(raw))
+	}
+}
+
+func TestMomentPreviewCacheAndStats(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := media.InitializeSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	old := currentConfig.DBPath
+	currentConfig.DBPath = filepath.Join(dir, "library.sqlite")
+	defer func() { currentConfig.DBPath = old }()
+	const cache = "thumbnail_path_600"
+	const path = "test.mp4"
+	if err := os.Mkdir(filepath.Join(dir, cache), 0755); err != nil {
+		t.Fatal(err)
+	}
+	names := map[float64]string{}
+	for _, ts := range []float64{0, -1, 4.25} {
+		name := getThumbnailPath(path, dir, cache, ts)
+		// Minimal mdat box for the completed-preview check.
+		data := make([]byte, 4096)
+		data[2] = 16
+		copy(data[4:], "mdat")
+		if err := os.WriteFile(name, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		names[ts] = name
+	}
+	if names[0] == names[-1] || names[0] == names[4.25] {
+		t.Fatal(names)
+	}
+	if _, err := db.Exec("INSERT INTO media(path,thumbnail_path_600) VALUES(?,?)", path, names[0]); err != nil {
+		t.Fatal(err)
+	}
+	deps := &Dependencies{DB: db}
+	for _, ts := range []float64{-1, 4.25, 0} {
+		raw, _ := json.Marshal(map[string]any{"path": path, "cache": cache, "timeStamp": ts})
+		rec := httptest.NewRecorder()
+		lokiMediaPreviewHandler(deps)(rec, httptest.NewRequest(http.MethodPost, "/api/media/preview", strings.NewReader(string(raw))))
+		var result string
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || result != names[ts] {
+			t.Fatalf("preview at %v: %v %s", ts, err, rec.Body.String())
+		}
+	}
+	id, _, _, err := media.BeginMomentIndex(t.Context(), db, path, "f", 1, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := media.SaveMoments(t.Context(), db, id, []media.Moment{{Vector: []float32{1, 0}}}, true); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	momentStatusHandler(deps)(rec, httptest.NewRequest(http.MethodGet, "/api/media/moments/status", nil))
+	var stats struct{ Frames, Clips, Videos, Bytes int }
+	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil || stats.Frames != 1 || stats.Clips != 0 || stats.Videos != 1 || stats.Bytes != 2 {
+		t.Fatal(rec.Body.String(), err)
+	}
+}

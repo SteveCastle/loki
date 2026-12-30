@@ -1751,6 +1751,25 @@ components:
             Composite similarity for `similar`, `clip` and `visual`. The predicate's own `value` is
             the base term with weight 1; each node adds a signed weighted term. Nodes with weight 0
             are skipped.
+        scope:
+          type: string
+          enum: [frames, motion, both]
+          description: >-
+            Search indexed video moments with one similar, clip or visual predicate.
+            Omit for ordinary whole-file search. Scoped queries support weighted blends.
+        frameModel:
+          type: string
+          enum: [siglip2-base-patch16-224, dinov2-base]
+          default: siglip2-base-patch16-224
+          description: Frame index to use. Text requires SigLIP 2.
+        momentTime:
+          type: number
+          minimum: 0
+          description: Reference time in seconds for a similar video. Omit for the midpoint.
+        refine:
+          type: boolean
+          default: true
+          description: Decode frames near leading local hits to refine their playback positions.
         blendMode:
           type: string
           enum:
@@ -1836,7 +1855,13 @@ components:
           description: Label of the driving tag assignment.
         timeStamp:
           type: number
-          description: Video timestamp (seconds) of the driving tag assignment.
+          description: Playback time in seconds for the matching moment or driving tag assignment.
+        momentStart:
+          type: number
+          description: Start of a video match in seconds. Zero is a valid match.
+        momentEnd:
+          type: number
+          description: End of a video match in seconds. Equals momentStart for individual frames.
         score:
           type: number
           description: >-
@@ -7416,6 +7441,44 @@ paths:
             text/plain:
               schema:
                 type: string
+  /api/media/moments/status:
+    get:
+      tags:
+        - Media Library
+      operationId: videoMomentStatus
+      summary: Show video index coverage and local motion encoder availability.
+      x-access: read
+      description: >-
+        Use POST /create with input `video-embed --mode=both --fps=1 --window=4 "D:/Videos/a.mp4"`
+        to index a library video. The last token may also be a quoted newline-separated
+        selection or --query64= followed by a base64 task query. The modes are frames,
+        motion and both. Choose a frame encoder with --model, a frame rate of 0.5, 1, 2 or 4
+        with --fps and a clip duration of 2, 4 or 8 seconds with --window.
+        Rerunning resumes partial work and skips unchanged videos. Use --overwrite
+        for a rebuild or --clear to remove selected vectors for the matching videos.
+      responses:
+        '200':
+          description: Counts across models, including committed samples from jobs in progress.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [frames, clips, videos, bytes, motionReady]
+                properties:
+                  frames:
+                    type: integer
+                  clips:
+                    type: integer
+                  videos:
+                    type: integer
+                  bytes:
+                    type: integer
+                    description: Vector payload bytes, excluding SQLite overhead.
+                  motionReady:
+                    type: boolean
+                    description: Local motion runtime and model files are installed.
+        '500':
+          description: Video index unavailable.
   /api/media/query:
     post:
       tags:
@@ -7449,6 +7512,12 @@ paths:
         that matched only a non-visual branch of an `OR` get score `0`.
 
 
+        One visual predicate can request a video scope. A video can appear at multiple
+        timestamps with distinct scores. The limit applies to moments. Combined search
+        uses reciprocal rank fusion when both indexes contribute. Exclusion still applies
+        to entire files. Video reference queries accept a timestamp of zero.
+
+
         An unknown predicate `type` produces invalid SQL and a `500`.
 
 
@@ -7476,7 +7545,15 @@ paths:
                     - type: orientation
                       value: landscape
                       join: OR
-              similarBlend:
+                videoMoments:
+                  summary: Locate actions in indexed videos
+                  value:
+                    predicates:
+                      - type: visual
+                        value: a person jumping into a swimming pool
+                        scope: both
+                        limit: 50
+                similarBlend:
                 summary: Similarity with a composite blend, inside a tag
                 value:
                   mode: AND
@@ -8125,8 +8202,9 @@ paths:
                 timeStamp:
                   type: number
                   description: >-
-                    Video frame time in seconds. `0` (default) uses the default frame; a non-zero
-                    value gets its own cache file.
+                    Video frame time in seconds. Zero selects the default preview. Send -1
+                    for an explicit match at the beginning. Nonzero requests use a separate
+                    cache file and leave the default thumbnail column untouched.
                   default: 0
             example:
               path: D:/videos/clip.mp4

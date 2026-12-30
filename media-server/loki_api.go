@@ -571,6 +571,8 @@ func lokiMediaQueryHandler(deps *Dependencies) http.HandlerFunc {
 		// Resolve visual predicates (similar/visual/clip) into path sets before
 		// BuildMediaQuery, which is pure and cannot call the model.
 		scoreByPath := map[string]float32{}
+		var moments []tasks.MomentHit
+		var scoped bool
 		hasVisual := false
 		for i := range req.Predicates {
 			pt := req.Predicates[i].Type
@@ -587,6 +589,30 @@ func lokiMediaQueryHandler(deps *Dependencies) http.HandlerFunc {
 				var err error
 				// The chip's own cap (widened 1000 at a time), else the default.
 				limit := predicateLimit(req.Predicates[i], visualCandidateLimit)
+				if p := req.Predicates[i]; p.Scope != "" {
+					if scoped {
+						httpError(w, "Use one video moment search at a time. Combine references on that chip.", http.StatusBadRequest)
+						return
+					}
+					scoped = true
+					found, err := queryMoments(deps, r, p, limit, allow)
+					if err != nil {
+						httpError(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					if !p.Exclude {
+						moments = found
+					}
+					seen := tasks.PathSet{}
+					for _, h := range found {
+						if _, ok := seen[h.Path]; ok {
+							continue
+						}
+						seen[h.Path] = struct{}{}
+						req.Predicates[i].Resolved = append(req.Predicates[i].Resolved, h.Path)
+					}
+					continue
+				}
 				// An image predicate carrying text becomes a blended query: one
 				// combined vector ((1-w)*image + w*text) cosine-scanned once,
 				// rather than two independently-resolved path sets.
@@ -689,7 +715,11 @@ func lokiMediaQueryHandler(deps *Dependencies) http.HandlerFunc {
 			httpError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		sortMediaItemsByScore(items, scoreByPath)
+		if len(moments) > 0 {
+			items = expandMoments(items, moments, scoreByPath)
+		} else {
+			sortMediaItemsByScore(items, scoreByPath)
+		}
 		writeMediaItems(w, items)
 	}
 }
@@ -837,10 +867,12 @@ func lokiMediaPreviewHandler(deps *Dependencies) http.HandlerFunc {
 		default:
 			cache = "thumbnail_path_600"
 		}
-		deps.DB.QueryRow(
-			fmt.Sprintf("SELECT %s FROM media WHERE path = ?", cache),
-			req.Path,
-		).Scan(&thumbPath)
+		if req.TimeStamp == 0 {
+			deps.DB.QueryRow(
+				fmt.Sprintf("SELECT %s FROM media WHERE path = ?", cache),
+				req.Path,
+			).Scan(&thumbPath)
+		}
 
 		if thumbPath.Valid && thumbPath.String != "" {
 			if strings.HasPrefix(thumbPath.String, "s3://") {
@@ -876,10 +908,12 @@ func lokiMediaPreviewHandler(deps *Dependencies) http.HandlerFunc {
 				httpError(w, fmt.Sprintf("S3 thumbnail generation failed: %v", err), http.StatusInternalServerError)
 				return
 			}
-			deps.DB.Exec(
-				fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
-				generated, req.Path,
-			)
+			if req.TimeStamp == 0 {
+				deps.DB.Exec(
+					fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
+					generated, req.Path,
+				)
+			}
 			log.Printf("Generated S3 thumbnail for %s → %s", req.Path, generated)
 			writeJSON(w, generated)
 			return
@@ -898,10 +932,12 @@ func lokiMediaPreviewHandler(deps *Dependencies) http.HandlerFunc {
 		expectedPath := getThumbnailPath(req.Path, basePath, cache, req.TimeStamp)
 		if thumbnailFileValid(expectedPath) {
 			// Thumbnail exists on disk — store in DB for future lookups and return
-			deps.DB.Exec(
-				fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
-				expectedPath, req.Path,
-			)
+			if req.TimeStamp == 0 {
+				deps.DB.Exec(
+					fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
+					expectedPath, req.Path,
+				)
+			}
 			writeJSON(w, expectedPath)
 			return
 		}
@@ -912,10 +948,12 @@ func lokiMediaPreviewHandler(deps *Dependencies) http.HandlerFunc {
 			httpError(w, fmt.Sprintf("thumbnail generation failed: %v", err), http.StatusInternalServerError)
 			return
 		}
-		deps.DB.Exec(
-			fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
-			generated, req.Path,
-		)
+		if req.TimeStamp == 0 {
+			deps.DB.Exec(
+				fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
+				generated, req.Path,
+			)
+		}
 		log.Printf("Generated thumbnail for %s → %s", req.Path, generated)
 		writeJSON(w, generated)
 	}
@@ -968,10 +1006,12 @@ func mediaThumbnailHandler(deps *Dependencies) http.HandlerFunc {
 		// s3:// object we can only find through the DB, and the POST
 		// preview handler stores its results there.
 		var dbThumb sql.NullString
-		deps.DB.QueryRow(
-			fmt.Sprintf("SELECT %s FROM media WHERE path = ?", cache),
-			filePath,
-		).Scan(&dbThumb)
+		if timeStamp == 0 {
+			deps.DB.QueryRow(
+				fmt.Sprintf("SELECT %s FROM media WHERE path = ?", cache),
+				filePath,
+			).Scan(&dbThumb)
+		}
 		if dbThumb.Valid && strings.HasPrefix(dbThumb.String, "s3://") {
 			if backend := deps.Storage.BackendFor(dbThumb.String); backend != nil {
 				if exists, _ := backend.Exists(r.Context(), dbThumb.String); exists {
@@ -1000,10 +1040,12 @@ func mediaThumbnailHandler(deps *Dependencies) http.HandlerFunc {
 				http.Error(w, "Thumbnail generation failed", http.StatusInternalServerError)
 				return
 			}
-			deps.DB.Exec(
-				fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
-				generated, filePath,
-			)
+			if timeStamp == 0 {
+				deps.DB.Exec(
+					fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
+					generated, filePath,
+				)
+			}
 			redirectToPresigned(w, r, backend, generated)
 			return
 		}
@@ -1051,10 +1093,12 @@ func mediaThumbnailHandler(deps *Dependencies) http.HandlerFunc {
 			thumbPath = generated
 
 			// Store in DB for future lookups
-			deps.DB.Exec(
-				fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
-				thumbPath, filePath,
-			)
+			if timeStamp == 0 {
+				deps.DB.Exec(
+					fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
+					thumbPath, filePath,
+				)
+			}
 		}
 
 		// Serve the thumbnail file
@@ -2353,10 +2397,12 @@ func lokiSetTagGroupHandler(deps *Dependencies) http.HandlerFunc {
 // and s3:// media. cache must be a whitelisted thumbnail column name.
 func resolveThumbnailPath(ctx context.Context, deps *Dependencies, mediaPath, cache string, timeStamp float64) (string, error) {
 	var dbThumb sql.NullString
-	deps.DB.QueryRow(
-		fmt.Sprintf("SELECT %s FROM media WHERE path = ?", cache),
-		mediaPath,
-	).Scan(&dbThumb)
+	if timeStamp == 0 {
+		deps.DB.QueryRow(
+			fmt.Sprintf("SELECT %s FROM media WHERE path = ?", cache),
+			mediaPath,
+		).Scan(&dbThumb)
+	}
 	if dbThumb.Valid && dbThumb.String != "" {
 		if strings.HasPrefix(dbThumb.String, "s3://") {
 			if b := deps.Storage.BackendFor(dbThumb.String); b != nil {
@@ -2379,10 +2425,12 @@ func resolveThumbnailPath(ctx context.Context, deps *Dependencies, mediaPath, ca
 		if err != nil {
 			return "", err
 		}
-		deps.DB.Exec(
-			fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
-			generated, mediaPath,
-		)
+		if timeStamp == 0 {
+			deps.DB.Exec(
+				fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
+				generated, mediaPath,
+			)
+		}
 		return generated, nil
 	}
 
@@ -2399,10 +2447,12 @@ func resolveThumbnailPath(ctx context.Context, deps *Dependencies, mediaPath, ca
 			return "", genErr
 		}
 	}
-	deps.DB.Exec(
-		fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
-		generated, mediaPath,
-	)
+	if timeStamp == 0 {
+		deps.DB.Exec(
+			fmt.Sprintf("UPDATE media SET %s = ? WHERE path = ?", cache),
+			generated, mediaPath,
+		)
+	}
 	return generated, nil
 }
 

@@ -11,6 +11,10 @@ import {
   SIMILARITY_LIMIT_STEP,
 } from '../../query/types';
 import { effectiveBlendNodes } from '../../query/reducer';
+import {
+  changeMomentScope, DINO, hasText, isMomentSource, momentNames,
+  SIGLIP, timeLabel, type MomentScope,
+} from '../../query/moments';
 import { displayTagLabel } from '../../tag-display';
 import { TYPE_GLYPH } from './query-history-section';
 import type { FilterModeOption } from '../../../settings';
@@ -83,7 +87,8 @@ interface QueryInputProps {
   // `visual:` (text→image embedding) predicate instead of the normal parse.
   // The toggle state itself is shared via useMeaningMode — parents that need
   // to react (e.g. hide tag suggestions) read the same hook.
-  onSubmitVisual?: (text: string) => void;
+  onSubmitVisual?: (text: string, scope?: MomentScope) => void;
+  onScopeQuery?: (predicates: Predicate[]) => void;
   // A library search is in flight (see hooks/useSearchActivity). The field
   // shows a progress sweep tinted by `busyKind`, chips in `pendingKeys` (not
   // yet reflected by the results on screen) shimmer, and — while nothing new
@@ -138,6 +143,7 @@ export default function QueryInput({
   filteringMode,
   onCycleFilterMode,
   onSubmitVisual,
+  onScopeQuery,
   busy = false,
   busyKind = 'filter',
   pendingKeys,
@@ -150,6 +156,17 @@ export default function QueryInput({
   // the gate (server reachable + logged in) can close while the sticky
   // shared mode is still on, and the field must not keep advertising it.
   const meaningActive = meaningMode && Boolean(onSubmitVisual);
+  const [draftScope, setDraftScope] = useState<MomentScope>();
+  const source = query.predicates.find((p) => isMomentSource(p) && !p.exclude);
+  const scope = source ? source.scope : draftScope;
+  const showFrameOptions = source && (scope === 'frames' || scope === 'both');
+  const setScope = (next?: MomentScope, model = source?.frameModel, refine = source?.refine) => {
+    if (source) {
+      onScopeQuery?.(changeMomentScope(query.predicates, source, next, model, refine));
+    } else {
+      setDraftScope(next);
+    }
+  };
   const toggleMeaningMode = useCallback(() => {
     setMeaningMode(!meaningMode);
     inputRef.current?.focus();
@@ -253,12 +270,13 @@ export default function QueryInput({
     if (trimmed) {
       if (meaningMode && onSubmitVisual) {
         // Commit the raw text as a visual (text→image) embedding search.
-        onSubmitVisual(trimmed);
+        if (scope) onSubmitVisual(trimmed, scope);
+        else onSubmitVisual(trimmed);
       } else {
         onSubmitText();
       }
     }
-  }, [textValue, onSubmitText, meaningMode, onSubmitVisual]);
+  }, [textValue, onSubmitText, meaningMode, onSubmitVisual, scope]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -459,6 +477,7 @@ export default function QueryInput({
                         }}
                       />
                       {baseName}
+                      {p.scope && p.momentTime != null && ` · ${timeLabel(p.momentTime)}`}
                     </>
                   ) : (
                     <>
@@ -648,7 +667,7 @@ export default function QueryInput({
                       </span>
                     );
                   })}
-                  {effNodes.length > 0 && onSetBlendMode && (
+                  {effNodes.length > 0 && onSetBlendMode && !p.scope && (
                     <span
                       className="query-blend-mode"
                       role="group"
@@ -710,6 +729,42 @@ export default function QueryInput({
           })}
         </div>
       )}
+      {onScopeQuery && (meaningActive || source) && (
+        <div className="query-video-scope" onKeyDown={(e) => e.stopPropagation()}>
+          <label>
+            Search in
+            <select
+              value={scope ?? ''}
+              onChange={(e) => setScope((e.target.value || undefined) as MomentScope | undefined)}
+            >
+              <option value="">Media</option>
+              <option value="frames">{momentNames.frames}</option>
+              <option value="motion">{momentNames.motion}</option>
+              <option value="both">Frames + motion</option>
+            </select>
+          </label>
+          {showFrameOptions && !hasText(source) && (
+            <select
+              aria-label="Frame search model"
+              value={source.frameModel ?? SIGLIP}
+              onChange={(e) => setScope(scope, e.target.value)}
+            >
+              <option value={SIGLIP}>SigLIP 2</option>
+              <option value={DINO}>DINOv2</option>
+            </select>
+          )}
+          {source && scope && (
+            <label title="Rescore frames near top matches for a more precise timestamp">
+              <input
+                type="checkbox"
+                checked={source.refine !== false}
+                onChange={(e) => setScope(scope, source.frameModel, e.target.checked)}
+              />
+              Refine
+            </label>
+          )}
+        </div>
+      )}
       <div
         className={`query-input-field${meaningActive ? ' meaning-mode' : ''}`}
       >
@@ -748,7 +803,7 @@ export default function QueryInput({
             title={
               meaningMode
                 ? 'Search by meaning is ON — type a description and press Enter (off: normal filter)'
-                : 'Search by meaning — describe images in words (SigLIP 2 text→image)'
+                : 'Search by meaning — describe an image or a moment in a video'
             }
             aria-pressed={meaningMode}
             onMouseDown={(e) => e.preventDefault()}

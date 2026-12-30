@@ -162,6 +162,7 @@ function decodeQuery64(input: string): string {
 describe('context palette scope toggle', () => {
   beforeEach(() => {
     resetContext();
+    localStorage.removeItem('loki.video.indexOptions');
     mockSend.mockClear();
     // One chip pre-selected so Run is enabled without extra clicks.
     localStorage.setItem('loki.contextPalette.selectedTypes', '["Tags"]');
@@ -258,6 +259,62 @@ describe('context palette scope toggle', () => {
     renderPalette();
 
     expect(screen.queryByText('Entire library')).toBeNull();
+  });
+
+  it('submits video embeddings for the video selection or the filtered library', async () => {
+    const path = 'C:/media/foo, bar.mp4';
+    mockContext.contextPalette.selection = [FILE, path, path];
+    renderPalette();
+    await act(async () => {
+      fireEvent.click(screen.getByText('Index videos'));
+    });
+    const input = lastJobInput();
+    expect(input).toMatch(/^video-embed --mode=both /);
+    expect(input.split('"')).toEqual([expect.any(String), path, '']);
+    fireEvent.click(screen.getByText('Entire library'));
+    await act(async () => {
+      fireEvent.click(screen.getByText('Index videos'));
+    });
+    expect(decodeQuery64(lastJobInput())).toBe('tag:"cats"');
+  });
+
+  it('uses the exact files for a visual view and preserves a zero-second reference', async () => {
+    const path = 'C:/media/example.mp4';
+    mockContext.contextPalette.selection = [path];
+    mockContext.contextPalette.target = { type: 'file', path };
+    mockContext.query.predicates.push({ type: 'visual', value: 'sunset', exclude: false });
+    mockContext.library = [{ path, timeStamp: 0 }, { path, timeStamp: 5 }];
+    renderPalette();
+    fireEvent.click(screen.getByText('This motion'));
+    expect(mockSend).toHaveBeenCalledWith({
+      type: 'APPLY_QUERY_STATE',
+      data: { predicates: [expect.objectContaining({ type: 'similar', value: path, scope: 'motion', momentTime: 0 })] },
+    });
+    fireEvent.click(screen.getByText('Entire library'));
+    await act(async () => {
+      fireEvent.click(screen.getByText('Index videos'));
+    });
+    expect(lastJobInput().split('"')).toEqual([expect.any(String), path, '']);
+    expect(lastJobInput()).not.toContain('--query64');
+  });
+
+  it('passes the chosen frame model and sample rate to a targeted rebuild', async () => {
+    mockContext.contextPalette.target = { type: 'tag', tag: 'cats' };
+    mockContext.contextPalette.selection = [];
+    renderPalette();
+    await act(async () => {
+      fireEvent.click(screen.getByTitle('Video embedding options and coverage'));
+    });
+    fireEvent.change(screen.getByLabelText('Index'), { target: { value: 'frames' } });
+    fireEvent.change(screen.getByLabelText('Frame model'), { target: { value: 'dinov2-base' } });
+    fireEvent.change(screen.getByLabelText('Sample rate'), { target: { value: '2' } });
+    fireEvent.click(screen.getByLabelText('Rebuild existing embeddings'));
+    await act(async () => {
+      fireEvent.click(screen.getByText('Reindex videos'));
+    });
+    expect(lastJobInput()).toContain('--mode=frames --model=dinov2-base --fps=2');
+    expect(lastJobInput()).toContain('--overwrite --query64=');
+    expect(decodeQuery64(lastJobInput())).toBe('tag:"cats"');
   });
 
   it('is not offered when no job can be launched (signed out)', () => {

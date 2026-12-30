@@ -73,7 +73,7 @@ function getMediaCachePath(
   // Parts of the thumbnail path. The filename is a sha256 hash of the input path.
   const thumbnailBasePath = path.join(basePath, cache);
   const thumbnailFileName = createHash(
-    mediaPath + (timeStamp > 0 ? timeStamp.toString() : '')
+    mediaPath + (timeStamp ? timeStamp.toString() : '')
   );
   const thumbnailFullPath = thumbnailBasePath + '/' + thumbnailFileName;
   const isVideo = getFileType(mediaPath, true) === 'video';

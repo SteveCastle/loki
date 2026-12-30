@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 const mockLookup = jest.fn();
 const mockOpen = jest.fn();
 const mockCancel = jest.fn();
+const mockPreview = jest.fn();
 let mockConverts = true;
 
 const mockState = {
@@ -36,7 +37,7 @@ jest.mock('../renderer/platform', () => ({
       ? { lookup: mockLookup, open: (p: string) => mockOpen(p), cancel: (p: string) => mockCancel(p) }
       : null;
   },
-  fetchMediaPreview: async () => null,
+  fetchMediaPreview: (...args: unknown[]) => mockPreview(...args),
   findSubtitle: async () => null,
 }));
 jest.mock('../renderer/components/media-viewers/image', () => ({
@@ -78,6 +79,42 @@ async function chooseConversion() {
   expect(mockOpen).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Convert for playback' }));
 }
+
+it('seeks between moment hits from the same source including the first frame', () => {
+  const client = new QueryClient();
+  const ref = createRef<HTMLVideoElement>();
+  const player = (time: number) => (
+    <QueryClientProvider client={client}>
+      <Video path="moments.mp4" orientation="landscape" mediaRef={ref} startTime={time} isMoment />
+    </QueryClientProvider>
+  );
+  const r = render(player(12.375));
+  fireEvent.loadedData(video());
+  expect(video().currentTime).toBe(12.375);
+  r.rerender(player(34.5));
+  expect(video().currentTime).toBe(34.5);
+  r.rerender(player(0));
+  expect(video().currentTime).toBe(0);
+});
+
+it('keys a first-frame preview separately from the default midpoint', async () => {
+  const client = new QueryClient();
+  const ref = createRef<HTMLVideoElement>();
+  mockPreview.mockResolvedValue('preview.mp4');
+  const tile = (time: number, moment: boolean) => (
+    <QueryClientProvider client={client}>
+      <Video path="moments.mp4" orientation="landscape" mediaRef={ref} startTime={time}
+        cache="thumbnail_path_600" isMoment={moment} />
+    </QueryClientProvider>
+  );
+  const r = render(tile(0, false));
+  await settle();
+  r.rerender(tile(0, true));
+  await settle();
+  r.rerender(tile(3.125, true));
+  await settle();
+  expect(mockPreview.mock.calls.map((args) => args[2])).toEqual([0, -1, 3.125]);
+});
 
 it('can cancel without accepting a late response', async () => {
   let ready: (r: unknown) => void = () => undefined;

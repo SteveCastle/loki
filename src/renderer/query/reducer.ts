@@ -1,5 +1,6 @@
 // src/renderer/query/reducer.ts
 import type { BlendNode, Predicate, Query } from './types';
+import { SIGLIP } from './moments';
 import { predicateKey, isSimilarityPredicate, similarityLimit, SIMILARITY_LIMIT_MAX, SIMILARITY_LIMIT_STEP } from './types';
 
 export function addPredicate(q: Query, p: Predicate): Query {
@@ -173,7 +174,10 @@ export function addBlendNode(q: Query, key: string, node: BlendNode): Query {
       if (nodes.some((n) => n.kind === node.kind && n.value === node.value)) {
         return p;
       }
-      return { ...p, nodes: [...nodes, node] };
+      // DINOv2 has no text encoder. Keep the displayed frame model in sync
+      // when a user adds a description to a visual reference.
+      const frameModel = p.scope && node.kind === 'text' ? { frameModel: SIGLIP } : {};
+      return { ...p, ...frameModel, nodes: [...nodes, node] };
     }),
   };
 }

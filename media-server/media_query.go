@@ -21,10 +21,14 @@ type BlendNode struct {
 
 // Predicate mirrors src/renderer/query/types.ts Predicate.
 type Predicate struct {
-	Type    string `json:"type"` // tag|category|path|description|hash|similar|visual|clip
-	Value   string `json:"value"`
-	Exclude bool   `json:"exclude"`
-	Join    string `json:"join"` // "AND" | "OR" | "" (empty falls back to mode)
+	Scope      string   `json:"scope,omitempty"`
+	FrameModel string   `json:"frameModel,omitempty"`
+	MomentTime *float64 `json:"momentTime,omitempty"`
+	Refine     *bool    `json:"refine,omitempty"`
+	Type       string   `json:"type"` // tag|category|path|description|hash|similar|visual|clip
+	Value      string   `json:"value"`
+	Exclude    bool     `json:"exclude"`
+	Join       string   `json:"join"` // "AND" | "OR" | "" (empty falls back to mode)
 	// Blended search (similar/clip only): free text mixed into the image query
 	// and its share of the blend, 0..1 (0 = pure image, 1 = pure text). A nil
 	// TextWeight with Text set defaults to an even 0.5 blend. Legacy single-

@@ -72,6 +72,8 @@ export type Item = {
   modifiedMs?: number;
   weight?: number;
   timeStamp?: number;
+  momentStart?: number;
+  momentEnd?: number;
   elo?: number | null;
   // Battles fought (from the battle log); drives anchor selection in
   // battle-mode pairing. NULL/undefined on legacy rows and fs loads.
@@ -184,7 +186,7 @@ type LibraryState = {
     position: { x: number; y: number };
     target:
       | { type: 'library' }
-      | { type: 'file'; path: string }
+      | { type: 'file'; path: string; momentTime?: number }
       | { type: 'tag'; tag: string }
       | { type: 'category'; category: string };
     // Multi-item selection built while the palette is open (shift+right-click

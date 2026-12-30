@@ -28,6 +28,7 @@ type Props = {
   mediaRef?: React.RefObject<HTMLVideoElement>;
   initialTimestamp?: number;
   startTime?: number;
+  isMoment?: boolean;
   orientation: 'portrait' | 'landscape' | 'unknown';
   onTimestampChange?: (timestamp: number) => void;
   cache?: 'thumbnail_path_1200' | 'thumbnail_path_600' | false;
@@ -74,6 +75,7 @@ export function Video({
   showControls = false,
   initialTimestamp = 0,
   startTime = 0,
+  isMoment = false,
   coverSize = { width: 0, height: 0 },
   orientation = 'unknown',
   onTimestampChange = () => {
@@ -126,9 +128,12 @@ export function Video({
   // When loadDelay is 0, load immediately (detail view)
   const shouldLoad = useVisibilityLoader(loadDelay);
 
+  // In the thumbnail protocol 0 requests a default (midpoint) preview.
+  // Keep a match on the first frame distinct from that cache entry.
+  const previewTime = isMoment && startTime === 0 ? -1 : startTime;
   const { data, isLoading, isFetched, isError } = useQuery<string | null, Error>(
-    ['media', 'preview', path, cache, startTime, version],
-    fetchMediaPreview(path, cache, startTime),
+    ['media', 'preview', path, cache, previewTime, version],
+    fetchMediaPreview(path, cache, previewTime),
     {
       enabled: shouldLoad && !!cache,
       retry: 3,
@@ -202,13 +207,15 @@ export function Video({
     };
   }, [path]);
   useEffect(() => {
+    // Cached previews already start at the requested position.
+    if (cache) return;
     if (mediaRef && mediaRef.current && initialTimestamp) {
       mediaRef.current.currentTime = initialTimestamp;
     }
-    if (mediaRef && mediaRef.current && startTime) {
+    if (mediaRef && mediaRef.current && (isMoment || startTime)) {
       mediaRef.current.currentTime = startTime;
     }
-  }, [initialTimestamp, startTime]);
+  }, [initialTimestamp, startTime, cache, isMoment]);
 
   useEffect(() => {
     if (mediaRef && mediaRef.current && settable) {

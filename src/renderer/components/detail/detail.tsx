@@ -83,7 +83,7 @@ function getPlayer(
   if (getFileType(path, Boolean(imageCache)) === FileTypes.Video) {
     return (
       <Video
-        key={`${path}-${version}`}
+        key={`${path}-${version}-${startTime}`}
         path={path}
         scaleMode={settings.scaleMode}
         settable
@@ -181,7 +181,10 @@ export function Detail({ offset = 0 }: { offset?: number }) {
         ? getValueWithCycling(library, state.context.cursor + offset)
         : null;
     },
-    (a, b) => a?.path === b?.path && a?.timeStamp === b?.timeStamp
+    (a, b) =>
+      a?.path === b?.path &&
+      a?.timeStamp === b?.timeStamp &&
+      a?.momentStart === b?.momentStart
   ) as Item;
   // A peek (detail-peek.ts) shows another file in place of the cursor's,
   // leaving the library alone. Only the primary pane follows it.
@@ -422,7 +425,7 @@ export function Detail({ offset = 0 }: { offset?: number }) {
         loopStartTime: 0,
         loopLength: 0,
       });
-      if (item.timeStamp) {
+      if (item.timeStamp != null) {
         media.currentTime = item.timeStamp;
       }
     } else if (media instanceof HTMLAudioElement) {
@@ -488,7 +491,15 @@ export function Detail({ offset = 0 }: { offset?: number }) {
           if (e.shiftKey) {
             libraryService.send('SHOW_CONTEXT_PALETTE', {
               position: { x: e.clientX, y: e.clientY },
-              target: item ? { type: 'file', path: item.path } : { type: 'library' },
+              target: item
+                ? {
+                    type: 'file',
+                    path: item.path,
+                    momentTime: mediaRef.current instanceof HTMLVideoElement
+                      ? mediaRef.current.currentTime
+                      : undefined,
+                  }
+                : { type: 'library' },
             });
           } else {
             beginPaletteOpen();

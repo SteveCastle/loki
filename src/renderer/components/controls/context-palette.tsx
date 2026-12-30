@@ -33,10 +33,14 @@ import {
   getDirFromInitialFile,
   buildLibraryPathQuery,
   buildLegacyQuery,
+  isIndexableVideo,
+  videoJobInput,
   quoteValue,
   LEGACY_PREFIX,
 } from './context-query';
 import { groupSimilarPredicate } from '../../query/reducer';
+import { referenceQuery } from '../../query/moments';
+import VideoMoments from './video-moments';
 import {
   fetchStatus,
   startModelDownload,
@@ -146,7 +150,7 @@ function loadSelectedTypes(): string[] {
 
 type ContextTarget =
   | { type: 'library' }
-  | { type: 'file'; path: string }
+  | { type: 'file'; path: string; momentTime?: number }
   | { type: 'tag'; tag: string }
   | { type: 'category'; category: string };
 
@@ -226,6 +230,7 @@ const JOB_TITLES: Record<string, string> = {
   metadata: 'Metadata',
   autotag: 'Auto-Tagging',
   embed: 'Visual Embedding',
+  'video-embed': 'Video Embedding',
   faces: 'Face Scan',
   'faces-cluster': 'Face Clustering',
   dedupe: 'Deduplicate',
@@ -1434,6 +1439,26 @@ export default function ContextPalette() {
 
   if (!display || !canWrite) return null;
 
+  const videoFiles =
+    hasSelection ? selection : effectiveTarget.type === 'file' ? [effectiveTarget.path] : null;
+  const referencePath = videoFiles?.length === 1 ? videoFiles[0] : '';
+  const anchor = libraryService.getSnapshot().context.contextPalette.anchorIdx;
+  const referenceTime = target.type === 'file' && target.path === referencePath
+    ? target.momentTime ?? (anchor != null && items[anchor]?.path === referencePath
+        ? items[anchor].timeStamp
+        : undefined)
+    : undefined;
+  const videoTarget = () => {
+    if (videoFiles) return videoJobInput(videoFiles);
+    // Legacy queries cannot represent a visual predicate. Passing just the
+    // SQL part would silently index unrelated files or clear their vectors.
+    if (effectiveTarget.type === 'library' &&
+        (predicates.some((p) => !LEGACY_PREFIX[p.type]) || !!textFilter)) {
+      return videoJobInput(items.map((i) => i.path));
+    }
+    return queryString ? `--query64=${query64}` : '';
+  };
+
   const style: React.CSSProperties = positionReady
     ? {
         left: computedPosition.left,
@@ -1655,6 +1680,26 @@ export default function ContextPalette() {
             </button>
           </div>
         </div>
+      )}
+
+      {serverAvailable && authToken && (
+        <VideoMoments
+          authToken={authToken}
+          canIndex={videoFiles ? videoFiles.some(isIndexableVideo) :
+            effectiveTarget.type !== 'library' || (filters !== 'static' && filters !== 'audio')}
+          target={videoTarget}
+          reference={isIndexableVideo(referencePath)
+            ? 'video' : mediaKind(referencePath) === 'image' ? 'image' : undefined}
+          momentTime={referenceTime}
+          onSearch={(searchScope, model) => {
+            const next = referenceQuery(
+              predicates, filteringMode, referencePath, searchScope, model, referenceTime
+            );
+            libraryService.send({ type: 'APPLY_QUERY_STATE', data: { predicates: next } });
+            libraryService.send('HIDE_CONTEXT_PALETTE');
+          }}
+          onQueued={() => libraryService.send('HIDE_CONTEXT_PALETTE')}
+        />
       )}
 
       {multiItemActions && (isElectron || (serverAvailable && authToken)) && (

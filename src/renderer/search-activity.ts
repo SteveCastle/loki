@@ -27,6 +27,10 @@ const signature = (p: Predicate) =>
     p.nodes ?? [],
     p.blendMode ?? '',
     p.limit ?? '',
+    p.scope,
+    p.frameModel,
+    p.momentTime,
+    p.refine,
   ]);
 
 const pendingPredicates = (query: Query, settled: Query): Predicate[] => {
@@ -60,6 +64,13 @@ const SCAN_HINT =
   'Substring search reads every item in the library. Add a tag or category to narrow it.';
 
 const describePredicate = (p: Predicate): SearchDescription => {
+  if (p.scope) {
+    return {
+      kind: 'vector',
+      verb: p.scope === 'motion' ? 'Searching video motion' : 'Searching video moments',
+      slowHint: 'Video search scores individual moments. Use library filters to narrow the search.',
+    };
+  }
   switch (p.type) {
     case 'visual':
       return { kind: 'vector', verb: 'Searching by meaning for', subject: p.value };

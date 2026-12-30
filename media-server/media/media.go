@@ -2337,6 +2337,10 @@ func InitializeSchema(db *sql.DB) error {
 		log.Printf("warning: failed to create idx_mtc_tag_label (will retry on next start): %v", err)
 	}
 
+	if err := initMomentSchema(db); err != nil {
+		return fmt.Errorf("video search index: %w", err)
+	}
+
 	// Create media_embedding table (visual similarity search). Sidecar table,
 	// model-keyed so re-embedding with a new model is non-destructive and
 	// multiple models can coexist. vector is little-endian float32 (see

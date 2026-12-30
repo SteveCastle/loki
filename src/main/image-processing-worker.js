@@ -80,7 +80,7 @@ async function createThumbnail(filePath, basePath, cache, timeStamp, sourcePath)
   await fs.promises.mkdir(thumbnailBasePath, { recursive: true });
 
   const thumbnailFileName = createHash(
-    filePath + (timeStamp > 0 ? timeStamp.toString() : '')
+    filePath + (timeStamp ? timeStamp.toString() : '')
   );
   let thumbnailFullPath = path.join(thumbnailBasePath, thumbnailFileName);
 
@@ -228,13 +228,13 @@ async function createVideoThumbnail(
   try {
     const metadata = await getVideoMetadata(videoFilePath);
     const duration_sec = Number(metadata.format.duration) || 0;
-    let thumbnailTime = timeStamp || duration_sec / 2;
+    let thumbnailTime = Math.max(0, timeStamp || duration_sec / 2);
     // Seeking near the end of a very short file (e.g. a single-frame GIF,
     // duration ~0.04s) lands after the only frame and encodes nothing —
     // take the first frame instead.
     if (
       duration_sec > 0 &&
-      (duration_sec < 1 || thumbnailTime >= duration_sec)
+      ((!timeStamp && duration_sec < 1) || thumbnailTime >= duration_sec)
     ) {
       thumbnailTime = 0;
     }

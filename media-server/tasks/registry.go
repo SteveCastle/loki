@@ -62,6 +62,7 @@ func init() {
 	RegisterTaskIO("thumbnail-cleanup", "Clean Up Orphaned Thumbnails", taskIO(CatLibrary, nil), thumbnailCleanupOptions, thumbnailCleanupTask)
 	RegisterTaskIO("autotag", "Auto Tag (ONNX)", libraryIO(PortMedia), itemOpTaskOptions("autotag"), makeItemOpTaskFn("autotag"))
 	RegisterTaskIO("embed", "Visual Embedding (ONNX)", libraryIO(PortMedia), itemOpTaskOptions("embed"), makeItemOpTaskFn("embed"))
+	RegisterTaskIO("video-embed", "Video Embedding", libraryIO(PortVideo), videoEmbedOptions, videoEmbedTask)
 	RegisterTaskIO("describe", "Generate Descriptions", libraryIO(PortMedia), itemOpTaskOptions("describe"), makeItemOpTaskFn("describe"))
 	RegisterTaskIO(textCaptureOp, "Capture Text (transcribe and translate image text)", libraryIO(PortImage), itemOpTaskOptions(textCaptureOp), makeItemOpTaskFn(textCaptureOp))
 	RegisterTaskIO("transcribe", "Generate Transcripts", libraryIO(PortMedia, PortVideo, PortAudio), itemOpTaskOptions("transcribe"), makeItemOpTaskFn("transcribe"))
@@ -117,6 +118,7 @@ func init() {
 	// Embedding is a local ONNX task with its own concurrency bucket — it must
 	// not share the LLM inference cap (it parallelizes internally instead).
 	RegisterHostResolver("embed", func(string) string { return HostBucketEmbed })
+	RegisterHostResolver("video-embed", func(string) string { return HostBucketEmbed })
 	// Duplicate-candidate discovery reads the same vectors an embed job is
 	// still writing, so it shares the embed bucket: never concurrent with an
 	// embedding run (or with itself), and never in the LLM inference cap.
