@@ -109,6 +109,78 @@ func TestMomentQueryInstalled(t *testing.T) {
 	}
 }
 
+// A real trainer artifact, a disposable server profile and synthetic index.
+// Never read or write the user's library or include the concept name in logs.
+func TestTrainedConceptAPI(t *testing.T) {
+	path := os.Getenv("LOWKEY_TEST_TRAINED_MODEL")
+	if path == "" {
+		t.Skip("requires a trained video concept")
+	}
+	prev := appconfig.Get()
+	t.Cleanup(func() { appconfig.Set(prev) })
+	appconfig.Set(appconfig.Config{OnnxFileTimeoutSeconds: 120})
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var model struct {
+		Concept string
+		Models  struct{ Linear struct{ Weights []float32 } }
+	}
+	if err := json.Unmarshal(raw, &model); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	t.Setenv("LOWKEY_CONFIG_PATH", filepath.Join(root, "config.json"))
+	dir := filepath.Join(root, "video-concepts")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "trained.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if err := media.InitializeSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	for i, p := range []string{"second.mp4", "first.mp4"} {
+		if _, err := db.Exec("INSERT INTO media(path) VALUES(?)", p); err != nil {
+			t.Fatal(err)
+		}
+		id, _, _, err := media.BeginMomentIndex(t.Context(), db, p, tasks.MomentMotionModel, 0, 4000, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vec := append([]float32(nil), model.Models.Linear.Weights...)
+		if i == 0 {
+			for j := range vec {
+				vec[j] *= -1
+			}
+		}
+		if err := media.SaveMoments(t.Context(), db, id, []media.Moment{{StartMS: 8000, EndMS: 12000, Vector: vec}}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, query := range []string{model.Concept, model.Concept + " outdoors"} {
+		body, _ := json.Marshal(map[string]any{"predicates": []map[string]any{{"type": "visual", "scope": "everything", "value": query, "refine": false}}})
+		req := httptest.NewRequest(http.MethodPost, "/api/media/query", strings.NewReader(string(body)))
+		rec := httptest.NewRecorder()
+		lokiMediaQueryHandler(&Dependencies{DB: db})(rec, req)
+		var found []mediaItemJSON
+		if err := json.Unmarshal(rec.Body.Bytes(), &found); err != nil || len(found) != 2 || found[0].Path != "first.mp4" || found[0].MomentConcept != model.Concept || found[0].TimeStamp == nil || *found[0].TimeStamp != 10 {
+			if rec.Code != 200 {
+				t.Log(strings.ReplaceAll(rec.Body.String(), model.Concept, "[name]"))
+			}
+			t.Fatalf("concept query %d failed: status %d, %d hits", i, rec.Code, len(found))
+		}
+	}
+}
+
 func TestMomentExpansionKeepsTimestampZeroAndDistinctHits(t *testing.T) {
 	tag := 42.0
 	fallback := expandMoments([]mediaItemJSON{{Path: "a.mp4", TimeStamp: &tag}}, []tasks.MomentHit{{Path: "a.mp4", Photo: true}}, nil)

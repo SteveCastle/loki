@@ -1,13 +1,15 @@
 """Small offline tests. Run with the moments runtime's Python."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import csv
 import hashlib
 import io
 import json
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -15,6 +17,71 @@ trainer = runpy.run_path(str(Path(__file__).with_name("train-video-concept.py"))
 
 
 class VideoConceptTests(unittest.TestCase):
+    def test_cli_publishes_only_the_current_named_model(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            root = Path(tmp).resolve()
+            folder = root / "video-concepts"
+            server = root / "server"
+            published = server / "video-concepts"
+            # Cached input exercises the real CLI without a GPU or any videos.
+            clip = folder / "positive" / "private-filename.mp4"
+            clip.parent.mkdir(parents=True)
+            clip.write_bytes(b"synthetic clip")
+            cache = folder / ".cache" / trainer["MODEL_ID"] / trainer["PREPROCESS"]
+            cache.mkdir(parents=True)
+            digest = hashlib.sha256(clip.read_bytes()).hexdigest()
+            vector = [1.] + [0.] * (trainer["DIM"] - 1)
+            (cache / (digest + ".json")).write_text(json.dumps({
+                "vectors": [vector], "start": 0., "seconds": 4.,
+            }))
+            (root / "model.safetensors").touch()
+            main = trainer["main"]
+            with patch.dict(main.__globals__, {
+                "DEFAULT_FOLDER": folder,
+                "data_dir": lambda: server,
+                "runtime_python": lambda: Path(sys.executable),
+                "snapshot_path": lambda: root,
+            }), patch.object(sys, "argv", ["train-video-concept.py"]):
+                name = folder / "concept.txt"
+                for blank in (None, " \n"):
+                    if blank is not None:
+                        name.write_text(blank, encoding="utf-8")
+                    errors = io.StringIO()
+                    with redirect_stderr(errors), self.assertRaises(SystemExit):
+                        main()
+                    self.assertIn("concept.txt", errors.getvalue())
+                    self.assertFalse(published.exists())
+
+                key = hashlib.sha256(b"strasse wave").hexdigest()
+                target = published / (key + ".json")
+                for phrase in ("Straße Wave", "STRASSE WAVE"):
+                    name.write_text(f"  {phrase}  \n", encoding="utf-8-sig")
+                    self.assertEqual(main(), 0)
+                    self.assertEqual(list(published.iterdir()), [target])
+                    self.assertEqual(target.read_bytes(), (folder / "output/model.json").read_bytes())
+                    model = json.loads(target.read_text(encoding="utf-8"))
+                    self.assertEqual(model["concept"], phrase)
+                    self.assertEqual(set(model), {"version", "concept", "encoder", "revision",
+                                                  "preprocessing", "dimensions", "models"})
+                    self.assertNotIn(clip.name, json.dumps(model))
+
+                previous = target.read_bytes()
+                duplicate = folder / "negative" / "duplicate.mp4"
+                duplicate.write_bytes(clip.read_bytes())
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    main()
+                self.assertEqual(target.read_bytes(), previous)
+
+                duplicate.unlink()
+                name.unlink()
+                custom = folder.rename(root / "Custom Gesture")
+                sys.argv.extend(["--folder", str(custom)])
+                self.assertEqual(main(), 0)
+                custom_key = hashlib.sha256(b"custom gesture").hexdigest()
+                custom_model = published / (custom_key + ".json")
+                self.assertEqual(json.loads(custom_model.read_bytes())["concept"], custom.name)
+                self.assertEqual(target.read_bytes(), previous)
+
     def test_concept_name(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

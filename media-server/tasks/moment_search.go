@@ -24,10 +24,12 @@ type MomentQuery struct {
 	Limit             int
 	Allowed           func(string) bool
 	frameQuery        []float32
+	learned           *learnedMotion
 }
 
 type MomentHit struct {
 	Path, Transcript       string
+	Concept                string
 	Photo                  bool // whole-file hit without a temporal match
 	TimeMS, StartMS, EndMS int64
 	Score                  float32
@@ -37,7 +39,13 @@ type MomentHit struct {
 func (q MomentQuery) encode(ctx context.Context, enc MomentEncoder, motion bool) ([]float32, error) {
 	var vecs [][]float32
 	var weights []float32
-	for i, t := range q.Terms {
+	terms := q.Terms
+	if motion && q.learned != nil {
+		terms = q.learned.remaining
+		vecs = append(vecs, q.learned.vectors...)
+		weights = append(weights, q.learned.weights...)
+	}
+	for i, t := range terms {
 		var v []float32
 		var err error
 		switch t.Kind {
@@ -274,14 +282,31 @@ func fuseMoments(frames, clips []MomentHit, limit int) []MomentHit {
 		second int64
 	}
 	byTime := map[key]int{}
-	rank := func(i int) float32 { return 30.5 / float32(61+i) }
+	// Leave room for the extra weight of learned motion evidence without
+	// clipping the scores of overlapping hits at the top of the ranking.
+	scale := float32(30.5)
+	for _, list := range [][]MomentHit{frames, clips} {
+		for _, hit := range list {
+			if hit.Concept != "" {
+				scale = 61 / 2.5
+				break
+			}
+		}
+	}
+	rank := func(i int) float32 { return scale / float32(61+i) }
 	for i := range frames {
 		frames[i].Score = rank(i)
+		if frames[i].Concept != "" {
+			frames[i].Score *= 1.5
+		}
 		byTime[key{frames[i].Path, frames[i].TimeMS / 1000}] = i
 	}
 	out := append(make([]MomentHit, 0, len(frames)+len(clips)), frames...)
 	for i, c := range clips {
 		c.Score = rank(i)
+		if c.Concept != "" {
+			c.Score *= 1.5
+		}
 		best := -1
 		for sec := c.StartMS / 1000; sec <= c.EndMS/1000; sec++ {
 			if j, ok := byTime[key{c.Path, sec}]; ok && frames[j].TimeMS >= c.StartMS && frames[j].TimeMS <= c.EndMS && (best < 0 || j < best) {
@@ -296,10 +321,12 @@ func fuseMoments(frames, clips []MomentHit, limit int) []MomentHit {
 			// Only the highest ranked overlapping cue contributes to a visual hit.
 			if out[best].Transcript == "" {
 				c.Score += out[best].Score
+				c.Concept = out[best].Concept
 				out[best] = c
 			}
 		} else if out[best].EndMS == out[best].StartMS {
 			out[best].Score += c.Score
+			out[best].Concept = c.Concept
 			out[best].StartMS, out[best].EndMS = c.StartMS, c.EndMS
 		}
 	}
@@ -376,6 +403,21 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery) ([]Mo
 	if q.Limit < 1 || len(q.Terms) == 0 {
 		return nil, errors.New("empty video search")
 	}
+	q.learned = q.learnedMotion()
+	if q.learned != nil {
+		var indexed bool
+		if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM video_index_state WHERE model=? AND samples>0)", MomentMotionModel).Scan(&indexed); err != nil {
+			return nil, err
+		}
+		if !indexed {
+			return nil, errors.New("this learned concept needs motion data. Select videos and choose Index → Video → Start indexing")
+		}
+		// A name on its own is an exact classifier query. A base-model
+		// interpretation of the same name would dilute its ranking.
+		if len(q.learned.remaining) == 0 {
+			return q.learned.exactSearch(ctx, db, *q)
+		}
+	}
 	var frames, clips, cues []MomentHit
 	var motionText []float32
 	var available bool
@@ -405,7 +447,7 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery) ([]Mo
 		if err != nil {
 			return nil, err
 		}
-		if speech && motion {
+		if speech && motion && q.learned == nil {
 			motionText = v
 		}
 		if !motion {
@@ -423,6 +465,9 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery) ([]Mo
 			return nil, err
 		}
 		if motion {
+			if q.learned != nil {
+				q.learned.label(hits)
+			}
 			clips = hits
 		} else {
 			frames = hits

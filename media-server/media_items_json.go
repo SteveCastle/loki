@@ -16,6 +16,7 @@ import (
 // at a fraction of the allocation (a map per row plus key sorting on encode
 // made a million-row result cost gigabytes).
 type mediaItemJSON struct {
+	MomentConcept    string   `json:"momentConcept,omitempty"`
 	PhotoFallback    bool     `json:"photoFallback,omitempty"`
 	MomentTranscript string   `json:"momentTranscript,omitempty"`
 	MomentStart      *float64 `json:"momentStart,omitempty"`

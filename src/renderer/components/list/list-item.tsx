@@ -349,9 +349,15 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
         height,
       }}
       className={classNames}
-      title={item.photoFallback
-        ? 'Matched the video thumbnail using Photo search. No timestamp is available.'
-        : item.momentTranscript || undefined}
+      title={
+        item.photoFallback
+          ? 'Matched the video thumbnail using Photo search. No timestamp is available.'
+          : item.momentConcept
+          ? [`Learned motion match · ${item.momentConcept}`, item.momentTranscript]
+              .filter(Boolean)
+              .join('\n')
+          : item.momentTranscript || undefined
+      }
       onClick={handleClick}
       onContextMenu={handleContextMenu}
     >
@@ -396,7 +402,12 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
       {item.photoFallback ? (
         <div className="moment-badge">Photo match</div>
       ) : item.momentStart != null && item.timeStamp != null && (
-        <div className="moment-badge">{timeLabel(item.timeStamp)}</div>
+        <div className={item.momentConcept ? 'moment-badge has-concept' : 'moment-badge'}>
+          {timeLabel(item.timeStamp)}
+          {item.momentConcept && (
+            <span className="moment-concept">{item.momentConcept}</span>
+          )}
+        </div>
       )}
       {sortBy === 'similarity' && Number.isFinite(item.score) ? (
         <div className="score-badge">{Math.round((item.score as number) * 100)}%</div>
@@ -415,6 +426,7 @@ export const ListItem = React.memo(
       prevProps.item.timeStamp === nextProps.item.timeStamp &&
       prevProps.item.momentStart === nextProps.item.momentStart &&
       prevProps.item.momentTranscript === nextProps.item.momentTranscript &&
+      prevProps.item.momentConcept === nextProps.item.momentConcept &&
       prevProps.item.photoFallback === nextProps.item.photoFallback &&
       prevProps.item.elo === nextProps.item.elo &&
       prevProps.item.weight === nextProps.item.weight &&

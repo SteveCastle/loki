@@ -103,6 +103,23 @@
   border-radius: 4px;
 }
 
+.ListItem .moment-badge.has-concept {
+  display: flex;
+  align-items: center;
+  max-width: calc(100% - 64px);
+  white-space: nowrap;
+}
+
+.ListItem .moment-concept {
+  margin-left: 5px;
+  padding-left: 5px;
+  border-left: 2px solid #00c896;
+  color: #8cebd2;
+  font-family: system-ui, sans-serif;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .ListItem .score-badge {
   position: absolute;
   top: 6px;

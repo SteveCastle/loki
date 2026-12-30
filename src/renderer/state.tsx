@@ -75,6 +75,7 @@ export type Item = {
   momentStart?: number;
   momentEnd?: number;
   momentTranscript?: string;
+  momentConcept?: string;
   photoFallback?: boolean;
   elo?: number | null;
   // Battles fought (from the battle log); drives anchor selection in

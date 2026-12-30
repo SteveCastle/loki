@@ -1,4 +1,4 @@
-"""Fit a local concept on frozen Lowkey motion embeddings. No library writes."""
+"""Train a video concept and make its name searchable by the local Lowkey server."""
 import argparse
 import base64
 from contextlib import contextmanager
@@ -12,9 +12,10 @@ import subprocess
 import sys
 import tempfile
 
-from moment_runtime import MODEL_ID, REVISION, runtime_python, snapshot_path
+from moment_runtime import MODEL_ID, REVISION, data_dir, runtime_python, snapshot_path
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_FOLDER = ROOT / "video-concepts"
 WORKER = ROOT / "media-server/tasks/moment_clipstral.py"
 FORMATS = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,avi,asf,flv,mpeg,mpegts,m4v,h264,hevc,gif"
 SUFFIXES = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".wmv", ".3gp", ".m4v",
@@ -171,10 +172,14 @@ def fit(positive, negative):
 
 def save(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="",
-                                     dir=path.parent, delete=False) as f:
-        f.write(text)
-    Path(f.name).replace(path)
+    tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="",
+                                      dir=path.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(text)
+        Path(tmp.name).replace(path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def collect(folder):
@@ -233,13 +238,13 @@ def evaluate(labels, scores, method):
 
 
 def concept_name(folder):
-    """Name the saved classifier without changing the encoder's vocabulary."""
+    """Use an explicit phrase in the shared folder or a custom folder's name."""
     path = folder / "concept.txt"
-    if not path.exists():
-        return folder.name
-    name = path.read_text(encoding="utf-8-sig").strip()
+    name = path.read_text(encoding="utf-8-sig").strip() if path.exists() else ""
     if len(name.splitlines()) > 1:
         raise ValueError(f"Use one concept name or phrase on a single line in {path}")
+    if not name and (folder == DEFAULT_FOLDER or not folder.name):
+        raise ValueError(f"Write a nonempty search phrase on one line in {path}")
     return name or folder.name
 
 
@@ -319,14 +324,21 @@ def train(folder, temporal):
     output = folder / "output"
     save(output / "scores.csv", report.getvalue())
     save(output / "evaluation.csv", summary.getvalue())
-    save(output / "model.json", json.dumps(artifact, allow_nan=False, indent=2) + "\n")
+    model_json = json.dumps(artifact, allow_nan=False, indent=2) + "\n"
+    save(output / "model.json", model_json)
     print("Saved model.json, scores.csv and evaluation.csv in", output)
+    return concept, model_json
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--folder", type=Path, default=ROOT / "video-concepts",
-                        help="Train on positive/ and negative/. Evaluate on review/positive/ and review/negative/.")
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        "Run as the media server account. After successful training, only model.json "
+        "is published to the server's video-concepts data directory. Retraining the "
+        "same phrase replaces its model, ignoring case. Clips and reports stay in the training folder."))
+    parser.add_argument("--folder", type=Path, default=DEFAULT_FOLDER, help=(
+        "Train on positive/ and negative/. Evaluate on review/positive/ and review/negative/. "
+        "In the default video-concepts folder, write the search phrase in concept.txt "
+        "on one line. Custom folders use their folder name when concept.txt is missing or blank."))
     parser.add_argument("--temporal", action="store_true", help="Also train from five overlapping subclips")
     args = parser.parse_args()
     python = runtime_python()
@@ -335,7 +347,12 @@ def main():
     if Path(sys.executable).parent != python.parent:
         return subprocess.call([str(python), "-B", str(Path(__file__).resolve()), *sys.argv[1:]])
     try:
-        train(args.folder.resolve(), args.temporal)
+        concept, model_json = train(args.folder.resolve(), args.temporal)
+        # Use the exact artifact just trained. Never copy reports or paths,
+        # or trust the contents of an existing output directory.
+        key = hashlib.sha256(concept.strip().casefold().encode("utf-8")).hexdigest()
+        save(data_dir() / "video-concepts" / (key + ".json"), model_json)
+        print("Published video concept for search:", concept)
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"Training stopped. {exc}\n")
     return 0

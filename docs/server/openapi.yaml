@@ -1865,6 +1865,9 @@ components:
         momentTranscript:
           type: string
           description: Text of the matching spoken cue, when available.
+        momentConcept:
+          type: string
+          description: Name or names of trained motion concepts used to rank this result.
         momentStart:
           type: number
           description: Start of a video match in seconds. Zero is a valid match.
@@ -7534,7 +7537,10 @@ paths:
         search uses reciprocal rank fusion and starts at the matching speech cue.
         When no timestamped results are available, both and all can return video
         thumbnails. Everything interleaves photo and moment rankings without
-        duplicating a matched video as a thumbnail. Exclusion still applies
+        duplicating a matched video as a thumbnail. A trained motion name by itself
+        searches motion directly in everything, all, both and motion. Longer text
+        queries combine the learned direction with the rest of the description.
+        Exclusion still applies
         to entire files. Video reference queries accept a timestamp of zero.
 
 

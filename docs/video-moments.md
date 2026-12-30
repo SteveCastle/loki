@@ -16,6 +16,16 @@ For a narrower search or indexing job, open **Video** and its options. Choose **
 
 **Everything** alternates the photo and video rankings and omits a video's thumbnail when the results include one of its moments. General Video searches can use the photo index if no eligible moments are available. A **Photo match** badge identifies these whole-video results. Only a timestamp badge indicates a specific matching moment.
 
+## Search with a learned motion
+
+1. Write one distinctive phrase such as `hand wave` in `video-concepts/concept.txt`. Put example clips in `positive/` and `negative/` under the same folder. Use `review/positive/` and `review/negative/` for evaluation on separate recordings.
+2. Run `python -B scripts/train-video-concept.py` from the repository root as the server user. Append `--temporal` to also train the temporal classifier. A successful run publishes the model under the server user's data directory in `video-concepts/`. The clips, scores and review labels stay in the training folder. Retraining the same name replaces its published file. Different names coexist.
+3. Index the target videos with motion enabled once. Existing compatible motion indexes work without rebuilding. In **Search by meaning**, use **Everything** or **Video** and enter the phrase directly. Results ranked using the classifier show its name next to the timestamp.
+
+The server recognizes whole words regardless of capitalization and prefers the longest matching phrase. A name by itself ranks indexed video clips with the learned linear weights. With refinement on and a temporal model available, it also reranks up to five leading local clips using the original videos. In a longer description such as `hand wave outdoors`, the learned motion and the remaining words share the motion query with weights of 65% and 35%. The other indexes still search the full description. A synonym that does not include the trained phrase uses ordinary semantic search.
+
+Publication takes effect on the next search. The base encoder stays frozen. Models belong to the server account and are available across its libraries. Remove a published JSON file to disable that concept.
+
 ## Speech and previews
 
 - Speech uses the same local Clipstral text encoder as motion search. The server embeds each timed caption, preferring an edited local WebVTT sidecar over the library copy. Rerun indexing after editing sidecars. Unchanged captions are skipped.

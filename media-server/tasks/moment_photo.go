@@ -29,6 +29,9 @@ func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit,
 	if err != nil {
 		return nil, err
 	}
+	if q.learned != nil && len(q.learned.remaining) == 0 {
+		return moments, nil
+	}
 	if !everything && (len(moments) > 0 || (q.Scope != "all" && q.Scope != "both")) {
 		return moments, nil
 	}
