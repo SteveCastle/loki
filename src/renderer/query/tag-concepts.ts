@@ -6,6 +6,8 @@ export type ConceptSample = {
   timeStamp: number | null;
   tag: string;
   positive: boolean;
+  /** From the palette. Always included, even when positives stores exclusions. */
+  manual?: boolean;
 };
 export type ConceptSelection = {
   label: string;
@@ -82,6 +84,44 @@ async function conceptRequest<T>(
 
 export function getTagConcept(mode: ConceptMode, label: string, token: Token) {
   return conceptRequest<TagConcept>(mode, token, { action: 'status', label });
+}
+
+export type TrainedConcept = {
+  label: string;
+  phrase: string;
+  busy: boolean;
+};
+
+export async function listTrainedConcepts(
+  mode: ConceptMode,
+  token: Token,
+  signal?: AbortSignal
+) {
+  const result = await conceptRequest<{ concepts: TrainedConcept[] | null }>(
+    mode,
+    token,
+    { action: 'list' },
+    signal
+  );
+  return result.concepts ?? [];
+}
+
+export function addConceptExamples(
+  mode: ConceptMode,
+  label: string,
+  positive: boolean,
+  samples: { path: string; timeStamp?: number }[],
+  token: Token
+) {
+  return conceptRequest<TagConcept>(mode, token, {
+    action: 'add',
+    label,
+    positive,
+    samples: samples.map(({ path, timeStamp }) => ({
+      path,
+      timeStamp: mode === 'video' ? timeStamp ?? null : null,
+    })),
+  });
 }
 
 export async function listConceptCandidates(

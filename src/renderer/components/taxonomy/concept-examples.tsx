@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import Skeleton from 'react-loading-skeleton';
+import 'react-loading-skeleton/dist/skeleton.css';
 import {
   fetchMediaPreview,
   mediaUrl,
@@ -19,8 +21,16 @@ export function uniqueSamples(samples: ConceptSample[]) {
   return Array.from(new Map(samples.map((s) => [sampleId(s), s])).values());
 }
 
-// Reuse the library's preview cache, but only mount the current page. Video
-// playback is user-initiated so reviewing a page doesn't start eight players.
+export function ConceptLoader({ label }: { label: string }) {
+  return (
+    <span className="concept-loader" role="status" aria-label={label}>
+      <Skeleton width={90} baseColor="#202020" highlightColor="#444" />
+    </span>
+  );
+}
+
+// Like the library grid, loop the muted cached previews. Only the visible
+// page is mounted, even when the whole tag is selected.
 function Preview({
   mode,
   sample,
@@ -35,7 +45,8 @@ function Preview({
   const cache = 'thumbnail_path_600';
   const time = timeStamp === 0 ? -1 : timeStamp ?? 0;
   const revision = useThumbnailRevision(path);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const [ready, setReady] = useState<string>();
   const preview = useQuery(
     video
       ? ['media', 'preview', path, cache, time, revision, false]
@@ -44,24 +55,31 @@ function Preview({
       fetchMediaPreview(path, cache, video ? time : undefined, signal),
     { staleTime: 30000, retry: 1 }
   );
-  if (preview.isLoading) return <span>Loading…</span>;
-  if (failed || !preview.data) return <span>Preview unavailable</span>;
+  if (preview.isLoading) return <ConceptLoader label="Loading preview" />;
+  if (!preview.data) return <span>Preview unavailable</span>;
   const src = mediaUrl(preview.data, revision);
-  const loaded = () =>
+  if (failed === src) return <span>Preview unavailable</span>;
+  const loaded = () => {
+    setReady(src);
     reportThumbnailAccess?.(path, cache, video ? time : 0, false);
-  return mode === 'video' || /\.mp4$/i.test(preview.data) ? (
-    <video
-      src={src}
-      muted
-      loop
-      playsInline
-      controls
-      preload="metadata"
-      onLoadedData={loaded}
-      onError={() => setFailed(true)}
-    />
-  ) : (
-    <img src={src} alt="" onLoad={loaded} onError={() => setFailed(true)} />
+  };
+  return (
+    <>
+      {ready !== src && <ConceptLoader label="Loading preview" />}
+      {mode === 'video' || /\.mp4$/i.test(preview.data) ? (
+        <video
+          src={src}
+          muted
+          loop
+          playsInline
+          autoPlay
+          onLoadedData={loaded}
+          onError={() => setFailed(src)}
+        />
+      ) : (
+        <img src={src} alt="" onLoad={loaded} onError={() => setFailed(src)} />
+      )}
+    </>
   );
 }
 
@@ -94,33 +112,27 @@ export default function ConceptExamples({
             sample.timeStamp == null ? 'Midpoint' : timeLabel(sample.timeStamp);
           const selected = checked(sample);
           return (
-            <div
+            <button
               key={sampleId(sample)}
-              className={selected ? 'example selected' : 'example'}
+              type="button"
+              className="concept-tile"
+              title={sample.path}
+              aria-pressed={selected}
+              onClick={() => toggle(sample)}
+              aria-label={mode === 'video' ? `${title} at ${when}` : title}
             >
-              <div className="example-preview">
-                <Preview mode={mode} sample={sample} />
-                {mode === 'video' && (
-                  <span className="example-time">{when}</span>
+              <Preview mode={mode} sample={sample} />
+              {mode === 'video' && <span className="example-time">{when}</span>}
+              <span className="example-check" aria-hidden>
+                {selected && '✓'}
+              </span>
+              <span className="example-label">
+                {(sample.manual || !sample.positive) && (
+                  <strong>{sample.manual ? 'Added' : sample.tag}</strong>
                 )}
-              </div>
-              <button
-                type="button"
-                className="example-toggle"
-                title={sample.path}
-                aria-pressed={selected}
-                onClick={() => toggle(sample)}
-                aria-label={mode === 'video' ? `${title} at ${when}` : title}
-              >
-                <span className="example-check" aria-hidden>
-                  {selected ? '✓' : '+'}
-                </span>
-                <span className="example-label">
-                  <span>{title}</span>
-                  {!sample.positive && <small>{sample.tag}</small>}
-                </span>
-              </button>
-            </div>
+                <span>{title}</span>
+              </span>
+            </button>
           );
         })}
       </div>
@@ -128,6 +140,7 @@ export default function ConceptExamples({
         <nav className="concept-pages" aria-label="Example pages">
           <button
             type="button"
+            className="ts-btn ghost"
             disabled={!page}
             onClick={() => setPage(page - 1)}
           >
@@ -139,6 +152,7 @@ export default function ConceptExamples({
           </span>
           <button
             type="button"
+            className="ts-btn ghost"
             disabled={page + 1 >= pages}
             onClick={() => setPage(page + 1)}
           >

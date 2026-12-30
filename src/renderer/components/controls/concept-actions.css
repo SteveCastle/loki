@@ -1,0 +1,45 @@
+.concept-actions {
+  display: grid;
+  gap: 8px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.6);
+  overflow-wrap: anywhere;
+}
+.concept-actions .capture-language {
+  margin: 0;
+}
+.concept-actions select {
+  width: 100%;
+}
+.concept-feedback {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.concept-feedback button,
+.concept-actions [role='alert'] button {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ctx-accent);
+  background: var(--ctx-accent-soft);
+  border: 1px solid var(--ctx-accent-strong);
+  border-radius: 5px;
+  padding: 6px;
+  cursor: pointer;
+}
+.concept-feedback button:last-child {
+  color: var(--ctx-caution);
+  background: var(--ctx-caution-soft);
+  border-color: var(--ctx-caution-strong);
+}
+.concept-feedback button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.concept-feedback button:hover:enabled {
+  filter: brightness(1.35);
+}
+.concept-actions [role='alert'] {
+  color: rgb(255, 120, 160);
+}

@@ -115,8 +115,17 @@ it('previews the current page only and preserves unsaved tag fields and exclusio
   await screen.findByText('10 selected');
   expect(mockStatus).toHaveBeenCalledWith('video', tag, token);
   await waitFor(() =>
-    expect(container.querySelectorAll('video[controls]')).toHaveLength(8)
+    expect(
+      container.querySelectorAll(
+        'video[autoplay][loop][playsinline]:not([controls])'
+      )
+    ).toHaveLength(8)
   );
+  const preview = container.querySelector('video')!;
+  expect(preview.muted).toBe(true);
+  expect(screen.getAllByLabelText('Loading preview')).toHaveLength(8);
+  fireEvent.loadedData(preview);
+  expect(screen.getAllByLabelText('Loading preview')).toHaveLength(7);
   expect(mockPreview.mock.calls.map((args) => args[2])).toContain(-1);
   expect(mockPreview.mock.calls.map((args) => args[2])).toContain(0);
   click('match.mp4 at 0:00.000');
@@ -158,7 +167,7 @@ it('samples sibling tags, allows curation and trains with all minus exceptions',
   ).toBe(false);
   click('other.mp4 at 0:00.000');
   click('Browse');
-  await screen.findByText('1. Matches', { exact: false });
+  await screen.findByText('Matches');
   fireEvent.change(screen.getByLabelText('Source tag'), {
     target: { value: 'Sit' },
   });
@@ -330,4 +339,62 @@ it('does not start a concept for a new unsaved tag', () => {
   setup('');
   expect(screen.queryByText(/Train concept/)).toBeNull();
   expect(mockStatus).not.toHaveBeenCalled();
+});
+
+it('separates added matches from exclusions and preserves manual negatives on reshuffle', async () => {
+  const extra = { ...example(true, 32), manual: true };
+  const negative = { ...example(false, 22), manual: true };
+  mockStatus.mockResolvedValue({
+    selection: {
+      ...previous,
+      all: true,
+      positives: [extra, example(true, 0)],
+      negatives: [negative],
+    },
+  });
+  setup();
+  click(/Train concept/);
+  await screen.findByText('10 selected');
+  click('Added (1)');
+  click('match.mp4 at 0:40.000');
+  expect(screen.getByText('9 selected')).toBeTruthy();
+  click('Excluded (1)');
+  click('match.mp4 at 0:00.000');
+  expect(screen.getByText('10 selected')).toBeTruthy();
+  click(/Choose non-matches/);
+  click('Reshuffle');
+  await screen.findByText('4 selected');
+  click(/Review training/);
+  click('Train concept');
+  await screen.findByText('Training queued');
+  expect(mockTrain.mock.calls[0][1].negatives).toContainEqual(negative);
+  expect(mockTrain.mock.calls[0][1].positives).toEqual([]);
+});
+
+it('follows rolling log updates until the user scrolls back and keeps the report on completion', async () => {
+  const active = { state: 'in_progress', jobId: 'active', logs: ['One'] };
+  mockStatus.mockResolvedValue(active);
+  const { client } = setup();
+  click(/Train concept/);
+  const log = await screen.findByLabelText('Training log');
+  const update = (line: string, state = 'in_progress') =>
+    client.setQueryData(['tag-concept', 'video', tag], {
+      ...active,
+      state,
+      logs: [line],
+    });
+  Object.defineProperties(log, {
+    scrollHeight: { value: 600 },
+    clientHeight: { value: 150 },
+  });
+  update('Two');
+  await waitFor(() => expect(log.scrollTop).toBe(600));
+  fireEvent.scroll(log, { target: { scrollTop: 50 } });
+  update('Three');
+  await screen.findByText('Three');
+  expect(log.scrollTop).toBe(50);
+  fireEvent.scroll(log, { target: { scrollTop: 450 } });
+  update('Four', 'completed');
+  await screen.findByText('Training complete');
+  expect(log.scrollTop).toBe(600);
 });

@@ -133,6 +133,18 @@ jest.mock('../renderer/onboarding/requirements', () => ({
 
 import ContextPalette from '../renderer/components/controls/context-palette';
 import { previewKey } from '../renderer/context-selection';
+import { SEARCH_OPTIONS_KEY } from '../renderer/query/search-preferences';
+
+jest.mock('../renderer/components/controls/concept-actions', () => ({
+  __esModule: true,
+  default: ({ samples }: { samples: unknown[] }) => (
+    <div data-testid="concept-samples">{JSON.stringify(samples)}</div>
+  ),
+}));
+
+function choose(name: string) {
+  fireEvent.click(screen.getByRole('tab', { name }));
+}
 
 let client: QueryClient;
 
@@ -163,6 +175,7 @@ function decodeQuery64(input: string): string {
 describe('context palette scope toggle', () => {
   beforeEach(() => {
     resetContext();
+    localStorage.removeItem(SEARCH_OPTIONS_KEY);
     localStorage.removeItem('loki.video.indexOptions');
     mockSend.mockClear();
     // One chip pre-selected so Run is enabled without extra clicks.
@@ -176,6 +189,60 @@ describe('context palette scope toggle', () => {
     ) as any;
   });
 
+  it('navigates applicable tabs by keyboard and preserves unfinished index options', () => {
+    renderPalette();
+    const search = screen.getByRole('tab', { name: 'Search', selected: true });
+    expect(screen.queryByRole('tab', { name: 'Cleanup' })).toBeNull();
+    fireEvent.click(screen.getByTitle('Search index options and coverage'));
+    fireEvent.click(screen.getByLabelText('Rebuild existing embeddings'));
+    fireEvent.keyDown(search, { key: 'ArrowDown' });
+    const metadata = screen.getByRole('tab', { name: 'Metadata', selected: true });
+    expect(document.activeElement).toBe(metadata);
+    expect(screen.getByRole('tabpanel', { name: 'Metadata' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Rebuild index' })).toBeNull();
+    fireEvent.keyDown(metadata, { key: 'End' });
+    const jobs = screen.getByRole('tab', { name: 'Jobs', selected: true });
+    fireEvent.keyDown(jobs, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(search);
+    expect(screen.getByRole('button', { name: 'Rebuild index' })).toBeTruthy();
+  });
+
+  it('passes a single photo to Train without requiring an explicit selection', () => {
+    mockContext.contextPalette.selection = [];
+    renderPalette();
+    choose('Train');
+    expect(JSON.parse(screen.getByTestId('concept-samples').textContent!)).toEqual([{ path: FILE }]);
+    fireEvent.click(screen.getByText('Entire library'));
+    expect(screen.queryByTestId('concept-samples')).toBeNull();
+  });
+
+  it.each([0, 1.25])('trains on the current playback position at %s seconds', (momentTime) => {
+    const path = 'C:/media/film.mp4';
+    Object.assign(mockContext.contextPalette, {
+      target: { type: 'file', path, momentTime },
+      anchorIdx: null,
+      selection: [path],
+    });
+    renderPalette();
+    choose('Train');
+    expect(JSON.parse(screen.getByTestId('concept-samples').textContent!)).toEqual([{ path, timeStamp: momentTime }]);
+  });
+
+  it('retains distinct search hits from one video as separate training examples', () => {
+    const path = 'C:/media/film.mp4';
+    Object.assign(mockContext.contextPalette, {
+      target: { type: 'file', path, momentTime: 0, searchPreview: true },
+      selection: [path],
+      previewSelection: [previewKey(path, 0, true), previewKey(path, 12.5, true), ''],
+    });
+    renderPalette();
+    choose('Train');
+    expect(JSON.parse(screen.getByTestId('concept-samples').textContent!)).toEqual([
+      { path, timeStamp: 0, searchPreview: true },
+      { path, timeStamp: 12.5, searchPreview: true },
+    ]);
+  });
+
   it('regenerates only selected video previews, preserving every distinct moment', async () => {
     const path = 'C:/media/東京 film.mp4';
     const gif = 'C:/media/loop.GIF';
@@ -185,6 +252,7 @@ describe('context palette scope toggle', () => {
       previewKey(path, 5.25, true), path, gif,
     ];
     renderPalette();
+    choose('Previews');
     await act(async () => {
       fireEvent.click(screen.getByText('Regenerate thumbnails (5)'));
     });
@@ -214,6 +282,7 @@ describe('context palette scope toggle', () => {
       return { ok: true, json: async () => ({ message: 'Updated 4 previews' }) };
     });
     renderPalette();
+    choose('Previews');
     await act(async () => {
       fireEvent.click(screen.getByText(action === 'pin' ? 'Pin previews (4)' : 'Unpin previews'));
     });
@@ -230,7 +299,9 @@ describe('context palette scope toggle', () => {
 
   it('runs on the explicit path list by default, and on the library query once widened', async () => {
     renderPalette();
+    choose('Previews');
     expect(screen.queryByText(/Regenerate thumbnails/)).toBeNull();
+    choose('Metadata');
 
     // Default scope: the right-clicked file only.
     expect(screen.getByText('1 file')).toBeTruthy();
@@ -270,6 +341,7 @@ describe('context palette scope toggle', () => {
 
     expect(screen.getByText('2 files')).toBeTruthy();
     expect(screen.getByText('2 selected')).toBeTruthy();
+    choose('Metadata');
 
     await act(async () => {
       fireEvent.click(screen.getByText('Entire library'));
@@ -284,6 +356,7 @@ describe('context palette scope toggle', () => {
 
     // The multi-item actions widen with the scope: Merge now targets the
     // whole filtered view (3 items), not the 2-file selection it set aside.
+    choose('Cleanup');
     expect(screen.getByText('Merge 3 items into first')).toBeTruthy();
   });
 
@@ -292,6 +365,7 @@ describe('context palette scope toggle', () => {
     mockContext.dbQuery = { tags: [] };
     mockContext.query = { predicates: [] };
     renderPalette();
+    choose('Metadata');
 
     await act(async () => {
       fireEvent.click(screen.getByText('Entire library'));
@@ -355,6 +429,13 @@ describe('context palette scope toggle', () => {
     expect(mockSend).toHaveBeenCalledWith({
       type: 'APPLY_QUERY_STATE',
       data: { predicates: [expect.objectContaining({ type: 'similar', value: path, scope: 'motion', momentTime: 0 })] },
+    });
+    // Generic Find similar should reuse both the remembered motion scope and
+    // the exact reference, even at the first frame.
+    fireEvent.click(screen.getByRole('button', { name: 'Find visually similar' }));
+    expect(mockSend).toHaveBeenCalledWith({
+      type: 'ADD_PREDICATE',
+      data: { predicate: expect.objectContaining({ value: path, scope: 'motion', momentTime: 0 }) },
     });
     fireEvent.click(screen.getByText('Entire library'));
     await act(async () => {

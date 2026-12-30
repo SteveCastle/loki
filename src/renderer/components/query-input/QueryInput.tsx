@@ -12,9 +12,17 @@ import {
 } from '../../query/types';
 import { effectiveBlendNodes } from '../../query/reducer';
 import {
-  changeMomentScope, includesSpeech, isMomentSource, textOnly,
-  timeLabel, type MomentScope,
+  changeMomentScope,
+  includesSpeech,
+  isMomentSource,
+  timeLabel,
+  type MomentScope,
 } from '../../query/moments';
+import {
+  rememberSearch,
+  savedScope,
+  useSearchOptions,
+} from '../../query/search-preferences';
 import SearchMode from './search-mode';
 import { displayTagLabel } from '../../tag-display';
 import { TYPE_GLYPH } from './query-history-section';
@@ -88,7 +96,7 @@ interface QueryInputProps {
   // `visual:` (text→image embedding) predicate instead of the normal parse.
   // The toggle state itself is shared via useMeaningMode — parents that need
   // to react (e.g. hide tag suggestions) read the same hook.
-  onSubmitVisual?: (text: string, scope?: MomentScope) => void;
+  onSubmitVisual?: (text: string, scope?: MomentScope, refine?: boolean) => void;
   onScopeQuery?: (predicates: Predicate[]) => void;
   // A library search is in flight (see hooks/useSearchActivity). The field
   // shows a progress sweep tinted by `busyKind`, chips in `pendingKeys` (not
@@ -157,13 +165,23 @@ export default function QueryInput({
   // the gate (server reachable + logged in) can close while the sticky
   // shared mode is still on, and the field must not keep advertising it.
   const meaningActive = meaningMode && Boolean(onSubmitVisual);
-  const [draftScope, setDraftScope] = useState<MomentScope | undefined>('everything');
+  const options = useSearchOptions();
   const source = query.predicates.find((p) => isMomentSource(p) && !p.exclude);
-  const scope = source ? source.scope : draftScope;
-  const setScope = (next?: MomentScope, model = source?.frameModel, refine = source?.refine) => {
-    if (!source || textOnly(source)) setDraftScope(next);
+  const scope = source ? source.scope : savedScope(options, true);
+  const showModes = onScopeQuery && (meaningActive || source);
+  const refine = source?.scope ? source.refine !== false : options.refine;
+  const frameModel = source?.frameModel ?? options.frameModel;
+  const setScope = (next?: MomentScope, model?: string, precise?: boolean) => {
+    rememberSearch({
+      mode: next === 'everything' ? 'everything' : next ? 'video' : 'photo',
+      ...(next && next !== 'everything' && { video: next }),
+      ...(model && { frameModel: model }),
+      ...(precise !== undefined && { refine: precise }),
+    });
     if (source) {
-      onScopeQuery?.(changeMomentScope(query.predicates, source, next, model, refine));
+      onScopeQuery?.(
+        changeMomentScope(query.predicates, source, next, model ?? frameModel, precise ?? refine)
+      );
     }
   };
   const toggleMeaningMode = useCallback(() => {
@@ -269,13 +287,14 @@ export default function QueryInput({
     if (trimmed) {
       if (meaningMode && onSubmitVisual) {
         // Commit the raw text as a visual (text→image) embedding search.
-        if (scope) onSubmitVisual(trimmed, scope);
+        if (scope && !refine) onSubmitVisual(trimmed, scope, false);
+        else if (scope) onSubmitVisual(trimmed, scope);
         else onSubmitVisual(trimmed);
       } else {
         onSubmitText();
       }
     }
-  }, [textValue, onSubmitText, meaningMode, onSubmitVisual, scope]);
+  }, [textValue, onSubmitText, meaningMode, onSubmitVisual, scope, refine]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -730,12 +749,19 @@ export default function QueryInput({
           })}
         </div>
       )}
-      {onScopeQuery && (meaningActive || source) && (
-        <SearchMode source={source} scope={scope} onChange={setScope} />
-      )}
       <div
-        className={`query-input-field${meaningActive ? ' meaning-mode' : ''}`}
+        className={`query-input-field${meaningActive ? ' meaning-mode' : ''}${showModes ? ' has-search-mode' : ''}`}
       >
+        {showModes && (
+          <SearchMode
+            source={source}
+            scope={scope}
+            videoScope={options.video}
+            frameModel={frameModel}
+            refine={refine}
+            onChange={setScope}
+          />
+        )}
         <input
           ref={inputRef}
           type="text"
@@ -744,8 +770,8 @@ export default function QueryInput({
               ? scope === 'transcript'
                 ? 'What was said?'
                 : scope === 'all' || scope === 'everything'
-                ? 'Describe a scene or what was said…'
-                : 'Describe what you’re looking for…'
+                ? 'Scene or speech…'
+                : 'Describe media…'
               : 'Search & filter'
           }
           value={textValue}

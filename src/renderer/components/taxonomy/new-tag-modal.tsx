@@ -313,18 +313,16 @@ export default function NewTagModal({
 
   if (training) {
     return (
-      <div className="input-modal">
-        <div className="input-modal-content concept-editor" ref={ref}>
-          <TagConceptEditor
-            key={mode}
-            label={currentValue}
-            mode={mode}
-            onMode={setMode}
-            draft={drafts[mode]}
-            setDraft={(draft) => setDrafts((prev) => ({ ...prev, [mode]: draft }))}
-            onBack={() => setTraining(false)}
-          />
-        </div>
+      <div className="ts-backdrop" ref={ref}>
+        <TagConceptEditor
+          key={mode}
+          label={currentValue}
+          mode={mode}
+          onMode={setMode}
+          draft={drafts[mode]}
+          setDraft={(draft) => setDrafts((prev) => ({ ...prev, [mode]: draft }))}
+          onBack={() => setTraining(false)}
+        />
       </div>
     );
   }

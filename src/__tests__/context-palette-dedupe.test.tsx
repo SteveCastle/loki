@@ -160,12 +160,27 @@ describe('context palette dedupe action', () => {
 
   it('is hidden for a lone file — nothing to deduplicate against', () => {
     renderPalette();
+    expect(screen.queryByRole('tab', { name: 'Cleanup' })).toBeNull();
     expect(screen.queryByText(/^Dedupe/)).toBeNull();
+  });
+
+  it('disarms destructive actions on leaving Cleanup', () => {
+    mockContext.contextPalette.selection = [FILE, 'C:/media/b.jpg'];
+    renderPalette();
+    fireEvent.click(screen.getByRole('tab', { name: 'Cleanup' }));
+    fireEvent.click(screen.getByText('Dedupe 2 selected files'));
+    fireEvent.click(screen.getByText('Merge 2 items into first'));
+    fireEvent.click(screen.getByRole('tab', { name: 'Search' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Cleanup' }));
+    expect(screen.getByText('Dedupe 2 selected files')).toBeTruthy();
+    expect(screen.getByText('Merge 2 items into first')).toBeTruthy();
+    expect(createCalls()).toHaveLength(0);
   });
 
   it('submits the multi-selection as a path list, after an arm-confirm', async () => {
     mockContext.contextPalette.selection = [FILE, 'C:/media/b.jpg'];
     renderPalette();
+    fireEvent.click(screen.getByRole('tab', { name: 'Cleanup' }));
 
     // First click only arms — deleting files must never be one accidental
     // click away.
@@ -186,6 +201,7 @@ describe('context palette dedupe action', () => {
     await act(async () => {
       fireEvent.click(screen.getByText('Entire library'));
     });
+    fireEvent.click(screen.getByRole('tab', { name: 'Cleanup' }));
     await act(async () => {
       fireEvent.click(screen.getByText('Dedupe duplicates'));
     });
@@ -203,6 +219,7 @@ describe('context palette dedupe action', () => {
     mockContext.contextPalette.target = { type: 'tag', tag: 'cats' };
     mockContext.contextPalette.selection = [];
     renderPalette();
+    fireEvent.click(screen.getByRole('tab', { name: 'Cleanup' }));
 
     await act(async () => {
       fireEvent.click(screen.getByText('Dedupe duplicates'));

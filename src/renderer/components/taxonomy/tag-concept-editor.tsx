@@ -1,4 +1,11 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useSelector } from '@xstate/react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { GlobalStateContext } from '../../state';
@@ -13,10 +20,12 @@ import {
   trainTagConcept,
 } from '../../query/tag-concepts';
 import ConceptExamples, {
+  ConceptLoader,
   pageSize,
   sampleId,
   uniqueSamples,
 } from './concept-examples';
+import '../transform/transform-flow.css';
 import './tag-concept-editor.css';
 
 type Props = {
@@ -46,40 +55,73 @@ function TrainingReport({ job, phrase }: { job: TagConcept; phrase: string }) {
   const total = job.total || 0;
   const done = job.done || 0;
   const active = running(job);
+  const log = useRef<HTMLPreElement>(null);
+  const follow = useRef(true);
+
+  // The server returns a rolling window, so new output can arrive without
+  // increasing the line count. Leave the scroll position alone during review.
+  useLayoutEffect(() => {
+    if (log.current && follow.current)
+      log.current.scrollTop = log.current.scrollHeight;
+  }, [job.logs]);
+
   return (
-    <div className="concept-report">
-      <h2 role="status">{titles[job.state || ''] || 'Training details'}</h2>
+    <div className="ts-body concept-report">
+      <div className="ts-field-head">
+        <h2 role="status">{titles[job.state || ''] || 'Training details'}</h2>
+        {active && total > 0 && (
+          <span>
+            {done.toLocaleString()} of {total.toLocaleString()}
+          </span>
+        )}
+      </div>
       {active && (
         <>
-          <progress max={total || 1} value={total ? done : undefined} />
-          <p>
-            {total > 0 && `${done} of ${total} · `}You can leave this window and
-            follow the job in Jobs.
-          </p>
+          <progress
+            aria-label="Training progress"
+            max={total || 1}
+            value={total ? done : undefined}
+          />
+          <p>You can close this window and follow training in Jobs.</p>
         </>
       )}
       {job.state === 'completed' && (
         <p>
-          Search Everything for <strong>“{phrase}”</strong> to try the trained
-          concept.
+          Search Everything for <strong>“{phrase}”</strong> to try the concept.
         </p>
       )}
       {job.error && <p role="alert">{job.error}</p>}
-      {job.logs?.length ? (
-        <pre aria-label="Training log">{job.logs.join('\n')}</pre>
-      ) : null}
-      {job.jobId && (
-        <button
-          type="button"
-          onClick={() =>
-            send('open-external', [
-              `${mediaServerBase}/job/${encodeURIComponent(job.jobId!)}`,
-            ])
-          }
-        >
-          Open job details ↗
-        </button>
-      )}
+      <div className="ts-field-head">
+        <span className="ts-field-label">Training log</span>
+        {job.jobId && (
+          <button
+            type="button"
+            className="ts-btn ghost"
+            onClick={() =>
+              send('open-external', [
+                `${mediaServerBase}/job/${encodeURIComponent(job.jobId!)}`,
+              ])
+            }
+          >
+            Open job details ↗
+          </button>
+        )}
+      </div>
+      <pre
+        ref={log}
+        tabIndex={0}
+        aria-label="Training log"
+        onScroll={({ currentTarget }) => {
+          follow.current =
+            currentTarget.scrollHeight -
+              currentTarget.clientHeight -
+              currentTarget.scrollTop <
+            16;
+        }}
+      >
+        {job.logs?.join('\n') ||
+          (active ? 'Waiting for output…' : 'No log available.')}
+      </pre>
     </div>
   );
 }
@@ -98,7 +140,8 @@ export default function TagConceptEditor({
   const [step, setStep] = useState<Step>('matches');
   const [page, setPage] = useState(0);
   const [sibling, setSibling] = useState('');
-  const [picks, setPicks] = useState(false);
+  const [view, setView] = useState<'browse' | 'picks' | 'added'>('browse');
+  const picks = view !== 'browse';
   const [drawSize, setDrawSize] = useState<string>();
   const attempted = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -121,6 +164,10 @@ export default function TagConceptEditor({
   );
   const job = status.data;
   const active = running(job);
+  // Keep the report open when a job that was already running finishes.
+  useEffect(() => {
+    if (active) setStep('job');
+  }, [active]);
   const report = active || step === 'job';
   const video = mode === 'video';
   const positive = step === 'matches';
@@ -136,9 +183,22 @@ export default function TagConceptEditor({
     };
   const positives = selection.positives ?? [];
   const negatives = selection.negatives ?? [];
-  const list = positive ? positives : negatives;
+  // In "Use all", the server stores exceptions plus extra matches picked
+  // outside the tag. Only exceptions invert the checkbox in the tag grid.
+  const added = useMemo(() => positives.filter((s) => s.manual), [positives]);
+  const excluded = useMemo(
+    () => positives.filter((s) => !s.manual),
+    [positives]
+  );
+  const exceptions = positive && selection.all && view !== 'added';
+  const list = !positive
+    ? negatives
+    : exceptions
+    ? excluded
+    : view === 'added'
+    ? added
+    : positives;
   const chosen = useMemo(() => new Set(list.map(sampleId)), [list]);
-  const exceptions = positive && selection.all;
   const localPage = Math.min(
     page,
     Math.max(0, Math.ceil(list.length / pageSize) - 1)
@@ -177,7 +237,7 @@ export default function TagConceptEditor({
     enabled: eligible && !picks && (positive || step === 'others'),
   });
   const count = selection.all
-    ? Math.max(0, (matches.data?.total || 0) - positives.length)
+    ? Math.max(0, (matches.data?.total || 0) - excluded.length) + added.length
     : positives.length;
   const recommended = Math.min(5000, Math.max(1, count));
   const amount = drawSize ?? String(recommended);
@@ -189,15 +249,30 @@ export default function TagConceptEditor({
     setIssue('');
   };
   const changeView = (selected: boolean) => {
-    setPicks(selected);
+    setView(selected ? 'picks' : 'browse');
     setPage(0);
   };
   const toggle = (sample: ConceptSample) => {
     const key = sampleId(sample);
-    const updated = chosen.has(key)
-      ? list.filter((s) => sampleId(s) !== key)
-      : [...list, sample];
-    edit(positive ? { positives: updated } : { negatives: updated });
+    const other = (s: ConceptSample) => sampleId(s) !== key;
+    const current = positive ? positives : negatives;
+    const removing = chosen.has(key);
+    const updated = removing ? current.filter(other) : [...current, sample];
+    if (positive) {
+      const including = removing === exceptions;
+      edit({
+        positives: updated,
+        negatives: including ? negatives.filter(other) : negatives,
+      });
+      if (view === 'added' && added.length === 1) changeView(false);
+    } else {
+      edit({
+        negatives: updated,
+        positives: removing
+          ? positives
+          : positives.filter((s) => (selection.all && !s.manual) || other(s)),
+      });
+    }
   };
 
   async function draw() {
@@ -216,7 +291,11 @@ export default function TagConceptEditor({
         },
         token
       );
-      const samples = uniqueSamples(result.samples);
+      const pinned = negatives.filter((s) => s.manual);
+      const taken = new Set([...added, ...pinned].map(sampleId));
+      const samples = uniqueSamples(result.samples).filter(
+        (s) => !taken.has(sampleId(s))
+      );
       if (samples.length && samples.length < +amount)
         setDrawSize(String(samples.length));
       if (!samples.length) {
@@ -226,7 +305,7 @@ export default function TagConceptEditor({
         changeView(false);
         return;
       }
-      edit({ negatives: samples });
+      edit({ negatives: [...pinned, ...samples] });
       changeView(true);
     } catch (e) {
       setIssue(String(e instanceof Error ? e.message : e));
@@ -277,8 +356,18 @@ export default function TagConceptEditor({
     <>
       <button
         type="button"
+        className="ts-btn"
         onClick={() => {
-          edit({ all: true, positives: [] });
+          const rejected = new Set(negatives.map(sampleId));
+          edit({
+            all: true,
+            positives: [
+              ...added,
+              ...(selection.all
+                ? excluded.filter((s) => rejected.has(sampleId(s)))
+                : []),
+            ],
+          });
           changeView(false);
         }}
       >
@@ -286,6 +375,7 @@ export default function TagConceptEditor({
       </button>
       <button
         type="button"
+        className="ts-btn"
         onClick={() => {
           edit({ all: false, positives: [] });
           changeView(false);
@@ -295,13 +385,29 @@ export default function TagConceptEditor({
       </button>
       <button
         type="button"
-        aria-pressed={picks}
-        onClick={() => changeView(!picks)}
+        className="ts-btn"
+        aria-pressed={view === 'picks'}
+        onClick={() => changeView(view !== 'picks')}
       >
-        {picks
+        {view === 'picks'
           ? 'Browse tag'
-          : `${exceptions ? 'Excluded' : 'Selected'} (${list.length})`}
+          : selection.all
+          ? `Excluded (${excluded.length})`
+          : `Selected (${positives.length})`}
       </button>
+      {selection.all && added.length > 0 && (
+        <button
+          className="ts-btn"
+          type="button"
+          aria-pressed={view === 'added'}
+          onClick={() => {
+            setPage(0);
+            setView(view === 'added' ? 'browse' : 'added');
+          }}
+        >
+          Added ({added.length})
+        </button>
+      )}
     </>
   );
   const negativeActions = (
@@ -332,14 +438,16 @@ export default function TagConceptEditor({
       />
       <button
         type="button"
+        className="ts-btn"
         disabled={!validAmount}
         onClick={draw}
-        title="Replace selected non-matches with a random sample from this source"
+        title="Replace the sample and keep examples added from the palette"
       >
         {negatives.length ? 'Reshuffle' : 'Draw random'}
       </button>
       <button
         type="button"
+        className="ts-btn"
         aria-pressed={!picks}
         onClick={() => changeView(false)}
       >
@@ -347,6 +455,7 @@ export default function TagConceptEditor({
       </button>
       <button
         type="button"
+        className="ts-btn"
         aria-pressed={picks}
         onClick={() => changeView(true)}
       >
@@ -355,6 +464,7 @@ export default function TagConceptEditor({
       {negatives.length > 0 && (
         <button
           type="button"
+          className="ts-btn"
           onClick={() => {
             edit({ negatives: [] });
             changeView(false);
@@ -372,11 +482,12 @@ export default function TagConceptEditor({
     : browse.data?.samples ?? [];
   const noun = video ? 'clips' : 'photos';
   const hint = video
-    ? 'Each clip shows four seconds around the timestamp or the midpoint of an unmarked video.'
-    : 'Only indexed photos are available. Use Index → Photo for missing examples.';
+    ? 'Select matching clips. Training uses four seconds around the tag or the video midpoint.'
+    : 'Only indexed photos appear here. Use Index → Photo to add missing examples.';
 
   return (
     <section
+      className="ts-panel concept-editor"
       ref={dialog}
       tabIndex={-1}
       role="dialog"
@@ -388,15 +499,48 @@ export default function TagConceptEditor({
       }}
       onKeyUp={(e) => e.stopPropagation()}
     >
-      <header className="concept-header">
-        <div>
-          <div className="input-modal-title">Train concept</div>
-          <h2 title={label}>{label}</h2>
+      <header className="ts-header">
+        <div className="ts-title">
+          <span className="ts-title-main">Train concept</span>
+          <span className="ts-title-sub" title={label}>
+            {label}
+          </span>
         </div>
-        <div className="concept-mode" aria-label="Training mode">
+        {job && !report && (
+          <ol className="ts-stepper" aria-label="Training steps">
+            {(['matches', 'others', 'review'] as const).map((key, i) => {
+              const done =
+                key === 'matches' ? !!count : key === 'others' && canReview;
+              return (
+                <li
+                  key={key}
+                  className={`ts-step${
+                    key === step ? ' current' : done ? ' done' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    aria-current={key === step ? 'step' : undefined}
+                    disabled={
+                      busy || (i === 1 && !count) || (i === 2 && !canReview)
+                    }
+                    onClick={() => go(key)}
+                  >
+                    <span className="ts-step-n">
+                      {key !== step && done ? '✓' : i + 1}
+                    </span>
+                    {['Matches', 'Non-matches', 'Review'][i]}
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        <div className="ts-seg" role="group" aria-label="Training mode">
           {(['photo', 'video'] as const).map((m) => (
             <button
               type="button"
+              className={m === mode ? 'ts-seg-opt active' : 'ts-seg-opt'}
               key={m}
               disabled={busy}
               aria-pressed={m === mode}
@@ -406,35 +550,56 @@ export default function TagConceptEditor({
             </button>
           ))}
         </div>
-        <button type="button" disabled={busy} onClick={onBack}>
-          Back to tag
+        <button
+          type="button"
+          className="ts-close"
+          aria-label="Back to tag"
+          title="Back to tag"
+          disabled={busy}
+          onClick={onBack}
+        >
+          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+            <path
+              d="M2 2l8 8M10 2l-8 8"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+            />
+          </svg>
         </button>
       </header>
-
       {status.error && (
-        <div role="alert">
+        <div className="concept-error" role="alert">
           {status.error.message}{' '}
-          <button type="button" onClick={() => status.refetch()}>
+          <button
+            type="button"
+            className="ts-btn"
+            onClick={() => status.refetch()}
+          >
             Retry
           </button>
         </div>
       )}
       {!job && status.isLoading && (
-        <p role="status">Loading training settings…</p>
+        <ConceptLoader label="Loading training settings" />
       )}
       {job && report && (
         <>
-          <TrainingReport job={job} phrase={phrase} />
+          <TrainingReport
+            key={job.jobId}
+            job={job}
+            phrase={job.selection?.phrase || phrase}
+          />
           {!active && (
-            <footer>
-              <button type="button" onClick={() => go('matches')}>
-                Review examples
-              </button>
+            <footer className="ts-footer">
               <button
                 type="button"
-                className="concept-primary"
-                onClick={onBack}
+                className="ts-btn"
+                onClick={() => go('matches')}
               >
+                Review examples
+              </button>
+              <button type="button" className="ts-btn primary" onClick={onBack}>
                 Done
               </button>
             </footer>
@@ -443,46 +608,11 @@ export default function TagConceptEditor({
       )}
       {job && !report && (
         <>
-          <nav className="concept-steps" aria-label="Training steps">
-            {(['matches', 'others', 'review'] as const).map((key, i) => (
-              <button
-                type="button"
-                key={key}
-                aria-current={key === step ? 'step' : undefined}
-                disabled={
-                  busy || (i === 1 && !count) || (i === 2 && !canReview)
-                }
-                onClick={() => go(key)}
-              >
-                {i + 1}. {['Matches', 'Non-matches', 'Review'][i]}
-                {i < 2 && (
-                  <span>
-                    {i === 0
-                      ? count.toLocaleString()
-                      : negatives.length.toLocaleString()}
-                  </span>
-                )}
-              </button>
-            ))}
-          </nav>
-          <div className="concept-body">
-            {job.jobId && (
-              <button
-                type="button"
-                className="concept-history"
-                onClick={() => go('job')}
-              >
-                {titles[job.state || ''] || 'Previous job'} · View log
-              </button>
-            )}
+          <div className="ts-body concept-body">
             {step === 'review' ? (
-              <>
-                <h2>How will you search?</h2>
-                <p>
-                  Choose a phrase unique to this {mode} concept on the server.
-                </p>
-                <label className="concept-phrase">
-                  Search phrase
+              <div className="concept-review">
+                <label className="ts-field">
+                  <span className="ts-field-label">Search phrase</span>
                   <input
                     type="text"
                     value={selection.phrase}
@@ -490,83 +620,91 @@ export default function TagConceptEditor({
                     onChange={(e) => edit({ phrase: e.target.value })}
                   />
                 </label>
-                {!validPhrase && (
+                {!validPhrase ? (
                   <p role="alert">
                     Use a single line of up to 120 characters with a letter or
                     number.
                   </p>
+                ) : (
+                  <p>
+                    {job.trainedAt
+                      ? 'The search phrase stays the same when you retrain.'
+                      : `Choose a phrase unique to this ${mode} concept on the server.`}
+                  </p>
                 )}
-                {job.trainedAt && (
-                  <p>The published phrase stays fixed when you retrain.</p>
-                )}
-                <p>
-                  <strong>
-                    {count.toLocaleString()} matching{' '}
-                    {count === 1 ? noun.slice(0, -1) : noun}
-                  </strong>
-                  {selection.all &&
-                    ` · All tagged ${noun}${
-                      positives.length ? ` except ${positives.length}` : ''
-                    }`}
-                  <br />
-                  <strong>
-                    {negatives.length.toLocaleString()}{' '}
-                    {negatives.length === 1 ? 'non-match' : 'non-matches'}
-                  </strong>{' '}
-                  from other tags
-                </p>
+                <div className="concept-summary">
+                  <span>
+                    <strong>
+                      {count.toLocaleString()} matching{' '}
+                      {count === 1 ? noun.slice(0, -1) : noun}
+                    </strong>
+                    {selection.all &&
+                      ` · All tagged ${noun}${
+                        excluded.length ? ` except ${excluded.length}` : ''
+                      }${added.length ? ` plus ${added.length} added` : ''}`}
+                  </span>
+                  <span>
+                    <strong>
+                      {negatives.length.toLocaleString()}{' '}
+                      {negatives.length === 1 ? 'non-match' : 'non-matches'}
+                    </strong>
+                    {negatives.some((s) => s.manual)
+                      ? ' including your added examples'
+                      : ' from other tags'}
+                  </span>
+                </div>
                 {video && (
-                  <label className="concept-temporal">
-                    <input
-                      type="checkbox"
-                      disabled={busy}
-                      checked={selection.temporal}
-                      onChange={(e) => edit({ temporal: e.target.checked })}
-                    />
-                    Learn motion over time
-                    <small>
-                      Uses five extra windows per clip to recognize repeated
+                  <>
+                    <label className="ts-check">
+                      <input
+                        type="checkbox"
+                        disabled={busy}
+                        checked={selection.temporal}
+                        onChange={(e) => edit({ temporal: e.target.checked })}
+                      />
+                      Learn motion over time
+                    </label>
+                    <p>
+                      Five extra windows per clip help recognize repeated
                       motion. Training and search refinement take longer.
-                    </small>
-                  </label>
+                    </p>
+                  </>
                 )}
                 <p>
-                  Training saves these examples for manual retraining.{' '}
-                  {job.trainedAt
-                    ? 'The current model stays in use until retraining succeeds.'
-                    : 'A phrase already used by another ' +
-                      mode +
-                      ' concept cannot be reused.'}
+                  Training saves your examples for retraining.
+                  {job.trainedAt &&
+                    ' Your current model stays active until retraining succeeds.'}
                 </p>
-              </>
+              </div>
             ) : (
               <>
-                <h2>
-                  {positive ? `Choose matching ${noun}` : 'Choose non-matches'}
-                </h2>
-                <p>
-                  {positive
-                    ? `Keep only examples that show “${label}”. ${hint}`
-                    : `Pick ${noun} without “${label}” from other tags in ${
-                        matches.data?.category || 'this category'
-                      }. Reshuffle replaces the selection.`}
-                </p>
                 <fieldset className="concept-toolbar" disabled={busy}>
                   {positive ? positiveActions : negativeActions}
                 </fieldset>
+                <p>
+                  {positive
+                    ? hint
+                    : `Choose ${noun} without “${label}” from other tags in ${
+                        matches.data?.category || 'this category'
+                      }. Reshuffle keeps examples added from the palette.`}
+                </p>
                 {!positive && !validAmount && (
                   <p role="alert">
                     Draw between 1 and 5,000 examples at a time.
                   </p>
                 )}
                 {busy ? (
-                  <p role="status">Drawing a random selection…</p>
+                  <ConceptLoader label="Drawing a random selection" />
                 ) : !picks && browse.isLoading ? (
-                  <p role="status">Loading examples…</p>
+                  <ConceptLoader label="Loading examples" />
                 ) : !picks && browse.isError ? (
                   <p role="alert">
                     {String(browse.error)}{' '}
-                    <button type="button" onClick={() => browse.refetch()}>
+                    <button
+                      type="button"
+                      className="ts-btn"
+                      onClick={() => browse.refetch()}
+                    >
                       Retry
                     </button>
                   </p>
@@ -593,17 +731,28 @@ export default function TagConceptEditor({
             )}
             {issue && <p role="alert">{issue}</p>}
           </div>
-          <footer>
+          <footer className="ts-footer">
             {step !== 'matches' && (
               <button
                 type="button"
+                className="ts-btn"
                 disabled={busy}
                 onClick={() => go(step === 'review' ? 'others' : 'matches')}
               >
                 Back
               </button>
             )}
-            <span>
+            {job.jobId && (
+              <button
+                type="button"
+                className="ts-btn ghost concept-history"
+                disabled={busy}
+                onClick={() => go('job')}
+              >
+                {titles[job.state || ''] || 'Previous job'} · View log
+              </button>
+            )}
+            <span className="concept-count">
               {step === 'matches'
                 ? `${count.toLocaleString()} selected`
                 : step === 'others'
@@ -613,7 +762,7 @@ export default function TagConceptEditor({
             {step === 'review' ? (
               <button
                 type="button"
-                className="concept-primary"
+                className="ts-btn primary"
                 disabled={busy || !canReview || !validPhrase}
                 onClick={train}
               >
@@ -626,7 +775,7 @@ export default function TagConceptEditor({
             ) : (
               <button
                 type="button"
-                className="concept-primary"
+                className="ts-btn primary"
                 disabled={busy || !count || (!positive && !canReview)}
                 onClick={() => go(positive ? 'others' : 'review')}
               >

@@ -247,7 +247,7 @@ export default function CommandPaletteSearch({
         }
         onSubmitVisual={
           visualSearchAvailable
-            ? (t, scope) => {
+            ? (t, scope, refine) => {
                 libraryService.send({
                   type: 'ADD_PREDICATE',
                   data: {
@@ -255,6 +255,7 @@ export default function CommandPaletteSearch({
                       type: 'visual',
                       value: t,
                       scope,
+                      ...(refine === false && { refine }),
                       exclude: false,
                       join,
                     },

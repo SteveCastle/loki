@@ -8,8 +8,7 @@ if (typeof (AbortSignal as any).timeout !== 'function') {
   (AbortSignal as any).timeout = () => new AbortController().signal;
 }
 
-// Bulk tag editing for a multi-item selection (the SelectionTags block under
-// the Merge action):
+// Bulk tag editing for a multi-item selection in the Metadata tab:
 //  - shows the tags shared by EVERY selected item,
 //  - removes a shared tag from all items with a two-click confirm,
 //  - adds a searched tag to all items with one create-assignment call.
@@ -162,11 +161,12 @@ let client: QueryClient;
 
 function renderPalette() {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  render(
     <QueryClientProvider client={client}>
       <ContextPalette />
     </QueryClientProvider>
   );
+  fireEvent.click(screen.getByRole('tab', { name: 'Metadata' }));
 }
 
 describe('context palette selection tags', () => {

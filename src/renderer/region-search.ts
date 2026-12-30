@@ -1,4 +1,5 @@
 import { captureRegion } from './platform';
+import { referenceOptions } from './query/search-preferences';
 
 export interface Rect {
   x: number;
@@ -60,7 +61,7 @@ export async function runRegionSearch(
         type: mode,
         value: pngToDataUrl(png),
         exclude: false,
-        ...(mode === 'clip' ? { scope: 'everything' } : {}),
+        ...(mode === 'clip' ? referenceOptions() : {}),
       },
     },
   });

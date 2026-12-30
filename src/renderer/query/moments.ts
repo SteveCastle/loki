@@ -58,7 +58,7 @@ export function hasText(p: Predicate) {
 
 // Match image queries to the frame index the user last chose to build.
 // Called only when applying a scope so app startup never touches storage.
-function preferredFrameModel() {
+export function preferredFrameModel() {
   try {
     const saved = JSON.parse(localStorage.getItem(INDEX_OPTIONS_KEY) ?? '{}');
     return saved?.model === DINO ? DINO : SIGLIP;
@@ -104,7 +104,8 @@ export function referenceQuery(
   path: string,
   scope: MomentScope,
   frameModel: string,
-  momentTime?: number
+  momentTime?: number,
+  refine = true
 ): Predicate[] {
   const keep =
     mode === 'EXCLUSIVE' ? [] : predicates.filter((p) => !isMomentSource(p));
@@ -118,6 +119,7 @@ export function referenceQuery(
       scope,
       frameModel,
       momentTime,
+      ...(!refine && { refine: false }),
     },
   ];
 }

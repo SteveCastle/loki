@@ -20,13 +20,15 @@
   position: fixed;
   user-select: none;
   opacity: 0.97;
-  min-width: 248px;
-  max-width: 320px;
+  width: min(448px, calc(100vw - 16px));
+  border: 1px solid var(--ctx-hairline);
   /* Never taller than the window (getMenuPosition keeps an 8px margin):
      with Generate's sections open the palette outgrew it, pushing Run off
      the bottom. Scrolls instead. */
   max-height: calc(100vh - 16px);
-  overflow-y: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   font-size: 13px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   /* The window's drag strip (.drag-handle, top 30px) swallows clicks on
@@ -70,29 +72,146 @@
   font-variant-numeric: tabular-nums;
 }
 
-.find-similar-btn {
-  display: inline-flex;
+/* Keep the target and tab rail in place while a longer panel scrolls. */
+.context-sections {
+  display: flex;
+  flex-direction: row-reverse;
+  gap: 10px;
+  height: min(296px, calc(100vh - 120px));
+  min-height: 120px;
+  padding-top: 4px;
+}
+
+.context-panel,
+.context-tabs {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff42 transparent;
+}
+
+.context-tabs {
+  flex: 0 0 108px;
+  border-left: 1px solid var(--ctx-hairline);
+  gap: 4px;
+  padding-left: 8px;
+}
+
+.context-tabs button {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  background: var(--ctx-accent-soft);
+  gap: 6px;
+  padding: 8px 7px;
+  color: #ffffffb8;
   border: 1px solid transparent;
-  border-radius: 5px;
-  color: var(--ctx-accent);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
   cursor: pointer;
-  transition: background-color 0.1s, color 0.1s, border-color 0.1s;
+  border-radius: 5px;
 }
 
-.find-similar-btn:hover {
-  background: var(--ctx-accent-strong);
-  border-color: var(--ctx-accent);
+.context-tabs button:hover {
   color: white;
+  background-color: #ffffff12;
 }
 
-.find-similar-btn:active {
-  transform: translateY(0.5px);
+.context-tabs button[aria-selected="true"] {
+  color: var(--ctx-accent);
+  border-color: var(--ctx-accent-strong);
+  background: var(--ctx-accent-soft);
+}
+
+.context-tabs .context-count {
+  margin-left: auto;
+}
+
+.ContextPalette button:focus-visible {
+  outline: 2px solid var(--ctx-accent);
+  outline-offset: -2px;
+}
+
+.context-panel {
+  flex: 1;
+  gap: 9px;
+  padding: 1px 4px 4px 0;
+}
+
+.context-panel[hidden],
+.context-shortcuts:empty {
+  display: none;
+}
+
+.context-panel > * {
+  flex: none;
+}
+
+.context-panel > :is(div, section):first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.context-panel > :is(div, section):last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.context-shortcuts,
+.context-shortcut {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.context-shortcuts .context-shortcut {
+  flex: 1 0 auto;
+  justify-content: center;
+}
+
+.context-jobs-empty {
+  margin: auto;
+  padding: 16px;
+  text-align: center;
+  color: #ffffff99;
+  font-size: 12px;
+}
+
+.context-jobs-empty:not(:only-child) {
+  display: none;
+}
+
+@media (max-width: 445px) {
+  .ContextPalette {
+    padding: 9px 8px;
+  }
+  .context-sections {
+    gap: 6px;
+  }
+  .context-tabs {
+    flex-basis: 74px;
+    padding-left: 5px;
+    gap: 2px;
+  }
+  .context-tabs button {
+    justify-content: center;
+    padding-inline: 2px;
+    font-size: 11px;
+  }
+  .context-tabs svg {
+    display: none;
+  }
+  .context-panel .generate-mode-row,
+  .ContextPalette .context-scope-row,
+  .ContextPalette .mode-toggle {
+    flex-wrap: wrap;
+  }
+  .context-panel .mode-opt {
+    padding-inline: 5px;
+  }
 }
 
 /* â”€â”€ States â”€â”€ */

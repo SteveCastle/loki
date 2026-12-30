@@ -557,7 +557,7 @@ export default function Taxonomy() {
             }
             onSubmitVisual={
               visualSearchAvailable
-                ? (t, scope) => {
+                ? (t, scope, refine) => {
                     libraryService.send({
                       type: 'ADD_PREDICATE',
                       data: {
@@ -565,6 +565,7 @@ export default function Taxonomy() {
                           type: 'visual',
                           value: t,
                           scope,
+                          ...(refine === false && { refine }),
                           exclude: false,
                           join: filteringMode === 'OR' ? 'OR' : 'AND',
                         },

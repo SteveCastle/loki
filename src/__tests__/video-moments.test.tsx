@@ -2,7 +2,17 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import QueryInput from '../renderer/components/query-input/QueryInput';
 import { queryStateKey } from '../renderer/query/history';
 import { addBlendNode } from '../renderer/query/reducer';
-import { DINO, SIGLIP, referenceQuery, similarityBadge } from '../renderer/query/moments';
+import {
+  DINO,
+  SIGLIP,
+  INDEX_OPTIONS_KEY,
+  referenceQuery,
+  similarityBadge,
+} from '../renderer/query/moments';
+import {
+  SEARCH_OPTIONS_KEY,
+  referenceOptions,
+} from '../renderer/query/search-preferences';
 import { predicateKey, type Predicate } from '../renderer/query/types';
 
 jest.mock('../renderer/hooks/useMeaningMode', () => ({
@@ -23,9 +33,14 @@ const props = {
   onSubmitVisual: jest.fn(),
 };
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  localStorage.clear();
+});
 
 const modeButton = (name: string) => screen.getByRole('button', { name });
+const openOptions = () =>
+  fireEvent.click(screen.getByRole('button', { name: /^Search options,/ }));
 
 it('shows classifier strength separately from the rank of a learned motion match', () => {
   const hit = { momentConcept: 'turning', score: 0.27 };
@@ -39,6 +54,8 @@ it('defaults to Everything and submits an unscoped Photo search only when select
   render(<QueryInput {...props} query={{ predicates: [] }} />);
   const submit = () =>
     fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  openOptions();
   expect(modeButton('Everything').getAttribute('aria-pressed')).toBe('true');
   submit();
   expect(props.onSubmitVisual).toHaveBeenLastCalledWith(
@@ -48,6 +65,7 @@ it('defaults to Everything and submits an unscoped Photo search only when select
   fireEvent.click(modeButton('Photo'));
   submit();
   expect(props.onSubmitVisual).toHaveBeenLastCalledWith('walking');
+  openOptions();
   fireEvent.click(modeButton('Video'));
   submit();
   expect(props.onSubmitVisual).toHaveBeenLastCalledWith('walking', 'all');
@@ -58,8 +76,8 @@ it.each(['transcript', 'all'])(
   (scope) => {
     const query = { predicates: [] };
     const { rerender } = render(<QueryInput {...props} query={query} />);
+    openOptions();
     fireEvent.click(modeButton('Video'));
-    fireEvent.click(screen.getByText('Options'));
     fireEvent.change(screen.getByLabelText('Search in'), {
       target: { value: scope },
     });
@@ -97,15 +115,15 @@ it('keeps speech search text-only when an image is added', () => {
   });
   expect(query.predicates[0].scope).toBe('both');
   render(<QueryInput {...props} query={query} />);
-  fireEvent.click(screen.getByText('Options'));
+  openOptions();
   expect(screen.queryByRole('option', { name: 'Speech only' })).toBeNull();
   expect(screen.queryByRole('option', { name: 'Visuals + speech' })).toBeNull();
 });
 
 it('selects a video index before submitting a text description', () => {
   render(<QueryInput {...props} query={{ predicates: [] }} />);
+  openOptions();
   fireEvent.click(modeButton('Video'));
-  fireEvent.click(screen.getByText('Options'));
   fireEvent.change(screen.getByLabelText('Search in'), {
     target: { value: 'motion' },
   });
@@ -123,6 +141,7 @@ it('changes captured-image scope without losing tags or composite nodes', () => 
     blendMode: 'shared',
   };
   render(<QueryInput {...props} query={{ predicates: [tag, image] }} />);
+  openOptions();
   expect(modeButton('Photo').getAttribute('aria-pressed')).toBe('true');
   fireEvent.click(modeButton('Video'));
   expect(props.onScopeQuery).toHaveBeenCalledWith([
@@ -134,6 +153,95 @@ it('changes captured-image scope without losing tags or composite nodes', () => 
     }),
   ]);
   expect(props.onScopeQuery.mock.calls[0][0][1].blendMode).toBeUndefined();
+});
+
+it('remembers the selected video scope and refinement across surfaces and remounts', () => {
+  const query = { predicates: [] };
+  const first = render(<QueryInput {...props} query={query} />);
+  openOptions();
+  fireEvent.click(modeButton('Video'));
+  fireEvent.change(screen.getByLabelText('Search in'), {
+    target: { value: 'motion' },
+  });
+  const refine = screen.getByRole('switch', { name: 'Refine timestamps' });
+  fireEvent.click(refine);
+  fireEvent.keyDown(refine, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(document.activeElement).toBe(modeButton('Search options, Motion'));
+  expect(JSON.parse(localStorage.getItem(SEARCH_OPTIONS_KEY)!)).toMatchObject({
+    mode: 'video',
+    video: 'motion',
+    refine: false,
+  });
+  first.unmount();
+  render(<QueryInput {...props} query={query} />);
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+  expect(props.onSubmitVisual).toHaveBeenLastCalledWith(
+    'walking',
+    'motion',
+    false
+  );
+  openOptions();
+  fireEvent.click(modeButton('Photo'));
+  expect(referenceOptions()).toEqual({});
+  openOptions();
+  fireEvent.click(modeButton('Video'));
+  expect((screen.getByLabelText('Search in') as HTMLSelectElement).value).toBe(
+    'motion'
+  );
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('uses stored options for new references while preserving existing queries and index settings', () => {
+  localStorage.setItem(
+    INDEX_OPTIONS_KEY,
+    JSON.stringify({ model: SIGLIP, fps: 2 })
+  );
+  localStorage.setItem(
+    SEARCH_OPTIONS_KEY,
+    JSON.stringify({ mode: 'video', video: 'transcript', refine: false })
+  );
+  expect(referenceOptions()).toEqual({
+    scope: 'both',
+    frameModel: SIGLIP,
+    refine: false,
+  });
+  const source: Predicate = {
+    type: 'similar',
+    value: 'dog.jpg',
+    scope: 'frames',
+    exclude: false,
+  };
+  render(<QueryInput {...props} query={{ predicates: [source] }} />);
+  openOptions();
+  expect((screen.getByLabelText('Search in') as HTMLSelectElement).value).toBe(
+    'frames'
+  );
+  fireEvent.change(screen.getByLabelText('Frame model'), {
+    target: { value: DINO },
+  });
+  expect(referenceOptions()).toEqual(
+    expect.objectContaining({ scope: 'frames', frameModel: DINO })
+  );
+  expect(JSON.parse(localStorage.getItem(INDEX_OPTIONS_KEY)!)).toEqual({
+    model: SIGLIP,
+    fps: 2,
+  });
+});
+
+it.each([
+  '{',
+  'null',
+  '{"mode":"other","video":"bogus","frameModel":"bad","refine":"false"}',
+])('falls back to Everything with invalid saved options %s', (raw) => {
+  localStorage.setItem(SEARCH_OPTIONS_KEY, raw);
+  render(<QueryInput {...props} query={{ predicates: [] }} />);
+  expect(modeButton('Search options, Everything')).toBeTruthy();
+  expect(referenceOptions()).toEqual({
+    scope: 'everything',
+    frameModel: SIGLIP,
+  });
 });
 
 it('preserves timestamps and frame model in history and uses a text-capable encoder for text blends', () => {

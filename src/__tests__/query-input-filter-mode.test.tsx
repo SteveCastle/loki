@@ -1,5 +1,6 @@
-import { render, fireEvent } from '@testing-library/react';
+import { render, fireEvent, screen } from '@testing-library/react';
 import QueryInput from '../renderer/components/query-input/QueryInput';
+import { SEARCH_OPTIONS_KEY } from '../renderer/query/search-preferences';
 import type { Query } from '../renderer/query/types';
 
 const baseProps = {
@@ -15,6 +16,37 @@ const baseProps = {
 };
 
 describe('QueryInput filtering-mode toggle', () => {
+  it('shares the saved meaning toggle and media mode across both search bars', () => {
+    const props = {
+      ...baseProps,
+      onScopeQuery: jest.fn(),
+      onSubmitVisual: jest.fn(),
+    };
+    localStorage.setItem(
+      SEARCH_OPTIONS_KEY,
+      JSON.stringify({ meaning: true, mode: 'photo' })
+    );
+    const first = render(<QueryInput {...props} />);
+    render(<QueryInput {...props} />);
+    const openers = () =>
+      screen.queryAllByRole('button', { name: /^Search options,/ });
+    expect(openers()).toHaveLength(2);
+    fireEvent.click(openers()[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Everything' }));
+    expect(
+      screen.getAllByRole('button', { name: 'Search options, Everything' })
+    ).toHaveLength(2);
+    fireEvent.click(first.container.querySelector('.query-input-meaning')!);
+    expect(openers()).toHaveLength(0);
+    expect(JSON.parse(localStorage.getItem(SEARCH_OPTIONS_KEY)!)).toMatchObject(
+      {
+        meaning: false,
+        mode: 'everything',
+      }
+    );
+    localStorage.removeItem(SEARCH_OPTIONS_KEY);
+  });
+
   it('does not render the toggle when no filteringMode is supplied', () => {
     const utils = render(<QueryInput {...baseProps} />);
     expect(
@@ -49,12 +81,8 @@ describe('QueryInput filtering-mode toggle', () => {
         onCycleFilterMode={() => {}}
       />
     );
-    expect(
-      utils.container.querySelector('.query-input-submit')
-    ).not.toBeNull();
-    expect(
-      utils.container.querySelector('.query-input-clear')
-    ).not.toBeNull();
+    expect(utils.container.querySelector('.query-input-submit')).not.toBeNull();
+    expect(utils.container.querySelector('.query-input-clear')).not.toBeNull();
     expect(
       utils.container.querySelector('.query-input-filter-mode')
     ).not.toBeNull();

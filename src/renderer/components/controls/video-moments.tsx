@@ -3,6 +3,11 @@ import { mediaServerBase } from '../../platform';
 import { fmtSize } from '../../onboarding/requirements';
 import SearchModeSwitch from '../search-mode-switch';
 import {
+  rememberSearch,
+  savedScope,
+  useSearchOptions,
+} from '../../query/search-preferences';
+import {
   DINO,
   INDEX_OPTIONS_KEY,
   includesSpeech,
@@ -68,6 +73,13 @@ export default function VideoMoments({
   onQueued,
 }: Props) {
   const [options, setOptions] = useState(readOptions);
+  const search = useSearchOptions();
+  const previous = savedScope(search, false);
+  const frameScope = reference === 'image' ? 'both' : 'frames';
+  const findSimilar = (scope: VideoScope) => {
+    rememberSearch({ mode: 'video', video: scope });
+    onSearch(scope, search.frameModel ?? options.model);
+  };
   const [expanded, setExpanded] = useState(false);
   const [status, setStatus] = useState<IndexStatus>();
   const [busy, setBusy] = useState(false);
@@ -174,14 +186,13 @@ export default function VideoMoments({
     <section className="video-moments" aria-label="Search and indexing">
       {reference && (
         <div className="generate-mode-row">
-          <span className="generate-label">Find similar</span>
-          <div className="mode-toggle">
+          <span className="generate-label">Match</span>
+          <div className="mode-toggle" role="group" aria-label="Find similar">
             <button
               type="button"
-              className="mode-opt"
-              onClick={() =>
-                onSearch(reference === 'image' ? 'both' : 'frames', model)
-              }
+              className={`mode-opt${previous === frameScope ? ' active' : ''}`}
+              aria-pressed={previous === frameScope}
+              onClick={() => findSimilar(frameScope)}
               title={
                 reference === 'video' && momentTime == null
                   ? 'Search using the middle frame'
@@ -197,8 +208,9 @@ export default function VideoMoments({
             {reference === 'video' && (
               <button
                 type="button"
-                className="mode-opt"
-                onClick={() => onSearch('motion', model)}
+                className={`mode-opt${previous === 'motion' ? ' active' : ''}`}
+                aria-pressed={previous === 'motion'}
+                onClick={() => findSimilar('motion')}
                 title={`Find motion like the clip around ${
                   momentTime == null ? 'the midpoint' : timeLabel(momentTime)
                 }`}
