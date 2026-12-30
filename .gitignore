@@ -33,6 +33,7 @@ npm-debug.log.*
 media-server/loki-static
 debug_screenshots
 media-server/bin/
+/video-concepts/
 
 # User-supplied native-extractor definitions — never committed
 extractors.json
