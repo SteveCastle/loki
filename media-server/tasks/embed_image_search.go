@@ -82,6 +82,9 @@ type QueryTerm struct {
 // otherwise the active embed model is used (matching plain similar: search).
 // allow restricts the results to a path subset; nil = whole library.
 func SearchByComposite(ctx context.Context, db *sql.DB, terms []QueryTerm, limit int, allow PathSet) ([]SimilarHit, error) {
+	if m := learnedPhoto(terms); m != nil {
+		return m.photoSearch(ctx, db, limit, allow, false)
+	}
 	m, vecs, weights, hasText, err := compositeVectors(ctx, db, terms)
 	if err != nil {
 		return nil, err
@@ -104,6 +107,9 @@ func SearchByComposite(ctx context.Context, db *sql.DB, terms []QueryTerm, limit
 // semantics as score penalties. Term resolution (models, embedding, weights)
 // matches SearchByComposite exactly.
 func SearchBySharedConcept(ctx context.Context, db *sql.DB, terms []QueryTerm, limit int, allow PathSet) ([]SimilarHit, error) {
+	if m := learnedPhoto(terms); m != nil {
+		return m.photoSearch(ctx, db, limit, allow, true)
+	}
 	m, vecs, weights, hasText, err := compositeVectors(ctx, db, terms)
 	if err != nil {
 		return nil, err
@@ -193,6 +199,9 @@ func truncateForLog(s string) string {
 // they share one embedding space. allow restricts the results to a path
 // subset; nil = whole library.
 func SearchByPathAndText(ctx context.Context, db *sql.DB, path, text string, textWeight float32, limit int, allow PathSet) ([]SimilarHit, error) {
+	if m := learnedPhoto([]QueryTerm{{Kind: "path", Value: path, Weight: 1 - textWeight}, {Kind: "text", Value: text, Weight: textWeight}}); m != nil {
+		return m.photoSearch(ctx, db, limit, allow, false)
+	}
 	tvec, m, err := TextQueryVector(ctx, text)
 	if err != nil {
 		return nil, err
@@ -212,6 +221,9 @@ func SearchByPathAndText(ctx context.Context, db *sql.DB, path, text string, tex
 // SearchByImageAndText is SearchByPathAndText for raw image bytes (a captured
 // screen region) instead of a library item.
 func SearchByImageAndText(ctx context.Context, db *sql.DB, image []byte, text string, textWeight float32, limit int, allow PathSet) ([]SimilarHit, error) {
+	if m := learnedPhoto([]QueryTerm{{Kind: "image", Image: image, Weight: 1 - textWeight}, {Kind: "text", Value: text, Weight: textWeight}}); m != nil {
+		return m.photoSearch(ctx, db, limit, allow, false)
+	}
 	tvec, m, err := TextQueryVector(ctx, text)
 	if err != nil {
 		return nil, err

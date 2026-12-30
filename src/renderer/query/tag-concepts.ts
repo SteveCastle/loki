@@ -1,0 +1,119 @@
+import { mediaServerBase } from '../platform';
+
+export type ConceptMode = 'photo' | 'video';
+export type ConceptSample = {
+  path: string;
+  timeStamp: number | null;
+  tag: string;
+  positive: boolean;
+};
+export type ConceptSelection = {
+  label: string;
+  phrase: string;
+  temporal: boolean;
+  /** When true, positives contains the exceptions to the whole tag. */
+  all: boolean;
+  positives: ConceptSample[];
+  negatives: ConceptSample[];
+};
+export type TagConcept = {
+  selection?: ConceptSelection;
+  trainedAt?: string;
+  jobId?: string;
+  state?: string;
+  error?: string;
+  logs?: string[];
+  done?: number;
+  total?: number;
+};
+
+type Token = string | null | undefined;
+type PageOptions = {
+  sibling?: string;
+  offset?: number;
+  limit?: number;
+  random?: boolean;
+  signal?: AbortSignal;
+};
+type Candidates = {
+  samples: ConceptSample[];
+  total: number;
+  tags: string[];
+  category: string;
+};
+
+async function conceptRequest<T>(
+  mode: ConceptMode,
+  token: Token,
+  body: Record<string, unknown>,
+  signal?: AbortSignal
+): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${mediaServerBase}/api/tags/concepts`, {
+      method: 'POST',
+      signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ mode, ...body }),
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new Error('Connect to the media server to train concepts.');
+  }
+  if (response.status === 401 || response.status === 403) {
+    throw new Error(
+      'Sign in as a media server administrator to train concepts.'
+    );
+  }
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) {
+    throw new Error(
+      data?.error ||
+        (response.status === 413
+          ? 'The selection is too large. Try fewer examples.'
+          : 'Concept training requires an updated media server.')
+    );
+  }
+  return data as T;
+}
+
+export function getTagConcept(mode: ConceptMode, label: string, token: Token) {
+  return conceptRequest<TagConcept>(mode, token, { action: 'status', label });
+}
+
+export async function listConceptCandidates(
+  mode: ConceptMode,
+  label: string,
+  positive: boolean,
+  options: PageOptions,
+  token: Token
+) {
+  const { signal, ...pageOptions } = options;
+  const page = await conceptRequest<Candidates>(
+    mode,
+    token,
+    {
+      action: 'examples',
+      label,
+      positive,
+      ...pageOptions,
+    },
+    signal
+  );
+  return { ...page, samples: page.samples ?? [], tags: page.tags ?? [] };
+}
+
+export function trainTagConcept(
+  mode: ConceptMode,
+  selection: ConceptSelection,
+  token: Token
+) {
+  return conceptRequest<TagConcept>(mode, token, {
+    action: 'train',
+    label: selection.label,
+    selection,
+  });
+}

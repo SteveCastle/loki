@@ -1,0 +1,333 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import NewTagModal from '../renderer/components/taxonomy/new-tag-modal';
+import type {
+  ConceptMode,
+  ConceptSample,
+  ConceptSelection,
+} from '../renderer/query/tag-concepts';
+
+const mockStatus = jest.fn();
+const mockCandidates = jest.fn();
+const mockTrain = jest.fn();
+const mockPreview = jest.fn();
+const mockInvoke = jest.fn();
+const mockClose = jest.fn();
+const token = 'session-token';
+const tag = 'Wave';
+
+jest.mock('@xstate/react', () => ({
+  useSelector: (_service: any, selector: any) =>
+    selector({ context: { authToken: 'session-token' } }),
+}));
+jest.mock('../renderer/state', () => ({
+  GlobalStateContext: require('react').createContext({
+    libraryService: { send: jest.fn() },
+  }),
+}));
+jest.mock('../renderer/platform', () => ({
+  mediaUrl: (p: string) => '/stream/' + p,
+  invoke: (...args: any[]) => mockInvoke(...args),
+  fetchMediaPreview: (...args: any[]) => mockPreview(...args),
+}));
+jest.mock('../renderer/query/tag-concepts', () => ({
+  getTagConcept: (...args: any[]) => mockStatus(...args),
+  listConceptCandidates: (...args: any[]) => mockCandidates(...args),
+  trainTagConcept: (...args: any[]) => mockTrain(...args),
+}));
+
+function example(
+  positive: boolean,
+  i: number,
+  mode: ConceptMode = 'video'
+): ConceptSample {
+  const name = positive ? 'match' : 'other';
+  return {
+    path:
+      mode === 'photo' ? `C:/media/${name}${i}.jpg` : `C:/media/${name}.mp4`,
+    timeStamp: mode === 'photo' || i === 1 ? null : i * 1.25,
+    tag: positive ? tag : i === 2 ? 'Sit' : 'Smile',
+    positive,
+  };
+}
+
+const previous: ConceptSelection = {
+  label: tag,
+  phrase: 'Hand wave',
+  all: false,
+  temporal: false,
+  positives: [example(true, 0)],
+  negatives: [example(false, 1)],
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockStatus.mockResolvedValue({});
+  mockTrain.mockResolvedValue({ jobId: 'train-1', state: 'pending' });
+  mockPreview.mockImplementation(async (p: string) => 'preview-' + p);
+  mockInvoke.mockImplementation(async (key: string) =>
+    key === 'get-tag' ? { description: 'Current note' } : []
+  );
+  mockCandidates.mockImplementation(
+    async (mode: ConceptMode, _label, positive, opts) => {
+      const items = Array.from({ length: positive ? 10 : 3 }, (_, i) =>
+        example(positive, i, mode)
+      ).filter((s) => !opts.sibling || opts.sibling === s.tag);
+      const offset = opts.offset || 0;
+      return {
+        samples: items.slice(offset, offset + opts.limit),
+        total: items.length,
+        tags: ['Smile', 'Sit'],
+        category: 'Gestures',
+      };
+    }
+  );
+});
+
+function setup(value = tag) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const ui = render(
+    <QueryClientProvider client={client}>
+      <NewTagModal
+        currentValue={value}
+        categoryLabel="Gestures"
+        handleClose={mockClose}
+      />
+    </QueryClientProvider>
+  );
+  return { ...ui, client };
+}
+
+const click = (name: string | RegExp) =>
+  fireEvent.click(screen.getByRole('button', { name }));
+
+it('previews the current page only and preserves unsaved tag fields and exclusions', async () => {
+  const { container } = setup();
+  fireEvent.change(await screen.findByDisplayValue('Current note'), {
+    target: { value: 'Unsaved text' },
+  });
+  fireEvent.change(screen.getByDisplayValue(tag), {
+    target: { value: 'Unsaved name' },
+  });
+  click(/Train concept/);
+  await screen.findByText('10 selected');
+  expect(mockStatus).toHaveBeenCalledWith('video', tag, token);
+  await waitFor(() =>
+    expect(container.querySelectorAll('video[controls]')).toHaveLength(8)
+  );
+  expect(mockPreview.mock.calls.map((args) => args[2])).toContain(-1);
+  expect(mockPreview.mock.calls.map((args) => args[2])).toContain(0);
+  click('match.mp4 at 0:00.000');
+  expect(screen.getByText('9 selected')).toBeTruthy();
+  click('Next page');
+  await screen.findByText('9–10 of 10');
+  await waitFor(() =>
+    expect(container.querySelectorAll('video')).toHaveLength(2)
+  );
+  click('Back to tag');
+  expect(screen.getByDisplayValue('Unsaved text')).toBeTruthy();
+  expect(screen.getByDisplayValue('Unsaved name')).toBeTruthy();
+  expect(mockClose).not.toHaveBeenCalled();
+  click(/Train concept/);
+  await screen.findByText('9 selected');
+  click('Excluded (1)');
+  click('match.mp4 at 0:00.000');
+  expect(screen.getByText('10 selected')).toBeTruthy();
+});
+
+it('samples sibling tags, allows curation and trains with all minus exceptions', async () => {
+  setup();
+  click(/Train concept/);
+  await screen.findByText('10 selected');
+  click('match.mp4 at Midpoint');
+  click(/Choose non-matches/);
+  await screen.findByText('3 selected');
+  expect(mockCandidates).toHaveBeenCalledWith(
+    'video',
+    tag,
+    false,
+    expect.objectContaining({ random: true, limit: 9 }),
+    token
+  );
+  expect(
+    mockCandidates.mock.calls.some(
+      ([, , positive, opts]) => !positive && !opts.random
+    )
+  ).toBe(false);
+  click('other.mp4 at 0:00.000');
+  click('Browse');
+  await screen.findByText('1. Matches', { exact: false });
+  fireEvent.change(screen.getByLabelText('Source tag'), {
+    target: { value: 'Sit' },
+  });
+  await waitFor(() =>
+    expect(mockCandidates).toHaveBeenCalledWith(
+      'video',
+      tag,
+      false,
+      expect.objectContaining({ sibling: 'Sit', offset: 0 }),
+      token
+    )
+  );
+  click('Reshuffle');
+  await screen.findByText('1 selected');
+  click(/Review training/);
+  const phrase = screen.getByLabelText('Search phrase');
+  expect((phrase as HTMLInputElement).value).toBe(tag);
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+  fireEvent.change(phrase, { target: { value: '...' } });
+  expect(
+    (screen.getByRole('button', { name: 'Train concept' }) as HTMLButtonElement)
+      .disabled
+  ).toBe(true);
+  fireEvent.change(phrase, { target: { value: '  Hand wave  ' } });
+  click('Train concept');
+  await screen.findByText('Training queued');
+  expect(mockTrain).toHaveBeenCalledWith(
+    'video',
+    {
+      label: tag,
+      phrase: 'Hand wave',
+      all: true,
+      temporal: true,
+      positives: [example(true, 1)],
+      negatives: [example(false, 2)],
+    },
+    token
+  );
+});
+
+it('keeps photo and video training independent with no temporal option for photos', async () => {
+  const { container } = setup();
+  click(/Train concept/);
+  await screen.findByText('10 selected');
+  click('Clear selection');
+  click('match.mp4 at Midpoint');
+  click('Photo');
+  await screen.findByText('10 selected');
+  expect(screen.getByText(/Only indexed photos/)).toBeTruthy();
+  await waitFor(() =>
+    expect(container.querySelectorAll('img')).toHaveLength(8)
+  );
+  expect(container.querySelector('video')).toBeNull();
+  click('Clear selection');
+  click('match0.jpg');
+  click('match2.jpg');
+  click('Video');
+  await screen.findByText('1 selected');
+  click('Photo');
+  await screen.findByText('2 selected');
+  click(/Choose non-matches/);
+  await screen.findByText('Selected (2)');
+  click(/Review training/);
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  click('Train concept');
+  await screen.findByText('Training queued');
+  expect(mockTrain).toHaveBeenCalledWith(
+    'photo',
+    expect.objectContaining({
+      temporal: false,
+      all: false,
+      positives: [example(true, 0, 'photo'), example(true, 2, 'photo')],
+    }),
+    token
+  );
+});
+
+it('plays GIF photos from the MP4 thumbnail returned by the server', async () => {
+  const { container } = setup();
+  click(/Train concept/);
+  await screen.findByText('10 selected');
+  mockCandidates.mockResolvedValueOnce({
+    samples: [{ ...example(true, 0, 'photo'), path: 'animated.GIF' }],
+    tags: [],
+    total: 1,
+    category: 'Gestures',
+  });
+  mockPreview.mockResolvedValueOnce('animated-preview.mp4');
+  click('Photo');
+  await screen.findByText('animated.GIF');
+  await waitFor(() =>
+    expect(container.querySelector('video')?.getAttribute('src')).toBe(
+      '/stream/animated-preview.mp4'
+    )
+  );
+});
+
+it('can revise a previous run, polls its progress and returns to training after completion', async () => {
+  mockStatus
+    .mockResolvedValueOnce({
+      jobId: 'old',
+      state: 'completed',
+      trainedAt: '2026-01-01',
+      selection: previous,
+    })
+    .mockResolvedValue({
+      jobId: 'next',
+      state: 'completed',
+      logs: ['Finished'],
+      trainedAt: '2026-01-02',
+      selection: previous,
+    });
+  mockTrain.mockResolvedValue({
+    jobId: 'next',
+    state: 'in_progress',
+    done: 1,
+    total: 2,
+  });
+  setup();
+  click(/Train concept/);
+  await screen.findByText('1 selected');
+  click(/Choose non-matches/);
+  expect(screen.getByText('Selected (1)')).toBeTruthy();
+  click(/Review training/);
+  expect(
+    (screen.getByLabelText('Search phrase') as HTMLInputElement).readOnly
+  ).toBe(true);
+  click('Retrain concept');
+  await screen.findByText('Training in progress');
+  expect(screen.getByRole('progressbar').getAttribute('value')).toBe('1');
+  await screen.findByText('Training complete', {}, { timeout: 4000 });
+  expect(screen.getByLabelText('Training log').textContent).toBe('Finished');
+  click('Review examples');
+  await screen.findByText('1 selected');
+});
+
+it('lets users clear invalid saved examples and fix a failed unpublished phrase', async () => {
+  mockStatus.mockResolvedValue({
+    state: 'error',
+    error: 'Missing preview',
+    jobId: 'failed',
+    selection: previous,
+  });
+  setup();
+  click(/Train concept/);
+  await screen.findByText('1 selected');
+  click(/View log/);
+  expect(screen.getByText('Missing preview')).toBeTruthy();
+  click('Review examples');
+  click(/Choose non-matches/);
+  click('Clear');
+  expect(
+    (
+      screen.getByRole('button', {
+        name: /Review training/,
+      }) as HTMLButtonElement
+    ).disabled
+  ).toBe(true);
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'other.mp4 at 0:02.500' })
+  );
+  click(/Review training/);
+  expect(
+    (screen.getByLabelText('Search phrase') as HTMLInputElement).readOnly
+  ).toBe(false);
+});
+
+it('does not start a concept for a new unsaved tag', () => {
+  setup('');
+  expect(screen.queryByText(/Train concept/)).toBeNull();
+  expect(mockStatus).not.toHaveBeenCalled();
+});

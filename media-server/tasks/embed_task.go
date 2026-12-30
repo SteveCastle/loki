@@ -644,6 +644,9 @@ func TextQueryVectors(ctx context.Context, texts []string) ([][]float32, EmbedMo
 // to allow when non-nil. Returns an error (not a panic) when the model,
 // tokenizer, or embed binary is absent.
 func SearchByText(ctx context.Context, db *sql.DB, text string, limit int, allow PathSet) ([]SimilarHit, error) {
+	if m := learnedPhoto([]QueryTerm{{Kind: "text", Value: text, Weight: 1}}); m != nil {
+		return m.photoSearch(ctx, db, limit, allow, false)
+	}
 	vec, m, err := TextQueryVector(ctx, text)
 	if err != nil {
 		return nil, err

@@ -12,7 +12,6 @@ import (
 	"unicode"
 
 	"github.com/stevecastle/shrike/embedvec"
-	"github.com/stevecastle/shrike/platform"
 )
 
 type conceptHead struct {
@@ -25,6 +24,7 @@ type videoConcept struct {
 	Concept, Encoder, Revision, Preprocessing string
 	Models                                    struct{ Linear, Temporal conceptHead }
 	words                                     []string
+	file                                      string
 }
 
 func (h conceptHead) valid(dim int) bool {
@@ -48,6 +48,21 @@ func conceptWords(text string) []string {
 // Read on demand so training or removing a concept takes effect on the next query.
 // Model filenames never come from search terms.
 func loadVideoConcepts(dir string) []videoConcept {
+	return loadConcepts(dir, "video")
+}
+
+func (c videoConcept) compatible(mode string) bool {
+	if c.Version != 1 || !c.Models.Linear.valid(c.Dimensions) {
+		return false
+	}
+	if mode == "photo" {
+		m := TextSearchModel()
+		return c.Encoder == m.ID && c.Revision == m.ID && c.Dimensions == m.Dim && c.Preprocessing == "media-embedding-v1"
+	}
+	return c.Encoder == MomentMotionModel && c.Revision == clipstralRevision && c.Dimensions == 1024 && c.Preprocessing == "center4-8fps-v1"
+}
+
+func loadConcepts(dir, mode string) []videoConcept {
 	entries, _ := os.ReadDir(dir)
 	var out []videoConcept
 	for _, e := range entries {
@@ -63,11 +78,10 @@ func loadVideoConcepts(dir string) []videoConcept {
 			continue
 		}
 		var c videoConcept
-		if json.Unmarshal(data, &c) != nil || c.Version != 1 || c.Encoder != MomentMotionModel ||
-			c.Revision != clipstralRevision || c.Dimensions != 1024 || c.Preprocessing != "center4-8fps-v1" ||
-			!c.Models.Linear.valid(1024) {
+		if json.Unmarshal(data, &c) != nil || !c.compatible(mode) {
 			continue
 		}
+		c.file = filepath.Join(dir, e.Name())
 		c.words = conceptWords(c.Concept)
 		if len(c.words) > 0 {
 			out = append(out, c)
@@ -180,10 +194,7 @@ func (q *MomentQuery) learnedMotion() *learnedMotion {
 	}
 	for _, term := range q.Terms {
 		if term.Kind == "text" && term.Weight != 0 {
-			dir := filepath.Join(platform.GetDataDir(), "video-concepts")
-			if platform.UnderGoTest() {
-				dir = filepath.Join(platform.StateDir(), "video-concepts")
-			}
+			dir := conceptDirectory("video")
 			return matchVideoConcepts(q.Terms, loadVideoConcepts(dir))
 		}
 	}

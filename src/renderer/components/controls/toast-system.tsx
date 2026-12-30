@@ -158,6 +158,11 @@ export const getJobTitle = (job: JobRunnerJob): string => {
       return 'Moving Media';
     case 'embed':
       return 'Photo index';
+    case 'train-tag-concept':
+      if (job.state === 'completed') return 'Concept trained';
+      if (job.state === 'error') return 'Concept training failed';
+      if (job.state === 'cancelled') return 'Concept training cancelled';
+      return 'Training concept';
     case 'video-embed':
       return 'Search index';
     case 'autotag':
@@ -249,6 +254,8 @@ const getJobSubtitle = (job: JobRunnerJob): string | null => {
   switch (job.command) {
     case 'embed':
       return 'Indexing photos and video thumbnails.';
+    case 'train-tag-concept':
+      return [job.arguments?.[0] === 'photo' ? 'Photo' : 'Video', job.input].filter(Boolean).join(' · ');
     case 'video-embed':
       return 'Updating search for matching files.';
     case 'autotag':
@@ -455,7 +462,9 @@ const JobToast: React.FC<JobToastProps> = ({
   };
 
   // A thumbnail selection is encoded as a single --items64 argument.
-  const filePath = job.command === 'thumbnail-regenerate' ? null : extractFilePath(job.input);
+  const filePath = ['thumbnail-regenerate', 'train-tag-concept'].includes(job.command)
+    ? null
+    : extractFilePath(job.input);
 
   const handleOpenJobDetail = () => {
     send('open-external', [`${mediaServerBase}/job/${job.id}`]);

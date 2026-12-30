@@ -5,6 +5,8 @@ import useOnClickOutside from '../../hooks/useOnClickOutside';
 import { invoke } from '../../platform';
 import { GlobalStateContext } from '../../state';
 import { TagGroup, sortGroups } from './tag-groups';
+import TagConceptEditor from './tag-concept-editor';
+import type { ConceptMode, ConceptSelection } from '../../query/tag-concepts';
 
 import './new-modal.css';
 
@@ -50,9 +52,12 @@ export default function NewTagModal({
   const [newGroupName, setNewGroupName] = useState('');
   const groupTouched = useRef(false);
   const [description, setDescription] = useState<string>(currentDescription);
+  const [training, setTraining] = useState(false);
+  const [mode, setMode] = useState<ConceptMode>('video');
+  const [drafts, setDrafts] = useState<Partial<Record<ConceptMode, ConceptSelection>>>({});
   const ref = useRef(null);
   useOnClickOutside(ref, () => {
-    handleClose();
+    if (!training) handleClose();
   });
   const queryClient = useQueryClient();
   const { libraryService } = useContext(GlobalStateContext);
@@ -306,6 +311,24 @@ export default function NewTagModal({
     }
   }
 
+  if (training) {
+    return (
+      <div className="input-modal">
+        <div className="input-modal-content concept-editor" ref={ref}>
+          <TagConceptEditor
+            key={mode}
+            label={currentValue}
+            mode={mode}
+            onMode={setMode}
+            draft={drafts[mode]}
+            setDraft={(draft) => setDrafts((prev) => ({ ...prev, [mode]: draft }))}
+            onBack={() => setTraining(false)}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="input-modal">
       <div className="input-modal-content" ref={ref}>
@@ -405,6 +428,17 @@ export default function NewTagModal({
             <div className="input-modal-divider" />
             <div className="input-modal-actions">
               <div className="input-modal-actions-label">Actions</div>
+              <div className="action-row">
+                <div className="action-row-text">
+                  <div className="action-row-title">Teach search this tag</div>
+                  <div className="action-row-description">
+                    Choose photo or video examples for a search phrase
+                  </div>
+                </div>
+                <button type="button" onClick={() => setTraining(true)}>
+                  Train concept…
+                </button>
+              </div>
               <div className="action-row">
                 <div className="action-row-text">
                   <div className="action-row-title">

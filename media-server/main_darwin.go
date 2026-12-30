@@ -2473,6 +2473,7 @@ func main() {
 	}, renderer.RolePublicRead))
 	mux.HandleFunc("/api/media/search", renderer.ApplyMiddlewares(lokiMediaSearchHandler(deps), renderer.RolePublicRead))
 	mux.HandleFunc("/api/media/query", renderer.ApplyMiddlewares(lokiMediaQueryHandler(deps), renderer.RolePublicRead))
+	mux.HandleFunc("/api/tags/concepts", renderer.ApplyMiddlewares(tagConceptHandler(deps), renderer.RoleAdmin))
 	mux.HandleFunc("/api/media/moments/status", renderer.ApplyMiddlewares(momentStatusHandler(deps), renderer.RolePublicRead))
 	mux.HandleFunc("/api/media/metadata", renderer.ApplyMiddlewares(lokiMediaMetadataHandler(deps), renderer.RolePublicRead))
 	mux.HandleFunc("/api/media/tags", renderer.ApplyMiddlewares(lokiMediaTagsHandler(deps), renderer.RolePublicRead))

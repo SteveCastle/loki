@@ -32,6 +32,16 @@ components:
       name: auth_token
       description: The session cookie set by `POST /auth/login`.
   schemas:
+    ConceptSample:
+      type: object
+      required: [path, tag, timeStamp]
+      properties:
+        path: {type: string}
+        tag: {type: string}
+        positive: {type: boolean}
+        timeStamp:
+          type: [number, 'null']
+          description: Seconds. Null for a still photo or video midpoint. Zero selects the first frame.
     Error:
       type: object
       description: >-
@@ -10166,6 +10176,61 @@ paths:
             text/plain:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/tags/concepts:
+    post:
+      tags: [Taxonomy]
+      operationId: manageTagConcept
+      summary: Curate examples and train a photo or video concept from a tag.
+      x-access: admin
+      description: >-
+        Status returns saved choices, publication time and the latest job with progress
+        and up to 60 log entries. Examples lists eligible tagged media or draws unique
+        random negatives from sibling tags. Target-tagged paths are excluded from all
+        negative samples. Train saves the manual selection and queues train-tag-concept.
+        Photo uses stored multimodal image vectors. Video uses four-second clips with
+        optional temporal training. Each mode has its own phrase and saved choices.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, mode, label]
+              properties:
+                action: {type: string, enum: [status, examples, train]}
+                mode: {type: string, enum: [photo, video]}
+                label: {type: string}
+                positive: {type: boolean}
+                sibling: {type: string}
+                offset: {type: integer, minimum: 0}
+                limit: {type: integer, minimum: 1, maximum: 5000, default: 36, description: Up to 100 when browsing or 5000 when sampling.}
+                random: {type: boolean}
+                selection:
+                  type: object
+                  required: [label, phrase, all, positives, negatives]
+                  properties:
+                    label: {type: string}
+                    phrase: {type: string, minLength: 1, maxLength: 120}
+                    temporal: {type: boolean}
+                    all: {type: boolean, description: Use all current positives except those listed.}
+                    positives:
+                      type: array
+                      items: { $ref: '#/components/schemas/ConceptSample' }
+                    negatives:
+                      type: array
+                      minItems: 1
+                      items: { $ref: '#/components/schemas/ConceptSample' }
+      responses:
+        '200':
+          description: Saved training status or a page of samples with total, category and sibling tags.
+        '202':
+          description: Selection saved and training queued. Includes jobId and state.
+        '400':
+          description: Invalid request, conflicting phrase or a run already in progress.
+        '413':
+          description: Selection exceeds 16 MiB.
+        '503':
+          description: Library queue unavailable.
   /api/tags/preview:
     post:
       tags:

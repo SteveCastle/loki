@@ -7,6 +7,7 @@ import (
 	"errors"
 	"sort"
 
+	"github.com/stevecastle/shrike/embedindex"
 	"github.com/stevecastle/shrike/embedvec"
 	"github.com/stevecastle/shrike/mediaext"
 )
@@ -16,6 +17,23 @@ import (
 // moment exists. Specific requests like speech-only must never do that.
 func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit, error) {
 	everything := q.Scope == "everything"
+	var photo *learnedMotion
+	if everything && q.Limit > 0 {
+		photo = learnedPhoto(q.Terms)
+		if photo != nil {
+			video := q.learnedMotion()
+			var indexed bool
+			if video != nil {
+				if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM video_index_state WHERE model=? AND samples>0)", MomentMotionModel).Scan(&indexed); err != nil {
+					return nil, err
+				}
+			}
+			// An untrained motion encoder can't interpret a photo-only phrase.
+			if !indexed && len(photo.required) > 0 {
+				return q.classifiedPhotos(ctx, db, photo, func(path string) bool { return q.Allowed == nil || q.Allowed(path) }, false)
+			}
+		}
+	}
 	if everything {
 		q.Scope = "all"
 		for _, term := range q.Terms {
@@ -29,7 +47,7 @@ func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit,
 	if err != nil {
 		return nil, err
 	}
-	if q.learned != nil && (len(q.learned.remaining) == 0 || len(q.learned.required) > 0) {
+	if photo == nil && q.learned != nil && (len(q.learned.remaining) == 0 || len(q.learned.required) > 0) {
 		return moments, nil
 	}
 	if !everything && (len(moments) > 0 || (q.Scope != "all" && q.Scope != "both")) {
@@ -42,7 +60,12 @@ func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit,
 	keep := func(path string) bool {
 		return !skip[path] && (everything || mediaext.IsVideo(path)) && (q.Allowed == nil || q.Allowed(path))
 	}
-	photos, err := q.photoMatches(ctx, db, keep)
+	var photos []MomentHit
+	if photo != nil {
+		photos, err = q.classifiedPhotos(ctx, db, photo, keep, false)
+	} else {
+		photos, err = q.photoMatches(ctx, db, keep)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -103,12 +126,21 @@ func (q MomentQuery) photoMatches(ctx context.Context, db *sql.DB, keep func(str
 			}
 		}
 	}
+	return q.rankPhotos(ctx, db, model, v, text, keep, nil)
+}
+
+func (q MomentQuery) rankPhotos(ctx context.Context, db *sql.DB, model EmbedModel, v []float32, text bool, keep func(string) bool, rank photoRanker) ([]MomentHit, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	vectorIndexMu.Lock()
 	if vectorIndex != nil && (vectorIndexModel == "" || vectorIndexModel == model.ID) {
-		raw := vectorIndex.SearchWhere(v, q.Limit, keep, scoringFor(text))
+		var raw []embedindex.SearchHit
+		if rank != nil {
+			raw = vectorIndex.SearchRanked(q.Limit, keep, rank)
+		} else {
+			raw = vectorIndex.SearchWhere(v, q.Limit, keep, scoringFor(text))
+		}
 		vectorIndexMu.Unlock()
 		hits := make([]MomentHit, len(raw))
 		for i, h := range raw {
@@ -125,6 +157,10 @@ func (q MomentQuery) photoMatches(ctx context.Context, db *sql.DB, keep func(str
 	}
 	defer rows.Close()
 	var hits momentHeap
+	var score func([]float32) (float32, bool)
+	if rank != nil {
+		score = rank()
+	}
 	for rows.Next() {
 		var path string
 		var b sql.RawBytes
@@ -138,10 +174,19 @@ func (q MomentQuery) photoMatches(ctx context.Context, db *sql.DB, keep func(str
 		if err != nil {
 			return nil, err
 		}
-		if len(candidate) != len(v) {
+		var match float32
+		if rank != nil {
+			var ok bool
+			match, ok = score(embedvec.Normalize(candidate))
+			if !ok {
+				continue
+			}
+		} else if len(candidate) != len(v) {
 			return nil, errors.New("incompatible photo index dimensions")
+		} else {
+			match = embedvec.CosineSim(v, candidate)
 		}
-		h := MomentHit{Path: path, Score: embedvec.CosineSim(v, candidate), Photo: true}
+		h := MomentHit{Path: path, Score: match, Photo: true}
 		if len(hits) < q.Limit {
 			heap.Push(&hits, h)
 		} else if betterMoment(h, hits[0]) {

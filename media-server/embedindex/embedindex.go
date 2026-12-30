@@ -109,6 +109,9 @@ type VectorIndex interface {
 	// SearchWhere applies a path predicate before ranking, without a second
 	// copy of the library's paths or an arbitrary overfetch limit.
 	SearchWhere(query []float32, k int, keep func(string) bool, s Scoring) []SearchHit
+	// SearchRanked uses a private scorer per worker on unit vectors.
+	// A classifier can decline a candidate before top-K selection.
+	SearchRanked(k int, keep func(string) bool, scorer func() func([]float32) (float32, bool)) []SearchHit
 	// SearchShared ranks candidates by similarity to ALL of the spec's
 	// positive examples at once (see embedvec.SharedQuery) instead of to
 	// their average, restricted to allow when non-nil.
@@ -330,6 +333,25 @@ func (x *exactIndex) SearchWhere(query []float32, k int, keep func(string) bool,
 		return nil
 	}
 	return x.scanTopK(slots, k, x.singleScorer(query, s))
+}
+
+func (x *exactIndex) SearchRanked(k int, keep func(string) bool, scorer func() func([]float32) (float32, bool)) []SearchHit {
+	const rejected = -math.MaxFloat32
+	hits := x.scanTopK(nil, k, func() func(int) float32 {
+		score := scorer()
+		return func(i int) float32 {
+			if keep(x.paths[i]) {
+				if value, ok := score(x.vecs[i]); ok {
+					return value
+				}
+			}
+			return rejected
+		}
+	})
+	for len(hits) > 0 && hits[len(hits)-1].Score == rejected {
+		hits = hits[:len(hits)-1]
+	}
+	return hits
 }
 
 func (x *exactIndex) SearchScored(query []float32, k int, allow map[string]struct{}, s Scoring) []SearchHit {

@@ -16,6 +16,18 @@ For a narrower search or indexing job, open **Video** and its options. Choose **
 
 **Everything** alternates the photo and video rankings and omits a video's thumbnail when the results include one of its moments. General Video searches can use the photo index if no eligible moments are available. A **Photo match** badge identifies these whole-video results. Only a timestamp badge indicates a specific matching moment.
 
+## Teach search from a tag
+
+1. Connect to the media server as an administrator. Open **Edit Tag** and select **Train concept**. Choose **Photo** or **Video**. A mixed tag can have one model of each kind.
+2. Use all eligible matches, deselect individual examples, or clear the selection and choose a subset. For photos, index the images with the multimodal photo model first. Training reads their existing vectors. Video training reads four seconds of the original at each tagged time, or the middle for an untimed tag. At the start or end of a video the window shifts inward.
+3. Review the random non-matches from other tags in the same category. You can change the count, reshuffle, browse by sibling tag and add or remove examples. Any source with the target tag is excluded, including other moments in that video.
+4. Confirm a unique phrase such as **hand wave**. Video training includes a linear classifier and, by default, five extra overlapping windows for temporal refinement. Start training and follow the log in the dialog or Jobs.
+5. After publication, enter the phrase in **Search by meaning** using the corresponding mode or **Everything**. Existing compatible indexes work immediately. For timestamped video results, index videos with motion enabled.
+
+To retrain, return to the same tag and mode. The last submitted choices are saved per library and tag name. **Use all** includes newly eligible matches the next time you train. Explicit picks and negatives stay fixed until edited. Stale picks must be removed or selected again. Editing a tag never starts a training job. A failed run leaves the previous classifier in service.
+
+Search phrases are shared across the server's libraries and unique within each mode. The same phrase can have a Photo model and a Video model. The models live in the server account's `photo-concepts/` and `video-concepts/` directories, with private selections in each `selections/` subdirectory. The first successful training fixes the phrase. A phrase already owned by another tag or an existing script model must be changed before starting.
+
 ## Search with a learned motion
 
 1. Write one distinctive phrase such as `hand wave` in `video-concepts/concept.txt`. Put example clips in `positive/` and `negative/` under the same folder. Use `review/positive/` and `review/negative/` for evaluation on separate recordings.
