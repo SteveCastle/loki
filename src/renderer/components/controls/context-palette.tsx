@@ -1670,43 +1670,98 @@ export default function ContextPalette() {
       ? 'Metadata'
       : tabs[0];
 
+  const similarButton = (quick: boolean) =>
+    canSearch &&
+    similarSearchPaths.length > 0 && (
+      <button
+        type="button"
+        className={
+          quick
+            ? 'context-quick-action'
+            : 'merge-selection-btn context-shortcut'
+        }
+        onClick={handleFindSimilar}
+        title={
+          multiSelection
+            ? `Find media similar to these ${selection.length} items (combined search)`
+            : 'Find visually similar'
+        }
+        aria-label={
+          quick
+            ? 'Similarity search'
+            : multiSelection
+            ? `Find media similar to these ${selection.length} items`
+            : 'Find visually similar'
+        }
+      >
+        <svg
+          width={quick ? 16 : 14}
+          height={quick ? 16 : 14}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="11" cy="11" r="7" />
+          <line x1="21" y1="21" x2="16.5" y2="16.5" />
+          <path d="M11 8l.9 1.8 1.9.3-1.4 1.4.3 1.9-1.7-.9-1.7.9.3-1.9L8.2 10.1l1.9-.3z" />
+        </svg>
+        {!quick && (multiSelection ? 'Similar to group' : 'Find similar')}
+      </button>
+    );
+
+  const studioButton = (quick: boolean) =>
+    isElectron &&
+    studioPaths.length > 0 && (
+      <button
+        type="button"
+        className={
+          quick
+            ? 'context-quick-action'
+            : 'merge-selection-btn context-shortcut'
+        }
+        onClick={handleOpenInStudio}
+        title={
+          studioPaths.length > 1
+            ? `Open ${studioPaths.length} items in Studio`
+            : 'Open in Studio'
+        }
+        aria-label={
+          quick
+            ? 'Studio'
+            : studioPaths.length > 1
+            ? `Open ${studioPaths.length} items in Studio`
+            : 'Open in Studio'
+        }
+      >
+        <svg
+          width={quick ? 16 : 14}
+          height={quick ? 16 : 14}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="9" width="18" height="11" rx="2" />
+          <path d="M3 9l1.8-4.6 16.2 1.7-1 2.9" />
+          <path d="M8.5 4.9L7 9" />
+          <path d="M13.7 5.4L12.2 9" />
+          <path d="M18.8 6L17.4 9" />
+        </svg>
+        {!quick && 'Open in Studio'}
+      </button>
+    );
+
   const searchPanel = (
     <>
       <div className="context-shortcuts">
-        {canSearch && similarSearchPaths.length > 0 && (
-          <button
-            type="button"
-            className="merge-selection-btn context-shortcut"
-            onClick={handleFindSimilar}
-            title={
-              multiSelection
-                ? `Find media similar to these ${selection.length} items (combined search)`
-                : 'Find visually similar'
-            }
-            aria-label={
-              multiSelection
-                ? `Find media similar to these ${selection.length} items`
-                : 'Find visually similar'
-            }
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <circle cx="11" cy="11" r="7" />
-              <line x1="21" y1="21" x2="16.5" y2="16.5" />
-              <path d="M11 8l.9 1.8 1.9.3-1.4 1.4.3 1.9-1.7-.9-1.7.9.3-1.9L8.2 10.1l1.9-.3z" />
-            </svg>
-            {multiSelection ? 'Similar to group' : 'Find similar'}
-          </button>
-        )}
+        {similarButton(false)}
         {canSearch && similarTargetPath && (
           <button
             type="button"
@@ -2061,42 +2116,7 @@ export default function ContextPalette() {
   const createPanel = (
     <>
       <div className="context-shortcuts">
-        {isElectron && studioPaths.length > 0 && (
-          <button
-            type="button"
-            className="merge-selection-btn context-shortcut"
-            onClick={handleOpenInStudio}
-            title={
-              studioPaths.length > 1
-                ? `Open ${studioPaths.length} items in Studio`
-                : 'Open in Studio'
-            }
-            aria-label={
-              studioPaths.length > 1
-                ? `Open ${studioPaths.length} items in Studio`
-                : 'Open in Studio'
-            }
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <rect x="3" y="9" width="18" height="11" rx="2" />
-              <path d="M3 9l1.8-4.6 16.2 1.7-1 2.9" />
-              <path d="M8.5 4.9L7 9" />
-              <path d="M13.7 5.4L12.2 9" />
-              <path d="M18.8 6L17.4 9" />
-            </svg>
-            Open in Studio
-          </button>
-        )}
+        {studioButton(false)}
         {canScene && (
           <button
             type="button"
@@ -2353,6 +2373,8 @@ export default function ContextPalette() {
           ) : effectiveTarget.type === 'file' ? (
             <span className="context-count">1 file</span>
           ) : null}
+          {studioButton(true)}
+          {similarButton(true)}
         </div>
       </div>
 

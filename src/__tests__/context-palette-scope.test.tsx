@@ -189,6 +189,34 @@ describe('context palette scope toggle', () => {
     ) as any;
   });
 
+  it('keeps Studio and group similarity available in the header on other tabs', () => {
+    const platform = jest.requireMock('../renderer/platform');
+    platform.isElectron = true;
+    const files = [FILE, 'C:/media/b.jpg'];
+    mockContext.videoPlayer = { playing: true };
+    mockContext.contextPalette.selection = files;
+    try {
+      renderPalette();
+      choose('Metadata');
+      const studio = screen.getByRole('button', { name: 'Studio' });
+      expect(studio.closest('.context-palette-header')).toBeTruthy();
+      expect(studio.getAttribute('title')).toBe('Open 2 items in Studio');
+      fireEvent.click(studio);
+      expect(mockSend).toHaveBeenCalledWith('TOGGLE_PLAY_PAUSE');
+      expect(platform.send).toHaveBeenCalledWith('open-studio', files);
+      const similar = screen.getByRole('button', { name: 'Similarity search' });
+      expect(similar.closest('.context-palette-header')).toBeTruthy();
+      fireEvent.click(similar);
+      expect(mockSend).toHaveBeenCalledWith({
+        type: 'ADD_PREDICATE',
+        data: { predicate: expect.objectContaining({ type: 'similar', value: FILE }) },
+      });
+      expect(mockSend).toHaveBeenCalledWith('HIDE_CONTEXT_PALETTE');
+    } finally {
+      platform.isElectron = false;
+    }
+  });
+
   it('navigates applicable tabs by keyboard and preserves unfinished index options', () => {
     renderPalette();
     const search = screen.getByRole('tab', { name: 'Search', selected: true });
@@ -433,6 +461,13 @@ describe('context palette scope toggle', () => {
     // Generic Find similar should reuse both the remembered motion scope and
     // the exact reference, even at the first frame.
     fireEvent.click(screen.getByRole('button', { name: 'Find visually similar' }));
+    expect(mockSend).toHaveBeenCalledWith({
+      type: 'ADD_PREDICATE',
+      data: { predicate: expect.objectContaining({ value: path, scope: 'motion', momentTime: 0 }) },
+    });
+    mockSend.mockClear();
+    expect(screen.queryByRole('button', { name: 'Studio' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Similarity search' }));
     expect(mockSend).toHaveBeenCalledWith({
       type: 'ADD_PREDICATE',
       data: { predicate: expect.objectContaining({ value: path, scope: 'motion', momentTime: 0 }) },
