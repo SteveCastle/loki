@@ -1,9 +1,11 @@
-//! loki-scribe: Qwen3.5 / Qwen3.8 ("qwen35" GGUF) and Qwen4 ("qwen4exp") multimodal text generation on a
+//! loki-scribe: Qwen3.5 / Qwen3.8, Qwen4 and dense Gemma 4 multimodal text generation on a
 //! standalone CUDA engine.
 pub mod chat;
 pub mod cuda;
 pub mod decoder;
 pub mod engine;
+pub mod gemma4;
+mod gemma4_vision;
 pub mod gguf;
 pub mod iq_tables;
 pub mod lora;

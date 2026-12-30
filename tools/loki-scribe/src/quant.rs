@@ -164,7 +164,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn tag(self) -> &'static str {
+    pub(crate) fn tag(self) -> &'static str {
         match self {
             Kind::Q4K => "q4k",
             Kind::Q5K => "q5k",

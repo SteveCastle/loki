@@ -7,6 +7,7 @@ use crate::gguf::Gguf;
 use crate::ops::{self, Act, Epi};
 use crate::tensor::{DType, Tensor};
 use anyhow::{ensure, Context, Result};
+use std::cell::RefCell;
 use std::sync::Arc;
 
 const PATCH: usize = 16;
@@ -26,6 +27,64 @@ struct Block {
     up_b: Tensor,
     down_w: Tensor,
     down_b: Tensor,
+}
+
+pub enum Projector {
+    Qwen(Vision),
+    Gemma {
+        tower: RefCell<Option<crate::gemma4_vision::GemmaVision>>,
+        source: std::path::PathBuf,
+        dev: Arc<Device>,
+        out: usize,
+    },
+}
+
+impl Projector {
+    pub fn load(dev: Arc<Device>, g: &Gguf, style: crate::chat::Style, out: usize) -> Result<Self> {
+        Ok(if style == crate::chat::Style::Gemma4 {
+            let tower = crate::gemma4_vision::GemmaVision::load(dev.clone(), g, out)?;
+            Self::Gemma { tower: RefCell::new(Some(tower)), source: g.path.clone(), dev, out }
+        } else {
+            let vis = Vision::load(dev, g)?;
+            ensure!(vis.out_dim == out, "vision projector output width does not match the decoder");
+            Self::Qwen(vis)
+        })
+    }
+
+    pub fn encode(&self, img: &Prepared) -> Result<Vec<f32>> {
+        match self {
+            Self::Qwen(v) => v.encode(img),
+            Self::Gemma { tower, source, dev, out } => {
+                let mut loaded = tower.borrow_mut();
+                if loaded.is_none() {
+                    crate::info!("Reloading Gemma vision projector for image input");
+                    let g = Gguf::open(source)?;
+                    *loaded = Some(crate::gemma4_vision::GemmaVision::load(dev.clone(), &g, *out)?);
+                }
+                loaded.as_ref().unwrap().encode(img)
+            }
+        }
+    }
+
+    // On a 24 GiB card the 31B model, BF16 tower and a 32K cache together
+    // can trigger driver paging. The tower isn't used during text decoding.
+    pub fn release_for_long_context(&self, cap: usize) -> Result<()> {
+        if let Self::Gemma { tower, dev, .. } = self {
+            if cap > 16384 && tower.take().is_some() {
+                dev.sync()?;
+                dev.trim_pool();
+                crate::info!("Released Gemma vision projector for long context");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn vram_bytes(&self) -> usize {
+        match self {
+            Self::Qwen(v) => v.vram_bytes,
+            Self::Gemma { tower, .. } => tower.borrow().as_ref().map_or(0, |v| v.vram_bytes),
+        }
+    }
 }
 
 pub struct Vision {
@@ -55,12 +114,13 @@ pub struct Prepared {
     pub w: usize,
     pub h: usize,
     pub chw: Vec<f32>,
+    factor: usize,
 }
 
 impl Prepared {
     /// Merged tokens (decoder embeddings) along y and x.
     pub fn grid(&self) -> (usize, usize) {
-        (self.h / FACTOR, self.w / FACTOR)
+        (self.h / self.factor, self.w / self.factor)
     }
     pub fn tokens(&self) -> usize {
         let (gy, gx) = self.grid();
@@ -98,9 +158,29 @@ pub fn target_size(w: usize, h: usize, min_tokens: usize, max_tokens: usize) -> 
 
 /// Decode and resize an image (bicubic), normalized to [-1, 1].
 pub fn prepare(img: &image::DynamicImage, min_tokens: usize, max_tokens: usize) -> Prepared {
+    let (w, h) = target_size(img.width() as usize, img.height() as usize, min_tokens, max_tokens);
+    resized(img, w, h, FACTOR)
+}
+
+/// Gemma pools 3x3 patches. Keep each image in one decoder chunk for
+/// bidirectional attention across all its patches.
+pub fn prepare_for(img: &image::DynamicImage, min_tokens: usize, max_tokens: usize, style: crate::chat::Style) -> Prepared {
+    if style != crate::chat::Style::Gemma4 { return prepare(img, min_tokens, max_tokens); }
+    let limit = max_tokens.clamp(1, crate::gemma4::PREFILL_CHUNK);
+    let min = min_tokens.max(70).min(limit);
+    let ratio = img.width() as f64 / img.height().max(1) as f64;
+    let cells = ((img.width() as f64 * img.height() as f64) / (48.*48.)).clamp(min as f64, limit as f64);
+    let mut w = ((cells*ratio).sqrt().round() as usize).clamp(1,limit);
+    let mut h = ((cells/ratio).sqrt().round() as usize).clamp(1,limit);
+    if w*h>limit {
+        if w>h { w=limit/h; } else { h=limit/w; }
+    }
+    resized(img, 48*w, 48*h, 48)
+}
+
+fn resized(img:&image::DynamicImage, w:usize, h:usize, factor:usize) -> Prepared {
     let rgb = img.to_rgb8();
     let (w0, h0) = (rgb.width() as usize, rgb.height() as usize);
-    let (w, h) = target_size(w0, h0, min_tokens, max_tokens);
     let rs = if (w, h) == (w0, h0) { rgb } else { image::imageops::resize(&rgb, w as u32, h as u32, image::imageops::FilterType::CatmullRom) };
     let mut chw = vec![0f32; 3 * w * h];
     for (i, p) in rs.pixels().enumerate() {
@@ -108,7 +188,7 @@ pub fn prepare(img: &image::DynamicImage, min_tokens: usize, max_tokens: usize) 
             chw[c * w * h + i] = (p[c] as f32 / 255.0 - 0.5) / 0.5;
         }
     }
-    Prepared { w, h, chw }
+    Prepared { w, h, chw, factor }
 }
 
 /// Patch (row, col) of token `t` in merge-window order for a grid `gw` patches wide.

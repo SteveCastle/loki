@@ -7,14 +7,19 @@ Set it again in each new shell.
 
 ## Package the Electron app
 
+For local packages set `LOKI_AUTO_UPDATE=0` to disable background updates.
+Manual checks still work. Builds without this flag and CI builds keep auto
+updates enabled.
+
 On Windows, run these commands together in PowerShell.
 
 ```powershell
 $env:LOKI_DREAM = '1'
+$env:LOKI_AUTO_UPDATE = '0'
 npm.cmd run package
 ```
 
-On macOS or Linux, run `LOKI_DREAM=1 npm run package`.
+On macOS or Linux, run `LOKI_DREAM=1 LOKI_AUTO_UPDATE=0 npm run package`.
 
 - Use the default output directory, `release/build/`. Overwriting previous
   packaged builds is expected and authorized. Do not create backups,

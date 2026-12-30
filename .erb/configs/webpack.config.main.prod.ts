@@ -15,6 +15,10 @@ import deleteSourceMaps from '../scripts/delete-source-maps';
 checkNodeEnv('production');
 // deleteSourceMaps();
 
+// Opt out only for a local build. Never ship a CI package without updates.
+const isCI = process.env.GITHUB_ACTIONS === 'true' ||
+  (!!process.env.CI && process.env.CI !== 'false' && process.env.CI !== '0');
+
 const configuration: webpack.Configuration = {
   devtool: 'source-map',
 
@@ -57,6 +61,9 @@ const configuration: webpack.Configuration = {
     }),
     new webpack.DefinePlugin({
       'process.env.FLUENTFFMPEG_COV': false,
+      'process.env.LOKI_AUTO_UPDATE': JSON.stringify(
+        !isCI && process.env.LOKI_AUTO_UPDATE === '0' ? '0' : '1'
+      ),
     }),
     /**
      * Create global constants which can be configured at compile time.

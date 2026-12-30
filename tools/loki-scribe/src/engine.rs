@@ -19,7 +19,7 @@ use crate::gguf::Gguf;
 use crate::model::{TextModel, MAX_BATCH};
 use crate::models::MtpSource;
 use crate::tokenizer::Tokenizer;
-use crate::vision::{self, Prepared, Vision};
+use crate::vision::{self, Prepared, Projector};
 use anyhow::{bail, Context, Result};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -132,6 +132,55 @@ struct Active {
     mtp: MtpTrack,
 }
 
+/// The first token comes from prefill. A speculative step can append several
+/// verified tokens, all of which must be delivered before the next step.
+pub struct Generation<'a> {
+    engine: &'a Engine,
+    active: Active,
+    emitted: usize,
+    prompt: Option<Vec<u32>>,
+}
+
+impl Generation<'_> {
+    pub fn tokenizer(&self) -> &Tokenizer {
+        &self.engine.tok
+    }
+
+    pub fn think(&self) -> Think {
+        self.active.job.params.think
+    }
+
+    pub fn next_token(&mut self) -> Result<Option<u32>> {
+        if self.emitted == self.active.generated.len() {
+            if self.engine.is_done(&self.active) {
+                return Ok(None);
+            }
+            self.engine.step(std::slice::from_mut(&mut self.active))?;
+        }
+        let token = self.active.generated[self.emitted];
+        self.emitted += 1;
+        Ok((!self.engine.stops.contains(&token)).then_some(token))
+    }
+
+    pub fn usage(&self) -> (usize, usize) {
+        (self.active.prompt_tokens, self.emitted)
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.engine.stops.contains(&self.active.last)
+    }
+
+    /// Preserve a single successful text sequence, including only generated
+    /// tokens actually forwarded through the decoder. Never reuse image rows.
+    pub fn cache_prefix(self) {
+        if let (Some(mut ids), State::Gemma4(state)) = (self.prompt, self.active.state) {
+            ids.extend_from_slice(&self.active.generated);
+            ids.truncate(state.len);
+            self.engine.prefix.replace(Some((ids, state)));
+        }
+    }
+}
+
 /// A sequence's side of the MTP head.
 #[derive(Default)]
 struct MtpTrack {
@@ -158,9 +207,10 @@ struct Stats {
 }
 
 pub struct Engine {
+    prefix: std::cell::RefCell<Option<(Vec<u32>, crate::gemma4::SeqState)>>,
     stats: std::cell::RefCell<Stats>,
     pub model: Decoder,
-    pub vision: Option<Vision>,
+    pub vision: Option<Projector>,
     pub tok: Tokenizer,
     pub name: String,
     stops: Vec<u32>,
@@ -212,22 +262,22 @@ impl Engine {
         let vision = match mmproj {
             Some(p) => {
                 let vg = Gguf::open(p)?;
-                Some(Vision::load(dev.clone(), &vg).with_context(|| format!("loading the vision projector {}", p.display()))?)
+                Some(Projector::load(dev.clone(), &vg, model.style(), model.n_embd()).with_context(|| format!("loading the vision projector {}", p.display()))?)
             }
             None => None,
         };
         dev.sync()?;
-        crate::info!("loaded in {:.1}s ({} layers, {:.1} GB on the GPU{})", t0.elapsed().as_secs_f64(), model.n_layer(), (model.vram_bytes() + vision.as_ref().map(|v| v.vram_bytes).unwrap_or(0)) as f64 / 1e9, if vision.is_some() { ", vision on" } else { ", text only" });
+        crate::info!("loaded in {:.1}s ({} layers, {:.1} GB on the GPU{})", t0.elapsed().as_secs_f64(), model.n_layer(), (model.vram_bytes() + vision.as_ref().map(Projector::vram_bytes).unwrap_or(0)) as f64 / 1e9, if vision.is_some() { ", vision on" } else { ", text only" });
         let mut stops = vec![tok.eos];
-        for s in ["<|im_end|>", "<|endoftext|>"] {
+        for s in ["<|im_end|>", "<|endoftext|>", "<turn|>", "<|tool_response>"] {
             if let Ok(id) = tok.special(s) {
                 if !stops.contains(&id) {
                     stops.push(id);
                 }
             }
         }
-        let think_end = tok.special("</think>")?;
-        Ok(Engine { stats: Default::default(), model, vision, tok, name, stops, think_end, draft: std::cell::Cell::new(3), dry_breaks: Default::default() })
+        let think_end = tok.special(if model.style() == chat::Style::Gemma4 { "<channel|>" } else { "</think>" })?;
+        Ok(Engine { prefix: Default::default(), stats: Default::default(), model, vision, tok, name, stops, think_end, draft: std::cell::Cell::new(3), dry_breaks: Default::default() })
     }
 
     /// The prompt pieces and per-image token counts of a job (images already prepared).
@@ -271,20 +321,21 @@ impl Engine {
         if !images.is_empty() && self.vision.is_none() {
             bail!("this model has no vision projector (mmproj); it cannot read images");
         }
-        let style = if self.model.is_qwen4() { chat::Style::Qwen4 } else { chat::Style::Qwen35 };
+        let style = self.model.style();
         chat::prompt(&self.tok, style, job.system.as_deref(), images.len(), &job.prompt, job.params.think)
     }
 
     /// Run jobs with up to `parallel` sequences at once; `on_done` gets each result as it finishes.
     pub fn run(&self, jobs: Box<dyn Iterator<Item = Job> + Send>, parallel: usize, on_done: &mut dyn FnMut(Output) -> Result<()>) -> Result<()> {
         let parallel = parallel.clamp(1, MAX_BATCH);
+        let style = self.model.style();
         // prefetch: decode + resize images ahead of the GPU
         let (tx, rx) = std::sync::mpsc::sync_channel::<Ready>(parallel * 2);
         std::thread::spawn(move || {
             for job in jobs {
                 let images = match &job.error {
                     Some(e) => Err(anyhow::anyhow!("{e}")),
-                    None => job.images.iter().map(|p| load_image(p, &job.params)).collect::<Result<Vec<_>>>(),
+                    None => job.images.iter().map(|p| load_image_for(p, &job.params, style)).collect::<Result<Vec<_>>>(),
                 };
                 if tx.send(Ready { job, images }).is_err() {
                     break;
@@ -381,29 +432,93 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return Ok(Admit::Finished(fail(&job, e, started))),
         };
+        self.admit_pieces(job, images, pieces, started, None)
+    }
+
+    /// Start a single, already templated request. Dropping the generation
+    /// releases its sequence state immediately, including on disconnect.
+    pub fn start_generation(&self, params: Params, pieces: Vec<Piece>, images: Vec<Prepared>) -> Result<Generation<'_>> {
+        if !images.is_empty() && self.vision.is_none() {
+            bail!("this model has no vision projector");
+        }
+        let mut prompt = None;
+        let mut reuse = None;
+        let cached = self.prefix.take();
+        if let Decoder::Gemma4(m) = &self.model {
+            if images.is_empty() {
+                let ids: Vec<_> = pieces.iter().filter_map(|p| match p { Piece::Tok(t) => Some(*t), _ => None }).collect();
+                let need = ids.len().saturating_add(params.max_tokens).saturating_add(1);
+                if ids.len() != pieces.len() || need > m.max_ctx { bail!("invalid Gemma text prompt or context size"); }
+                let state = match cached {
+                    Some((prev, mut state)) if state.cap >= need => {
+                        state.rewind(&m.cfg, &prev, &ids);
+                        state
+                    }
+                    old => {
+                        drop(old);
+                        // Leave room for follow-ups without doubling large KV allocations.
+                        let cap = if need <= 8192 { need.next_power_of_two() } else { need.next_multiple_of(2048) }.min(m.max_ctx);
+                        if let Some(v) = &self.vision { v.release_for_long_context(cap)?; }
+                        crate::gemma4::SeqState::new(&m.dev, &m.cfg, cap)
+                            .or_else(|_| crate::gemma4::SeqState::new(&m.dev, &m.cfg, need))?
+                    }
+                };
+                if state.len > 0 { crate::info!("reusing {} cached Gemma tokens", state.len); }
+                reuse = Some(State::Gemma4(state));
+                prompt = Some(ids);
+            } else if let Some((_, state)) = cached {
+                // Free the previous text cache before reloading image weights.
+                let large = state.cap > 16384;
+                drop(state);
+                if large {
+                    m.dev.sync()?;
+                    m.dev.trim_pool();
+                }
+            }
+        }
+        let job = Job {
+            index: 0, id: None, system: None, prompt: String::new(), images: Vec::new(),
+            input: None, params, error: None,
+        };
+        match self.admit_pieces(job, images, pieces, Instant::now(), reuse)? {
+            Admit::Started(active) => Ok(Generation { engine: self, active, emitted: 0, prompt }),
+            Admit::NoMemory(_) => bail!("out of GPU memory for this request's context"),
+            Admit::Finished(o) => bail!("{}", o.error.unwrap_or_default()),
+        }
+    }
+
+    fn admit_pieces(&self, job: Job, images: Vec<Prepared>, pieces: Vec<Piece>, started: Instant, reuse: Option<State>) -> Result<Admit> {
+        let mut n_rows = 0usize;
+        for piece in &pieces {
+            n_rows += match piece {
+                Piece::Tok(_) => 1,
+                Piece::Image(i) => images.get(*i).context("missing prompt image")?.tokens(),
+            };
+        }
+        let cap = n_rows.saturating_add(job.params.max_tokens).saturating_add(1);
+        if cap > self.model.max_ctx() {
+            return Ok(Admit::Finished(fail(&job, anyhow::anyhow!("prompt of {n_rows} tokens + {} new exceeds the context of {} (raise --ctx or lower --max-image-tokens)", job.params.max_tokens, self.model.max_ctx()), started)));
+        }
         let e = self.model.n_embd();
         // embedding rows and M-RoPE positions
         let mut embeds: Vec<Vec<f32>> = Vec::with_capacity(images.len());
-        if let Some(v) = &self.vision {
+        if let Some(v) = self.vision.as_ref().filter(|_| !images.is_empty()) {
             let t = Instant::now();
             for img in &images {
                 embeds.push(v.encode(img)?);
             }
             self.stats.borrow_mut().vision += t.elapsed().as_secs_f64();
+            v.release_for_long_context(cap)?;
         }
-        let n_rows: usize = pieces.iter().map(|p| if let Piece::Image(i) = p { images[*i].tokens() } else { 1 }).sum();
-        let cap = n_rows + job.params.max_tokens + 1;
-        if cap > self.model.max_ctx() {
-            return Ok(Admit::Finished(fail(&job, anyhow::anyhow!("prompt of {n_rows} tokens + {} new exceeds the context of {} (raise --ctx or lower --max-image-tokens)", job.params.max_tokens, self.model.max_ctx()), started)));
-        }
-        let mut state = match self.model.new_state(cap) {
+        let mut state = match reuse.map_or_else(|| self.model.new_state(cap), Ok) {
             Ok(s) => s,
             Err(_) => {
                 self.model.dev().trim_pool();
                 return Ok(Admit::NoMemory(Ready { job, images: Ok(images) }));
             }
         };
-        let mut x = vec![0f32; n_rows * e];
+        let gpu_embed = self.model.style() == chat::Style::Gemma4;
+        let mut x = if gpu_embed && images.is_empty() { Vec::new() } else { vec![0f32; n_rows * e] };
         let mut pos: Vec<[i64; 3]> = Vec::with_capacity(n_rows);
         let mut toks: Vec<Option<u32>> = Vec::with_capacity(n_rows);
         let mut p: i64 = 0;
@@ -411,7 +526,7 @@ impl Engine {
         for piece in &pieces {
             match piece {
                 Piece::Tok(t) => {
-                    self.model.embed(*t, &mut x[row * e..(row + 1) * e])?;
+                    if !gpu_embed { self.model.embed(*t, &mut x[row * e..(row + 1) * e])?; }
                     pos.push([p, p, p]);
                     toks.push(Some(*t));
                     p += 1;
@@ -435,15 +550,22 @@ impl Engine {
         // chunked prefill; the last chunk yields the first token's logits
         let mut logits = None;
         let mut mtp = MtpTrack::default();
-        let mut r0 = 0;
+        let mut r0 = state.len();
         let t_pre = Instant::now();
         while r0 < n_rows {
             crate::worker::check_cancel()?;
             // a short prompt is cheaper as a few 8-row passes over the quantized weights than one dequantized GEMM pass
             let chunk = if n_rows <= SMALL_PROMPT { MAX_BATCH } else { self.model.prefill_chunk() };
-            let r1 = (r0 + chunk).min(n_rows);
+            let gemma_image = self.model.style() == chat::Style::Gemma4 && !images.is_empty();
+            let mut r1 = (r0 + if gemma_image { self.model.prefill_chunk() } else { chunk }).min(n_rows);
+            // Gemma uses a bidirectional local mask within one image. Never split one between tiles.
+            if gemma_image && r1 < n_rows && toks[r1].is_none() {
+                while r1 > r0 && toks[r1-1].is_none() { r1 -= 1; }
+                if r1 == r0 { bail!("image exceeds the Gemma prefill chunk"); }
+            }
             let last = r1 == n_rows;
-            logits = self.model.forward(&x[r0 * e..r1 * e], &toks[r0..r1], &pos[r0..r1], &mut [&mut state], true, last, false)?;
+            let input = if x.is_empty() { &[][..] } else { &x[r0 * e..r1 * e] };
+            logits = self.model.forward(input, &toks[r0..r1], &pos[r0..r1], &mut [&mut state], true, last, false)?;
             if let Some(m) = self.model.mtp_model() {
                 // the MTP block sees every prompt cell: (row r, trunk residual at r - 1; zeros before the first)
                 let hcw = m.cfg.hc * e;
@@ -527,11 +649,11 @@ impl Engine {
         if k > 0 {
             return self.spec_step(active, &live, k, t_step);
         }
-        let mut x = vec![0f32; live.len() * e];
+        let mut x = if self.model.style() == chat::Style::Gemma4 { Vec::new() } else { vec![0f32; live.len() * e] };
         let mut pos = Vec::with_capacity(live.len());
         let mut toks = Vec::with_capacity(live.len());
         for (r, &i) in live.iter().enumerate() {
-            self.model.embed(active[i].last, &mut x[r * e..(r + 1) * e])?;
+            if !x.is_empty() { self.model.embed(active[i].last, &mut x[r * e..(r + 1) * e])?; }
             let p = active[i].next_pos;
             pos.push([p, p, p]);
             toks.push(Some(active[i].last));
@@ -725,11 +847,20 @@ impl Engine {
         }
         let stopped = a.generated.last().map(|t| self.stops.contains(t)).unwrap_or(false);
         let toks: Vec<u32> = a.generated.iter().copied().filter(|t| !self.stops.contains(t)).collect();
-        let (thinking, answer) = match toks.iter().position(|t| *t == self.think_end) {
+        let (thinking, answer) = if self.model.style() == chat::Style::Gemma4 {
+            let start = self.tok.specials.get("<|channel>");
+            if let Some(i) = toks.iter().position(|t| Some(t) == start) {
+                let j = toks.iter().position(|t| *t == self.think_end).unwrap_or(toks.len()).max(i+1);
+                let thought = self.tok.decode(&toks[i+1..j]);
+                (Some(thought.strip_prefix("thought\n").unwrap_or(&thought).trim().to_owned()), &toks[(j+1).min(toks.len())..])
+            } else {
+                (None, &toks[..])
+            }
+        } else { match toks.iter().position(|t| *t == self.think_end) {
             Some(i) => (Some(self.tok.decode(&toks[..i]).trim().to_string()), &toks[i + 1..]),
             None if a.job.params.think != Think::Off => (Some(self.tok.decode(&toks).trim().to_string()), &toks[toks.len()..]),
             None => (None, &toks[..]),
-        };
+        }};
         let secs = a.started.elapsed().as_secs_f64();
         if std::env::var("LOKI_SCRIBE_DEBUG_TOP").is_ok() {
             let shown: Vec<String> = a.generated.iter().map(|t| format!("{t}:{:?}", self.tok.token_bytes(*t))).collect();
@@ -812,9 +943,13 @@ fn fail(job: &Job, e: anyhow::Error, started: Instant) -> Output {
 
 /// Load and prepare one image for the vision tower.
 pub fn load_image(p: &Path, params: &Params) -> Result<Prepared> {
+    load_image_for(p, params, chat::Style::Qwen35)
+}
+
+pub fn load_image_for(p: &Path, params: &Params, style: chat::Style) -> Result<Prepared> {
     let bytes = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
     let img = image::load_from_memory(&bytes).with_context(|| format!("decoding {}", p.display()))?;
-    Ok(vision::prepare(&img, params.min_image_tokens, params.max_image_tokens))
+    Ok(vision::prepare_for(&img, params.min_image_tokens, params.max_image_tokens, style))
 }
 
 // ---------------------------------------------------------------- sampling

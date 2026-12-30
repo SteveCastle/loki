@@ -1,6 +1,6 @@
 # loki-scribe
 
-Image → text and text → text with Qwen3.5 / Qwen3.8 and Qwen4 GGUF models, on a standalone CUDA engine (Rust + CUDA, no
+Image → text and text → text with Qwen3.5 / Qwen3.8, Qwen4 and dense Gemma 4 GGUF models, on a standalone CUDA engine (Rust + CUDA, no
 Python, no llama.cpp). It powers the Lowkey Media Server's descriptions and every other text-generation job, and is
 just as usable from a shell or an agent. It follows the toolkit [conventions](../CONVENTIONS.md) (streams, flags,
 `--worker`).
@@ -14,7 +14,68 @@ loki-scribe --think high -p "Is this chart misleading? Why?" chart.png
 producer | loki-scribe --batch - --json > results.jsonl              a long-running queue on stdin
 ```
 
+## Local OpenAI-compatible server
+
+```sh
+loki-scribe --serve
+loki-scribe --serve --model gembrain --port 8080
+loki-scribe --serve --port 8081 --model qwen4-35b --ctx 32768
+```
+
+In ModelPad, choose **Add Self-Hosted Server**, set the URL to `http://127.0.0.1:8080`, and
+select **OpenAI-Compatible (LM Studio, llama.cpp)**. Leave the API key blank by default.
+Pick the loaded model from the list. ModelPad appends `/v1` itself. For an OpenAI SDK,
+use `http://127.0.0.1:8080/v1` as the base URL.
+
+`--serve` defaults to 32,768 tokens per request. Other modes default to 16,384.
+Use `--ctx` to override the limit within the model's training context and available GPU memory.
+The server loads one model with the usual projector, MTP and LoRA options. It processes generations
+one at a time and keeps model discovery available during generation. The default bind address is
+loopback. Use `--port` to change ports and `--host` to bind another IP address. Set
+`LOKI_SCRIBE_API_KEY` before starting Scribe to require a Bearer token, then enter that key in
+ModelPad. Scribe speaks plain HTTP. A tunnel can forward remote requests even when Scribe
+listens on loopback. Use TLS and access controls when forwarding the port.
+
+- `GET /v1/models` returns the model ID, context sizes and input modalities. `GET /props`
+  supplies ModelPad's sampling defaults. `GET /health` reports readiness.
+- `POST /v1/chat/completions` accepts conversation history and text or inline base64
+  `image_url` parts. Images require a loaded projector. Use `reasoning_effort` to override
+  `--think`. Reasoning is returned separately in `reasoning_content`.
+- `POST /v1/completions` continues a raw string prompt, preserving whitespace and skipping
+  the chat template. Both endpoints return JSON by default. Set `"stream":true` for SSE
+  deltas ending in `[DONE]`. Set `stream_options.include_usage` for a final usage chunk.
+- Requests inherit the command-line sampling defaults and output limit. Override them with
+  `temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`, `presence_penalty`, `seed` and
+  `max_tokens` (or `max_completion_tokens`). Output fits the remaining context. A limit of
+  `-1` uses all available space. `stop` accepts a string or an array of strings.
+
+- Chat accepts OpenAI function definitions in `tools`. A completed call appears in
+  `delta.tool_calls` (streaming) or `message.tool_calls` (JSON) with `finish_reason` set to
+  `tool_calls`. The client validates, approves and executes the calls. Send the assistant
+  message back followed by a `role: "tool"` result for each `tool_call_id` to continue.
+  Use `tool_choice` to select auto, none, required or a named function. Selection uses
+  prompting and output checks. Set `parallel_tool_calls` to false to stop after one call.
+
+The request limit is 32 MiB. The server supports one choice per request. It does not serve embeddings.
+Existing command-line, batch and `--worker` use stays unchanged without `--serve`.
+
 ## Models
+
+Architecture `gemma4` supports the dense 31B model. Tested with the Q4_K_M GGUF and BF16
+vision projector from [Gembrain 31B](https://huggingface.co/llmfan46/Gemma-4-Gembrain-31B-it-uncensored-heretic-GGUF).
+Place both files together in a model search directory and use `--model gembrain` or pass
+the GGUF path. Use `--mmproj none` for text only. A 16,384-token context with vision fits
+on a 24 GiB RTX 4090. Each image uses up to 512 vision tokens. All enabled `--think`
+levels select Gemma's thinking mode. MoE variants and models with per-layer embeddings
+or shared KV layers are unsupported.
+
+The decoder keeps the quantized embedding table and weights on the GPU. It uses BF16
+matrix multiplies for long prompts and quantized matrix-vector kernels for small batches.
+Global layers keep the full context in an INT8 KV cache. Sliding layers use a ring buffer.
+In server mode, one text sequence stays cached across requests. Scribe reuses matching
+tokens while all required keys are still present. Image requests clear the cache.
+When a server request needs more than 16,384 cells, Scribe frees the Gemma vision
+projector after processing any images. The next image request reloads it from disk.
 
 Architecture `qwen35` (Qwen3.5 / Qwen3.8 dense: Gated DeltaNet linear attention with gated full attention every
 fourth layer, interleaved M-RoPE) with its Qwen3-VL style vision projector (`mmproj*.gguf`). Weight types Q4_K,
@@ -122,9 +183,16 @@ the carried-over text (e.g. 200), so an outline or instructions in the prompt ar
 rewrites, summaries and transcription, which should reuse the source's wording. `--dry-breakers` takes a JSON array
 of strings a repeat may not extend across (special tokens and images always break); it is empty by default because a
 newline breaker would let the one-line transcription loop above through. llama.cpp's chat set is
-`'["\n", ":", "\"", "*"]'`. Every sampling setting can also be given per request in `--batch` / serve JSON lines.
+`'["\n", ":", "\"", "*"]'`. Every sampling setting can also be given per request in `--batch` JSON lines.
 
 ## Verification
+
+Run `cargo test --locked --manifest-path tools/loki-scribe/Cargo.toml` from the repository root.
+Three tests require local resources. With Gembrain installed and Scribe serving, set
+`LOKI_SCRIBE_TEST_URL=http://127.0.0.1:8080` and append `-- --ignored` to run them.
+The tokenizer test checks Unicode token IDs and the Gemma chat template. The HTTP test checks
+discovery, streamed chat, usage, the end marker and a raw JSON completion.
+The function test checks streamed and JSON calls, result continuation and mismatched IDs.
 
 `src/bin/scribe_check.rs` (developer checks, needs a GPU and a model): `tokenize` (ids, compared against
 `llama-tokenize`), `quant` (GEMV / dequant / GEMM of one weight against an f64 CPU reference), `bench` (GEMV

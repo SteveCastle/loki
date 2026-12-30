@@ -988,9 +988,11 @@ const createWindow = async (options?: { launchFile?: string }) => {
     }
     // Defer auto updates until after first paint (once per process)
     if (primary) {
-      setTimeout(() => {
-        checkForUpdatesInBackground();
-      }, 1500);
+      if (process.env.LOKI_AUTO_UPDATE !== '0') {
+        setTimeout(() => {
+          checkForUpdatesInBackground();
+        }, 1500);
+      }
       // Same for the media server ("Start media server with the viewer"):
       // its boot opens the shared SQLite library, so let the viewer's own
       // load-db get there first.

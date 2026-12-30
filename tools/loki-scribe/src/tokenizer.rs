@@ -2,6 +2,7 @@
 //! pre-tokenizer (`tokenizer.ggml.pre = qwen35`), implemented by hand because it needs a lookahead:
 //!   (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
 //! Text passed to `encode` is plain: special tokens are only ever added by id (chat.rs), never parsed out of user text.
+//! Gemma 4 uses Unicode BPE with escaped spaces, newline runs and byte fallback.
 use crate::gguf::Gguf;
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
@@ -18,6 +19,8 @@ pub struct Tokenizer {
     /// `ignore_merges` (Qwen4, `tokenizer.ggml.pre = qwen4`): a pre-token that is itself in the vocabulary is that
     /// token, without running the merges (byte-level piece -> id)
     whole: Option<HashMap<Vec<u8>, u32>>,
+    // Gemma merges raw Unicode symbols across words, with byte fallback.
+    gemma: Option<HashMap<String, u32>>,
 }
 
 fn bytes_to_unicode() -> [char; 256] {
@@ -41,12 +44,13 @@ fn bytes_to_unicode() -> [char; 256] {
 impl Tokenizer {
     pub fn from_gguf(g: &Gguf) -> Result<Tokenizer> {
         let model = g.s("tokenizer.ggml.model").unwrap_or("");
-        if model != "gpt2" {
-            bail!("tokenizer model {model:?} unsupported (want gpt2 byte-level BPE)");
+        let gemma = model == "gemma4";
+        if !gemma && model != "gpt2" {
+            bail!("tokenizer model {model:?} unsupported (expected gpt2 or gemma4)");
         }
         let pre = g.s("tokenizer.ggml.pre").unwrap_or("");
         // qwen4 splits like qwen35 but looks whole pre-tokens up first (llama.cpp: ignore_merges)
-        if pre != "qwen35" && pre != "qwen4" {
+        if !gemma && pre != "qwen35" && pre != "qwen4" {
             crate::info!("warning: pre-tokenizer {pre:?}; using the qwen35 rules");
         }
         let ignore_merges = pre == "qwen4";
@@ -69,6 +73,11 @@ impl Tokenizer {
             }
             bytes.push(if ty == 3 || ty == 5 {
                 None
+            } else if gemma && ty == 6 {
+                let hex = s.strip_prefix("<0x").and_then(|s| s.strip_suffix('>')).context("bad Gemma byte token")?;
+                Some(vec![u8::from_str_radix(hex, 16)?])
+            } else if gemma {
+                Some(s.replace('▁', " ").into_bytes())
             } else if ty == 4 {
                 Some(s.as_bytes().to_vec())
             } else {
@@ -87,7 +96,8 @@ impl Tokenizer {
         }
         let mut byte_tok = [0u32; 256];
         for b in 0..256 {
-            byte_tok[b] = *encoder.get(&b2u[b].to_string()).with_context(|| format!("byte token {b} missing"))?;
+            let key = if gemma { format!("<0x{b:02X}>") } else { b2u[b].to_string() };
+            byte_tok[b] = *encoder.get(&key).with_context(|| format!("byte token {b} missing"))?;
         }
         let eos = g.get("tokenizer.ggml.eos_token_id").and_then(|v| v.as_u64()).map(|v| v as u32).or_else(|| specials.get("<|im_end|>").copied()).context("no eos token")?;
         let whole = ignore_merges.then(|| {
@@ -101,7 +111,7 @@ impl Tokenizer {
             }
             m
         });
-        Ok(Tokenizer { merges: mm, bytes, byte_tok, specials, eos, whole })
+        Ok(Tokenizer { merges: mm, bytes, byte_tok, specials, eos, whole, gemma: gemma.then_some(encoder) })
     }
 
     pub fn special(&self, s: &str) -> Result<u32> {
@@ -114,6 +124,9 @@ impl Tokenizer {
 
     /// Encode plain text.
     pub fn encode(&self, text: &str) -> Vec<u32> {
+        if let Some(vocab) = &self.gemma {
+            return self.gemma_encode(text, vocab);
+        }
         let mut out = Vec::new();
         for piece in pretokenize(text) {
             if let Some(&id) = self.whole.as_ref().and_then(|w| w.get(piece.as_bytes())) {
@@ -137,6 +150,60 @@ impl Tokenizer {
             out.extend(ids);
         }
         out
+    }
+
+    // Rank-ordered linked-list merges. A Gemma pre-token can be an entire
+    // document line, so repeatedly scanning/shifting the vector is quadratic.
+    fn gemma_encode(&self, text: &str, vocab: &HashMap<String,u32>) -> Vec<u32> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+        let mut output = Vec::new();
+        let mut rest = text;
+        while !rest.is_empty() {
+            let newline = rest.starts_with('\n');
+            let n = rest.find(|c| (c == '\n') != newline).unwrap_or(rest.len());
+            let piece = &rest[..n];
+            rest = &rest[n..];
+            if newline {
+                if let Some(&id) = vocab.get(piece) {
+                    output.push(id);
+                    continue;
+                }
+            }
+            let mut ids = Vec::with_capacity(n);
+            for ch in piece.chars() {
+                let mut buf = [0; 4];
+                let sym = if ch == ' ' { "▁" } else { ch.encode_utf8(&mut buf) };
+                if let Some(&id) = vocab.get(sym) {
+                    ids.push(id);
+                } else {
+                    ids.extend(sym.bytes().map(|b| self.byte_tok[b as usize]));
+                }
+            }
+            let end = ids.len();
+            let mut prev: Vec<_> = (0..end).map(|i| if i==0 {end} else {i-1}).collect();
+            let mut next: Vec<_> = (1..=end).collect();
+            let mut heap = BinaryHeap::new();
+            let pair = |i:usize, j:usize, ids:&[u32]| {
+                let key = (*ids.get(i)?, *ids.get(j)?);
+                let &(rank,id) = self.merges.get(&key)?;
+                Some(Reverse((rank,i,j,key,id)))
+            };
+            for i in 0..end { heap.extend(pair(i,i+1,&ids)); }
+            while let Some(Reverse((_,i,j,key,id))) = heap.pop() {
+                if next[i]!=j || key!=(ids[i],ids[j]) { continue; }
+                ids[i]=id;
+                let k=next[j];
+                next[i]=k;
+                next[j]=end;
+                if k<end { prev[k]=i; }
+                heap.extend(pair(prev[i],i,&ids));
+                heap.extend(pair(i,k,&ids));
+            }
+            let mut i=0;
+            while i<end { output.push(ids[i]); i=next[i]; }
+        }
+        output
     }
 
     /// Raw bytes of a token (empty for control tokens).

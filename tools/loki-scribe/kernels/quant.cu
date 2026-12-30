@@ -405,9 +405,37 @@ __device__ void dequant_kernel(const uint8_t* __restrict__ W, bf16* __restrict__
     *reinterpret_cast<uint4*>(out + e0) = pk;
 }
 
+// Gather directly from a tied, repacked LM head. A negative id leaves an
+// already projected image row untouched.
+template<int T>
+DEVI void gather_embedding(const uint8_t* w, const int* ids, float* x, int n, int k, float scale) {
+    constexpr int BE = BlockInfo<T>::ELEMS, BB = BlockInfo<T>::BYTES;
+    int e = (blockIdx.x * blockDim.x + threadIdx.x)*8;
+    if (e >= n*k) return;
+    int row = ids[e/k];
+    if (row < 0) return;
+    int j = e%k;
+    float v[8];
+    dequant8<T>(w+((int64_t)row*(k/BE)+j/BE)*BB,j%BE,v);
+    #pragma unroll
+    for (int i=0; i<8; i++) x[e+i] = v[i]*scale;
+}
 }  // namespace
 
 extern "C" {
+#define EMBED(NAME,T) \
+__global__ void NAME(const uint8_t* w,const int* ids,float* x,int n,int k,float scale) { \
+    gather_embedding<T>(w,ids,x,n,k,scale); }
+EMBED(k_embed_q4k,Q4K)
+EMBED(k_embed_q5k,Q5K)
+EMBED(k_embed_q6k,Q6K)
+EMBED(k_embed_q80,Q80)
+EMBED(k_embed_iq3s,IQ3S)
+EMBED(k_embed_iq4xs,IQ4XS)
+__global__ void k_embed_bf16(const bf16* w,const int* ids,float* x,int n,int k,float scale) {
+    int i = blockIdx.x*blockDim.x+threadIdx.x;
+    if (i<n*k && ids[i/k]>=0) x[i] = bf2f(w[(int64_t)ids[i/k]*k+i%k])*scale;
+}
 
 // Quantize activation rows to q8: x f32 [M, K] -> xq int8 [M, K], xd f32 [M, K/32]. One warp per 32-block.
 __global__ void k_quant_q8(const float* __restrict__ x, int8_t* __restrict__ xq, float* __restrict__ xd, int64_t nblocks) {

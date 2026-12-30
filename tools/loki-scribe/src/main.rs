@@ -1,4 +1,4 @@
-//! loki-scribe: image -> text and text -> text with Qwen3.5/3.8-family GGUF models on a standalone CUDA engine.
+//! loki-scribe: image -> text and text -> text with Qwen and dense Gemma 4 GGUF models on a standalone CUDA engine.
 use anyhow::{bail, ensure, Context, Result};
 use clap::{CommandFactory, Parser};
 use loki_scribe::chat::{self, Think};
@@ -8,6 +8,8 @@ use loki_scribe::{models, worker};
 use serde_json::json;
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
+
+mod server;
 
 const AFTER_HELP: &str = "\
 INPUTS
@@ -46,7 +48,8 @@ MODELS
   Default: $LOKI_SCRIBE_MODEL, else lmstudio-community/Qwen3.8-27B-GGUF (Q4_K_M, ~17 GB). The vision projector is
   the mmproj*.gguf beside the model (or in the folder above a quant folder) unless --mmproj says otherwise.
   Architectures: qwen35 (Qwen3.5 / Qwen3.8 dense) and qwen4exp (Qwen4 MoE, e.g. Qwen4-35B-A3B; its n-gram table
-  stays in system RAM). Weights Q4_K, Q5_K, Q6_K, Q8_0, IQ3_S, IQ4_XS, F16, BF16 (IQ4_NL for embeddings).
+  stays in system RAM), plus gemma4 (dense Gemma 4 31B with optional gemma4v vision).
+  Weights Q4_K, Q5_K, Q6_K, Q8_0, IQ3_S, IQ4_XS, F16, BF16 (IQ4_NL for Qwen embeddings).
   Needs an NVIDIA GPU with room for the weights (24 GB for 27B Q4_K_M or Qwen4-35B-A3B UD-Q3_K_XL).
   --think takes off / low / medium / high / xhigh (Qwen4 distinguishes high and xhigh; medium = high there).
   Qwen4 decodes speculatively with its MTP head (one or two requests at a time): --draft tokens are drafted and
@@ -64,6 +67,8 @@ LORAS
   text is the same as with --draft 0. A worker keeps the model loaded and swaps LoRAs per request.
 
 EXAMPLES
+  loki-scribe --serve --port 8080                              local OpenAI-compatible provider for ModelPad
+  loki-scribe --serve --model gembrain                         serve a locally installed Gembrain GGUF
   loki-scribe photo.jpg                                       describe a picture
   loki-scribe -p \"Transcribe all text in the image.\" --json *.png     a batch, one JSON line each
   loki-scribe -p \"Summarize in 3 bullet points.\" notes.txt          text -> text
@@ -75,7 +80,7 @@ EXAMPLES
   loki-scribe --model qwen4-35b --lora voice.safetensors:0.8 -p \"Write a reply.\"   a Qwen4 LoRA at 0.8";
 
 #[derive(Parser, Clone, Debug)]
-#[command(name = "loki-scribe", version, about = "Image -> text and text -> text with Qwen3.5/3.8 and Qwen4 GGUF models (standalone CUDA engine)", after_help = AFTER_HELP)]
+#[command(name = "loki-scribe", version, about = "Image -> text and text -> text with Qwen3.5/3.8, Qwen4 and dense Gemma 4 GGUFs (standalone CUDA engine)", after_help = AFTER_HELP)]
 struct Cli {
     /// Images (one request each) or text files (appended to the prompt); `-` reads one input from stdin
     inputs: Vec<String>,
@@ -157,7 +162,7 @@ struct Cli {
     /// Requests decoded together (1-8); fewer when GPU memory runs short
     #[arg(long, default_value_t = 8)]
     parallel: usize,
-    /// Most vision tokens per image (one per 32x32 pixels; larger images are scaled down)
+    /// Most vision tokens per image (32x32 pixels for Qwen, 48x48 for Gemma with a 512-token cap)
     #[arg(long, default_value_t = 2048)]
     max_image_tokens: usize,
     /// Fewest vision tokens per image (smaller images are scaled up)
@@ -180,8 +185,8 @@ struct Cli {
     /// blk.N.NAME.lora_a [r, K] / .lora_b [N, r] named after the GGUF weights (see LORAS below)
     #[arg(long = "lora", value_name = "FILE[:SCALE]")]
     loras: Vec<String>,
-    /// Context limit per request (prompt + answer)
-    #[arg(long, default_value_t = 16384)]
+    /// Context limit per request (prompt + answer). Defaults to 32768 in server mode.
+    #[arg(long, default_value_t = 16384, default_value_if("serve", "true", "32768"))]
     ctx: usize,
     /// Print the final prompt (images as their token counts) and exit
     #[arg(long)]
@@ -189,6 +194,15 @@ struct Cli {
     /// Serve JSON-lines requests on stdin, keeping the model loaded (see CONVENTIONS.md)
     #[arg(long)]
     worker: bool,
+    /// Serve OpenAI-compatible HTTP chat and text completions (one resident model)
+    #[arg(long, alias = "server", conflicts_with_all = ["worker", "batch", "inputs", "prompt", "prompt_file", "show_prompt", "out", "json", "together"])]
+    serve: bool,
+    /// HTTP listen address (loopback by default)
+    #[arg(long, requires = "serve", default_value = "127.0.0.1")]
+    host: std::net::IpAddr,
+    /// HTTP listen port
+    #[arg(long, requires = "serve", default_value_t = 8080)]
+    port: u16,
     /// No progress on stderr
     #[arg(short = 'q', long)]
     quiet: bool,
@@ -328,6 +342,7 @@ fn model_key(model: &Path, mmproj: Option<&Path>, mtp: &models::MtpSource, ctx: 
 
 fn run(argv: Vec<String>) -> Result<()> {
     let Some(cli) = worker::parse_args::<Cli>(Cli::command(), argv)? else { return Ok(()) };
+    ensure!(!cli.serve || !worker::active(), "--serve inside a worker request");
     if cli.worker {
         ensure!(!worker::active(), "--worker inside a worker request");
         loki_scribe::log::set_quiet(cli.quiet);
@@ -391,7 +406,7 @@ fn run(argv: Vec<String>) -> Result<()> {
             prompt = format!("{}\n\n{}", prompt.trim(), read_text(inp)?);
         }
     }
-    if prompt.trim().is_empty() {
+    if !cli.serve && prompt.trim().is_empty() {
         ensure!(!images.is_empty() || cli.batch.is_some(), "nothing to do: give a prompt (-p), inputs or --batch (see --help)");
         if !images.is_empty() {
             prompt = DEFAULT_IMAGE_PROMPT.to_string();
@@ -450,9 +465,9 @@ fn run(argv: Vec<String>) -> Result<()> {
     if cli.show_prompt {
         let g = loki_scribe::gguf::Gguf::open(&model)?;
         let tok = loki_scribe::tokenizer::Tokenizer::from_gguf(&g)?;
-        let style = if g.s("general.architecture") == Some("qwen4exp") { chat::Style::Qwen4 } else { chat::Style::Qwen35 };
+        let style = match g.s("general.architecture") { Some("gemma4") => chat::Style::Gemma4, Some("qwen4exp") => chat::Style::Qwen4, _ => chat::Style::Qwen35 };
         for j in jobs {
-            let imgs = j.images.iter().map(|p| engine::load_image(p, &j.params)).collect::<Result<Vec<_>>>()?;
+            let imgs = j.images.iter().map(|p| engine::load_image_for(p, &j.params, style)).collect::<Result<Vec<_>>>()?;
             let counts: Vec<usize> = imgs.iter().map(|i| i.tokens()).collect();
             let pieces = chat::prompt(&tok, style, j.system.as_deref(), imgs.len(), &j.prompt, j.params.think)?;
             worker::out_line(&chat::render(&tok, &pieces, &counts));
@@ -466,6 +481,10 @@ fn run(argv: Vec<String>) -> Result<()> {
     // always set: a resident model (worker) still carries the previous request's LoRAs
     eng.model.set_loras(&loras)?;
     let model_name = if eng.name.is_empty() { model.file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { eng.name.clone() };
+
+    if cli.serve {
+        return server::serve(&eng, &model_name, &params, system.as_deref(), (cli.host, cli.port).into());
+    }
 
     // output
     let out_dir = cli.out.as_deref().filter(|o| *o != "-").map(PathBuf::from).filter(|p| p.is_dir() || (p.extension().is_none() && n_known > 1));

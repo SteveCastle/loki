@@ -19,6 +19,8 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 ureq = "2"
 regex = "1"
+base64 = "0.22"
+tiny_http = "0.12"
 
 [build-dependencies]
 anyhow = "1"

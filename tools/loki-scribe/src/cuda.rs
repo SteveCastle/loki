@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 const FATBINS: &[(&str, &[u8])] = &[
+    ("gemma4", include_bytes!(concat!(env!("OUT_DIR"), "/gemma4.fatbin"))),
     ("elementwise", include_bytes!(concat!(env!("OUT_DIR"), "/elementwise.fatbin"))),
     ("gemm_bf16", include_bytes!(concat!(env!("OUT_DIR"), "/gemm_bf16.fatbin"))),
     ("vision", include_bytes!(concat!(env!("OUT_DIR"), "/vision.fatbin"))),

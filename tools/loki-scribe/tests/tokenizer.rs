@@ -23,6 +23,40 @@ fn fetch(suffix: &str) -> PathBuf {
 }
 
 #[test]
+#[ignore = "requires a local 31B Gembrain GGUF, no GPU needed"]
+fn gemma4_reference_tokens_and_chat_template() {
+    use loki_scribe::chat::{prompt, render, Style, Think};
+    let path = loki_scribe::models::resolve_model(Some("gembrain")).unwrap();
+    let g = Gguf::open(&path).unwrap();
+    let cfg = loki_scribe::gemma4::Config::read(&g).unwrap();
+    assert_eq!(cfg.n_layer, 60);
+    let tok = Tokenizer::from_gguf(&g).unwrap();
+    let text = "naïve café — 日本語 🦙\n\n  tabs\tand spaces  ";
+    let ids = tok.encode(text);
+    assert_eq!(ids, [1789, 238527, 560, 33443, 2192, 33375, 238582, 236743, 478, 397, 404, 391, 108, 138, 39218, 255968, 624, 9952, 138]);
+    assert_eq!(tok.decode(&ids), text);
+    let pieces = prompt(&tok, Style::Gemma4, None, 0, "hi", Think::Off).unwrap();
+    assert_eq!(render(&tok, &pieces, &[]), "<bos><|turn>user\nhi<turn|>\n<|turn>model\n<|channel>thought\n<channel|>");
+
+    use loki_scribe::chat::{conversation_with_tools, Part, Turn};
+    use serde_json::json;
+    let tools = [json!({"type":"function","function":{"name":"find","description":"Find",
+        "parameters":{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]}}})];
+    let turns = [
+        Turn { role: "user", parts: vec![Part::Text("hi")] },
+        Turn { role: "assistant", parts: vec![Part::Call { name: "find", args: json!({"q":"book"}) }] },
+        Turn { role: "tool", parts: vec![Part::Response { name: "find", text: "found".into() }] },
+    ];
+    let pieces = conversation_with_tools(&tok, Style::Gemma4, None, &turns, Think::Off, &tools).unwrap();
+    assert_eq!(render(&tok, &pieces, &[]), concat!(
+        "<bos><|turn>system\n<|tool>declaration:find{description:<|\"|>Find<|\"|>,parameters:{",
+        "properties:{q:{type:<|\"|>STRING<|\"|>}},required:[<|\"|>q<|\"|>],type:<|\"|>OBJECT<|\"|>}}<tool|><turn|>\n",
+        "<|turn>user\nhi<turn|>\n<|turn>model\n<|tool_call>call:find{q:<|\"|>book<|\"|>}<tool_call|>",
+        "<|tool_response>response:find{value:<|\"|>found<|\"|>}<tool_response|>"
+    ));
+}
+
+#[test]
 fn matches_llama_cpp_reference() {
     let g = Gguf::open(&fetch("")).unwrap();
     let tok = Tokenizer::from_gguf(&g).unwrap();
@@ -48,4 +82,31 @@ fn decode_round_trips() {
     for s in ["Hello, world!", "naïve café — 日本語 🦙\n\n  tabs\tand spaces  ", "MEN WALK ON MOON"] {
         assert_eq!(tok.decode(&tok.encode(s)), s);
     }
+}
+
+#[test]
+fn chat_templates_keep_history_image_order_and_legacy_spacing() {
+    use loki_scribe::chat::{conversation, prompt, render, Part, Style, Think, Turn};
+    let g = Gguf::open(&fetch("")).unwrap();
+    let mut tok = Tokenizer::from_gguf(&g).unwrap();
+    // The vocabulary-only fixture omits some model-specific control tokens.
+    for (i, name) in ["<|vision_start|>", "<|vision_end|>", "<think>", "</think>"].iter().enumerate() {
+        tok.specials.entry(name.to_string()).or_insert(u32::MAX - i as u32);
+    }
+    let turns = [
+        Turn { role: "user", parts: vec![Part::Text("before"), Part::Image(0), Part::Text("after")] },
+        Turn { role: "assistant", parts: vec![Part::Text("first answer")] },
+        Turn { role: "user", parts: vec![Part::Text("again")] },
+    ];
+    let pieces = conversation(&tok, Style::Qwen35, Some("system"), &turns, Think::Medium).unwrap();
+    assert_eq!(render(&tok, &pieces, &[32]), concat!(
+        "<|im_start|>system\nsystem<|im_end|>\n",
+        "<|im_start|>user\nbefore<|vision_start|><|image_pad|>x32<|vision_end|>after<|im_end|>\n",
+        "<|im_start|>assistant\nfirst answer<|im_end|>\n",
+        "<|im_start|>user\nagain<|im_end|>\n<|im_start|>assistant\n<think>\n"
+    ));
+    let one = |style| render(&tok, &prompt(&tok, style, Some(" sys "), 0, " hi ", Think::Off).unwrap(), &[]);
+    let common = "<|im_start|>system\nsys<|im_end|>\n<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n<think>";
+    assert_eq!(one(Style::Qwen35), format!("{common}\n\n</think>\n\n"));
+    assert_eq!(one(Style::Qwen4), format!("<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n{common}</think>"));
 }

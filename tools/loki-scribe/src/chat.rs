@@ -16,10 +16,13 @@
 //!   <|im_start|>assistant\n<think>          (+ </think> when off)
 use crate::tokenizer::Tokenizer;
 use anyhow::Result;
+use serde_json::Value;
+mod tools;
 
 /// Which chat template family the model was trained with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
+    Gemma4,
     Qwen35,
     Qwen4,
 }
@@ -98,81 +101,150 @@ impl Builder<'_> {
 
 /// Build the prompt for `n_images` images followed by `user`.
 pub fn prompt(tok: &Tokenizer, style: Style, system: Option<&str>, n_images: usize, user: &str, think: Think) -> Result<Vec<Piece>> {
-    if style == Style::Qwen4 {
-        return prompt_qwen4(tok, system, n_images, user, think);
-    }
-    let mut b = Builder { tok, out: Vec::new(), text: String::new() };
-    let instr = think.instructions();
-    let sys = system.map(str::trim).filter(|s| !s.is_empty());
-    if sys.is_some() || (think != Think::Off && !instr.is_empty()) {
-        b.special("<|im_start|>")?;
-        b.text("system\n");
-        match sys {
-            Some(s) if think != Think::Off && !instr.is_empty() => {
-                b.text(instr);
-                b.text("\n\n");
-                b.text(s);
-            }
-            Some(s) => b.text(s),
-            None => b.text(instr),
-        }
-        b.special("<|im_end|>")?;
-        b.text("\n");
-    }
-    b.special("<|im_start|>")?;
-    b.text("user\n");
-    for i in 0..n_images {
-        b.special("<|vision_start|>")?;
-        b.out.push(Piece::Image(i));
-        b.special("<|vision_end|>")?;
-    }
-    b.text(user.trim());
-    b.special("<|im_end|>")?;
-    b.text("\n");
-    b.special("<|im_start|>")?;
-    b.text("assistant\n");
-    b.special("<think>")?;
-    if think == Think::Off {
-        b.text("\n\n");
-        b.special("</think>")?;
-        b.text("\n\n");
-    } else {
-        b.text("\n");
-    }
-    b.flush();
-    Ok(b.out)
+    let mut parts: Vec<_> = (0..n_images).map(Part::Image).collect();
+    parts.push(Part::Text(user.trim()));
+    conversation(tok, style, system, &[Turn { role: "user", parts }], think)
 }
 
-fn prompt_qwen4(tok: &Tokenizer, system: Option<&str>, n_images: usize, user: &str, think: Think) -> Result<Vec<Piece>> {
+pub enum Part<'a> {
+    Text(&'a str),
+    Image(usize),
+    Call { name: &'a str, args: Value },
+    Response { name: &'a str, text: String },
+}
+
+pub struct Turn<'a> {
+    pub role: &'a str,
+    pub parts: Vec<Part<'a>>,
+}
+
+/// Chat history, with image placeholders in content order. Only the new assistant turn opens reasoning.
+pub fn conversation(tok: &Tokenizer, style: Style, system: Option<&str>, turns: &[Turn<'_>], think: Think) -> Result<Vec<Piece>> {
+    conversation_with_tools(tok, style, system, turns, think, &[])
+}
+
+pub fn conversation_with_tools(tok: &Tokenizer, style: Style, system: Option<&str>, turns: &[Turn<'_>], think: Think, tools: &[Value]) -> Result<Vec<Piece>> {
     let mut b = Builder { tok, out: Vec::new(), text: String::new() };
-    b.special("<|im_start|>")?;
-    b.text("system\nReasoning effort is set to ");
-    b.text(think.qwen4_effort());
-    b.text(".");
-    b.special("<|im_end|>")?;
-    b.text("\n");
-    if let Some(s) = system.map(str::trim).filter(|s| !s.is_empty()) {
+    if style == Style::Gemma4 {
+        b.special("<bos>")?;
+        let sys = system.unwrap_or_default().trim();
+        if !sys.is_empty() || think != Think::Off || !tools.is_empty() {
+            b.special("<|turn>")?;
+            b.text("system\n");
+            if think != Think::Off {
+                b.special("<|think|>")?;
+                b.text("\n");
+            }
+            b.text(sys);
+            b.gemma_tools(tools)?;
+            b.special("<turn|>")?;
+            b.text("\n");
+        }
+        // Calls, responses and the assistant continuation share a single model turn.
+        for (i, turn) in turns.iter().enumerate() {
+            let continued = turn.role == "assistant" && i > 0 && turns[i-1].role == "tool";
+            if turn.role != "tool" && !continued {
+                b.special("<|turn>")?;
+                b.text(if turn.role == "assistant" { "model" } else { turn.role });
+                b.text("\n");
+            }
+            for part in &turn.parts {
+                match part {
+                    Part::Text(s) => b.text(s.trim()),
+                    Part::Call { name, args } => b.gemma_call(name, args)?,
+                    Part::Response { name, text } => b.gemma_response(name, text)?,
+                    Part::Image(i) => {
+                        b.text("\n\n");
+                        b.special("<|image>")?;
+                        b.out.push(Piece::Image(*i));
+                        b.special("<image|>")?;
+                        b.text("\n\n");
+                    }
+                }
+            }
+            let next = turns.get(i+1).map(|t| t.role);
+            if next == Some("tool") || (turn.role == "tool" && next == Some("assistant")) { continue; }
+            if turn.role == "tool" && next.is_none() {
+                b.flush();
+                return Ok(b.out);
+            }
+            b.special("<turn|>")?;
+            b.text("\n");
+        }
+        b.special("<|turn>")?;
+        b.text("model\n");
+        if think == Think::Off {
+            b.special("<|channel>")?;
+            b.text("thought\n");
+            b.special("<channel|>")?;
+        }
+        b.flush();
+        return Ok(b.out);
+    }
+    if style == Style::Qwen4 {
+        b.special("<|im_start|>")?;
+        b.text("system\nReasoning effort is set to ");
+        b.text(think.qwen4_effort());
+        b.text(".");
+        b.qwen_tools(tools)?;
+        b.special("<|im_end|>")?;
+        b.text("\n");
+    }
+    let instr = if style == Style::Qwen35 { think.instructions() } else { "" };
+    let sys = system.unwrap_or_default().trim();
+    if !sys.is_empty() || !instr.is_empty() || (style == Style::Qwen35 && !tools.is_empty()) {
         b.special("<|im_start|>")?;
         b.text("system\n");
-        b.text(s);
+        if style == Style::Qwen35 && !tools.is_empty() {
+            b.qwen_tools(tools)?;
+            if !sys.is_empty() || !instr.is_empty() { b.text("\n\n"); }
+        }
+        b.text(instr);
+        if !instr.is_empty() && !sys.is_empty() {
+            b.text("\n\n");
+        }
+        b.text(sys);
+        b.special("<|im_end|>")?;
+        b.text("\n");
+    }
+    for (i, turn) in turns.iter().enumerate() {
+        let grouped = style == Style::Qwen35 && turn.role == "tool";
+        if !grouped || i == 0 || turns[i-1].role != "tool" {
+            b.special("<|im_start|>")?;
+            b.text(if grouped { "user" } else { turn.role });
+        }
+        b.text("\n");
+        for part in &turn.parts {
+            match part {
+                Part::Text(s) => b.text(s),
+                Part::Call { name, args } => b.qwen_call(name, args)?,
+                Part::Response { text, .. } => {
+                    if grouped { b.special("<tool_response>")?; b.text("\n"); }
+                    b.text(text);
+                    b.text("\n");
+                    if grouped { b.special("</tool_response>")?; }
+                }
+                Part::Image(i) => {
+                    b.special("<|vision_start|>")?;
+                    b.out.push(Piece::Image(*i));
+                    b.special("<|vision_end|>")?;
+                }
+            }
+        }
+        if grouped && turns.get(i+1).is_some_and(|t| t.role == "tool") { continue; }
         b.special("<|im_end|>")?;
         b.text("\n");
     }
     b.special("<|im_start|>")?;
-    b.text("user\n");
-    for i in 0..n_images {
-        b.special("<|vision_start|>")?;
-        b.out.push(Piece::Image(i));
-        b.special("<|vision_end|>")?;
-    }
-    b.text(user.trim());
-    b.special("<|im_end|>")?;
-    b.text("\n");
-    b.special("<|im_start|>")?;
     b.text("assistant\n");
     b.special("<think>")?;
     if think == Think::Off {
+        let gap = if style == Style::Qwen35 { "\n\n" } else { "" };
+        b.text(gap);
         b.special("</think>")?;
+        b.text(gap);
+    } else if style == Style::Qwen35 {
+        b.text("\n");
     }
     b.flush();
     Ok(b.out)
