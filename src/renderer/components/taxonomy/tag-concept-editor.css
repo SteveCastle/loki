@@ -71,15 +71,11 @@
   user-select: text;
 }
 
-.concept-toolbar select {
-  max-width: min(180px, 100%);
-}
-
 .concept-toolbar option {
   background: var(--controls-background-color);
 }
 
-.concept-toolbar input {
+.concept-toolbar input[type='number'] {
   width: 72px;
 }
 

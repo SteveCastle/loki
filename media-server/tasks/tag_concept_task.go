@@ -249,7 +249,7 @@ func (files conceptFiles) enqueue(q *jobqueue.Queue, mode string, sel ConceptSel
 		return empty, err
 	}
 	if skipped > 0 {
-		_ = q.PushJobStdout(id, fmt.Sprintf("Skipped %d sibling examples whose source now has the target tag.", skipped))
+		_ = q.PushJobStdout(id, fmt.Sprintf("Skipped %d non-matches whose source now has the target tag.", skipped))
 	}
 	return files.read(q)
 }

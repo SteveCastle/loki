@@ -179,11 +179,81 @@ func TestResolveConceptSamples(t *testing.T) {
 	}
 }
 
+func TestConceptCrossCategoryVideo(t *testing.T) {
+	db := candidateDB(t)
+	ctx := t.Context()
+	if _, err := db.Exec(`INSERT INTO media_tag_by_category VALUES
+		('dog.MP4','outside','travel',NULL),('dog.MP4','outside','travel',-1),
+		('dog.MP4','outside','travel',1.5),('dog.MP4','outside','travel',7),
+		('bird.mov','outside','travel',1)`); err != nil {
+		t.Fatal(err)
+	}
+	page, err := ListConceptCandidates(ctx, db, "video", "p", true, "outside", 0, 1, false)
+	if err != nil || page.Total != 2 || len(page.Samples) != 1 {
+		t.Fatal(page, err)
+	}
+	extra := page.Samples[0]
+	if !extra.Manual || !extra.Positive || extra.Tag != "outside" || extra.Path != "dog.MP4" || extra.TimeStamp == nil || *extra.TimeStamp != 7 {
+		t.Fatal(extra)
+	}
+	for _, random := range []bool{false, true} {
+		neg, err := ListConceptCandidates(ctx, db, "video", "p", false, "outside", 0, 10, random)
+		if err != nil || len(neg.Samples) != 1 {
+			t.Fatal(neg, err)
+		}
+		s := neg.Samples[0]
+		if s.Manual || s.Positive || s.Tag != "outside" || s.Path != "bird.mov" || s.TimeStamp == nil || *s.TimeStamp != 1 {
+			t.Fatal(s)
+		}
+		for _, all := range []bool{false, true} {
+			got, err := ResolveConceptSamples(ctx, db, "video", "p", all, page.Samples, neg.Samples)
+			want := 2
+			if all {
+				want += 3
+			}
+			if err != nil || len(got) != want || !slices.ContainsFunc(got, func(s ConceptSample) bool {
+				return s.Manual && s.Positive && s.Path == extra.Path && s.TimeStamp != nil && *s.TimeStamp == 7
+			}) {
+				t.Fatal(got, err)
+			}
+		}
+	}
+	neg := []ConceptSample{conceptSample("bird.mov", "outside", 1, false)}
+	if _, err := db.Exec("DELETE FROM tag WHERE label='outside'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveConceptSamples(ctx, db, "video", "p", true, nil, neg); err == nil {
+		t.Fatal("accepted a deleted source tag")
+	}
+}
+
+func TestConceptCrossCategoryPhoto(t *testing.T) {
+	db := candidateDB(t)
+	ctx := t.Context()
+	if _, err := db.Exec(`INSERT INTO media_tag_by_category VALUES
+		('dog.jpg','outside','travel',7),('cat.jfif','outside','travel',2),
+		('cat.jfif','outside','travel',3),('fly.png','outside','travel',0)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, positive := range []bool{true, false} {
+		page, err := ListConceptCandidates(ctx, db, "photo", "p", positive, "outside", 0, 10, false)
+		if err != nil || page.Total != 1 || len(page.Samples) != 1 {
+			t.Fatal(page, err)
+		}
+		s := page.Samples[0]
+		if s.Path != "cat.jfif" || s.TimeStamp != nil || s.Tag != "outside" || s.Manual != positive || s.Positive != positive {
+			t.Fatal(s)
+		}
+	}
+}
+
 func TestConceptCandidateInput(t *testing.T) {
 	db := candidateDB(t)
-	for _, sibling := range []string{"outside", "p", "unknown"} {
-		if _, err := ListConceptCandidates(t.Context(), db, "video", "p", false, sibling, 0, 10, false); err == nil {
-			t.Fatal(sibling)
+	for _, source := range []string{"p", "unknown"} {
+		for _, positive := range []bool{true, false} {
+			if _, err := ListConceptCandidates(t.Context(), db, "video", "p", positive, source, 0, 10, false); err == nil {
+				t.Fatal(source)
+			}
 		}
 	}
 	for _, random := range []bool{true, false} {

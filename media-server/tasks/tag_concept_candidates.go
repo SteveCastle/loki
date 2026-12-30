@@ -72,7 +72,7 @@ const noTargetMedia = `NOT EXISTS (
 	SELECT 1 FROM media_tag_by_category target
 	WHERE target.media_path=a.media_path AND target.tag_label=?)`
 
-// A sibling pick stops being eligible when *any* moment on the source
+// A tagged non-match stops being eligible when *any* moment on the source
 // acquires the target tag. Explicit palette choices are per moment instead.
 // Probe just the selected paths in one call, including for large selections.
 func currentConceptNegatives(ctx context.Context, db interface {
@@ -122,18 +122,25 @@ const needNewNegatives = "the remaining non-matches now have the target tag. Cho
 // Start with indexed tag lookups, then probe the media PK and the
 // (media_path,tag_label,...) assignment PK. Keep long paths out of the
 // grouping and sort keys. Siblings may name the same instant repeatedly.
-func conceptMoments(mode, label string, category sql.NullString, positive bool, sibling string, random bool) (string, []any) {
+func conceptMoments(mode, label string, category sql.NullString, positive bool, source string, random bool) (string, []any) {
 	filter := "a.tag_label=?"
 	args := []any{label}
-	if !positive {
-		if sibling != "" {
-			filter = "a.tag_label=?"
-			args = []any{sibling}
+	if source != "" {
+		args[0] = source
+	} else if !positive {
+		filter = "a.tag_label IN (SELECT label FROM tag WHERE category_label IS ? AND label<>?)"
+		args = []any{category, label}
+	}
+	if !positive || source != "" {
+		// The target grid already owns matching moments. Other moments
+		// from the same video can still be picked as additional matches.
+		if positive && mode == "video" {
+			filter += ` AND NOT EXISTS (SELECT 1 FROM media_tag_by_category target
+				WHERE target.media_path=a.media_path AND target.tag_label=?
+				AND coalesce(target.time_stamp,0)=coalesce(a.time_stamp,0))`
 		} else {
-			filter = "a.tag_label IN (SELECT label FROM tag WHERE category_label IS ? AND label<>?)"
-			args = []any{category, label}
+			filter += " AND " + noTargetMedia
 		}
-		filter += " AND " + noTargetMedia
 		args = append(args, label)
 	}
 	moment, eligible := conceptTime, conceptVideo
@@ -150,7 +157,7 @@ func conceptMoments(mode, label string, category sql.NullString, positive bool, 
 		// lexicographically first assignment per moment, using the
 		// (media_path,tag_label,...) index to probe for earlier siblings.
 		same := "b.tag_label=a.tag_label"
-		if !positive && sibling == "" {
+		if !positive && source == "" {
 			same = "b.tag_label<=a.tag_label AND b.tag_label IN (SELECT label FROM tag WHERE category_label IS ?)"
 			args = append(args, category)
 		}
@@ -172,7 +179,9 @@ func conceptSample(path, tag string, seconds float64, positive bool) ConceptSamp
 	return s
 }
 
-func ListConceptCandidates(ctx context.Context, db *sql.DB, mode, label string, positive bool, sibling string, offset, limit int, random bool) (ConceptCandidates, error) {
+// An explicit source can be any other tag. Without one, browse the target
+// for matches or its own category for non-matches.
+func ListConceptCandidates(ctx context.Context, db *sql.DB, mode, label string, positive bool, source string, offset, limit int, random bool) (ConceptCandidates, error) {
 	out := ConceptCandidates{Samples: []ConceptSample{}, Tags: []string{}}
 	if offset < 0 || limit < 1 || limit > 5000 || (!random && limit > 100) {
 		return out, errors.New("invalid sample page")
@@ -187,14 +196,14 @@ func ListConceptCandidates(ctx context.Context, db *sql.DB, mode, label string, 
 		return out, err
 	}
 	out.Category = category.String
-	if sibling != "" {
+	if source != "" {
 		var matches bool
-		err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tag WHERE label=? AND category_label IS ?)", sibling, category).Scan(&matches)
+		err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tag WHERE label=?)", source).Scan(&matches)
 		if err != nil {
 			return out, err
 		}
-		if positive || sibling == label || !matches {
-			return out, errors.New("choose a different tag in the same category")
+		if source == label || !matches {
+			return out, errors.New("choose another tag in this library")
 		}
 	} else if offset == 0 && !random {
 		rows, err := tx.QueryContext(ctx, "SELECT label FROM tag WHERE category_label IS ? AND label<>? ORDER BY label COLLATE NOCASE,label", category, label)
@@ -214,7 +223,7 @@ func ListConceptCandidates(ctx context.Context, db *sql.DB, mode, label string, 
 			return out, err
 		}
 	}
-	moments, args := conceptMoments(mode, label, category, positive, sibling, random)
+	moments, args := conceptMoments(mode, label, category, positive, source, random)
 	// Materialize the grouped results once to return an exact count even
 	// for a page beyond the end. Fetch paths only for the requested page.
 	query := `WITH moments AS MATERIALIZED (` + moments + `),
@@ -242,7 +251,10 @@ func ListConceptCandidates(ctx context.Context, db *sql.DB, mode, label string, 
 			return out, err
 		}
 		if path.Valid {
-			out.Samples = append(out.Samples, conceptSample(path.String, tag.String, sec.Float64, positive))
+			sample := conceptSample(path.String, tag.String, sec.Float64, positive)
+			// Extra matches are additions, never exclusions from "Use all".
+			sample.Manual = positive && source != ""
+			out.Samples = append(out.Samples, sample)
 		}
 	}
 	return out, rows.Err()
@@ -289,7 +301,7 @@ func resolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, 
 		return nil, err
 	}
 	defer tx.Rollback()
-	// Palette choices can come from outside the tag's category, including
+	// Manual choices can come from outside the tag's category, including
 	// untagged items. Only accept exact media keys, even for paths which
 	// happen to be readable by this server.
 	manual := make(map[sampleMoment]bool)
@@ -452,7 +464,9 @@ func checkConceptSelections(ctx context.Context, tx *sql.Tx, mode, label string,
 	if positive {
 		query += "a.tag_label=?"
 	} else {
-		query += `EXISTS (SELECT 1 FROM tag t WHERE t.label=a.tag_label AND t.category_label IS ?)`
+		// An explicit tag must still exist and own this exact assignment.
+		// Picks without a source tag are restricted to the default pool.
+		query += `EXISTS (SELECT 1 FROM tag t WHERE t.label=a.tag_label AND (?<>'' OR t.category_label IS ?))`
 	}
 	stmt, err := tx.PrepareContext(ctx, query+" ORDER BY a.tag_label LIMIT 1")
 	if err != nil {
@@ -473,7 +487,7 @@ func checkConceptSelections(ctx context.Context, tx *sql.Tx, mode, label string,
 		if positive {
 			args = append(args, label)
 		} else {
-			args = append(args, category)
+			args = append(args, s.Tag, category)
 		}
 		var path, tag string
 		err = stmt.QueryRowContext(ctx, args...).Scan(&path, &tag)

@@ -128,7 +128,7 @@ export default function ConceptExamples({
               </span>
               <span className="example-label">
                 {(sample.manual || !sample.positive) && (
-                  <strong>{sample.manual ? 'Added' : sample.tag}</strong>
+                  <strong>{sample.tag || 'Added'}</strong>
                 )}
                 <span>{title}</span>
               </span>

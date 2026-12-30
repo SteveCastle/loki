@@ -1,0 +1,92 @@
+.concept-source-trigger {
+  max-width: min(200px, 100%);
+}
+
+.concept-source-trigger small {
+  color: var(--ts-dim);
+  font-size: 11px;
+}
+
+.concept-source-trigger span:first-of-type,
+.concept-source-option > * {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.concept-source-dialog {
+  width: min(430px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  padding: 0;
+  color: var(--ts-dim);
+  background: var(--controls-background-color, #000);
+  border: 1px solid var(--ts-hairline);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.concept-source-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.concept-source-body {
+  padding: 12px;
+}
+
+.concept-source-body header,
+.concept-source-filters,
+.concept-source-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.concept-source-filters {
+  margin: 8px 0;
+}
+
+.concept-source-filters input {
+  flex: 1;
+}
+
+.concept-source-filters select {
+  max-width: 46%;
+}
+
+.concept-source-list {
+  border-top: 1px solid var(--ts-hairline);
+  margin-top: 6px;
+  padding-top: 6px;
+  height: min(327px, 48vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.concept-source-option {
+  height: 32px;
+  width: 100%;
+  border: none;
+  border-radius: 4px;
+  padding: 0 8px;
+  background: transparent;
+  font: inherit;
+  color: white;
+  cursor: pointer;
+}
+
+.concept-source-option small {
+  color: var(--ts-dim);
+  font-size: 11px;
+  max-width: 42%;
+  flex: none;
+}
+
+.concept-source-option:hover {
+  background: var(--ts-field);
+}
+
+.concept-source-option[aria-pressed='true'] {
+  background: var(--ts-accent-soft);
+  color: var(--ts-accent);
+}

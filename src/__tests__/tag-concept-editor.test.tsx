@@ -66,10 +66,28 @@ beforeEach(() => {
   mockTrain.mockResolvedValue({ jobId: 'train-1', state: 'pending' });
   mockPreview.mockImplementation(async (p: string) => 'preview-' + p);
   mockInvoke.mockImplementation(async (key: string) =>
-    key === 'get-tag' ? { description: 'Current note' } : []
+    key === 'get-tag'
+      ? { description: 'Current note' }
+      : key === 'load-all-tags'
+      ? [
+          { label: tag, category: 'Gestures', weight: 1 },
+          { label: 'Sit', category: 'Gestures', weight: 1 },
+          { label: 'Beach', category: 'Places', weight: 1 },
+          { label: 'Park', category: 'Places', weight: 1 },
+        ]
+      : []
   );
   mockCandidates.mockImplementation(
     async (mode: ConceptMode, _label, positive, opts) => {
+      if (opts.sibling === 'Beach' || opts.sibling === 'Park') {
+        const item = {
+          ...example(positive, 2, mode),
+          path: opts.sibling + (mode === 'video' ? '.mp4' : '.jpg'),
+          tag: opts.sibling,
+          ...(positive && { manual: true }),
+        };
+        return { samples: [item], total: 1, tags: [], category: 'Gestures' };
+      }
       const items = Array.from({ length: positive ? 10 : 3 }, (_, i) =>
         example(positive, i, mode)
       ).filter((s) => !opts.sibling || opts.sibling === s.tag);
@@ -102,6 +120,11 @@ function setup(value = tag) {
 
 const click = (name: string | RegExp) =>
   fireEvent.click(screen.getByRole('button', { name }));
+
+async function chooseSource(name: string) {
+  click('Source tag');
+  fireEvent.click(await screen.findByRole('button', { name }));
+}
 
 it('previews the current page only and preserves unsaved tag fields and exclusions', async () => {
   const { container } = setup();
@@ -168,9 +191,7 @@ it('samples sibling tags, allows curation and trains with all minus exceptions',
   click('other.mp4 at 0:00.000');
   click('Browse');
   await screen.findByText('Matches');
-  fireEvent.change(screen.getByLabelText('Source tag'), {
-    target: { value: 'Sit' },
-  });
+  await chooseSource('Sit');
   await waitFor(() =>
     expect(mockCandidates).toHaveBeenCalledWith(
       'video',
@@ -207,6 +228,67 @@ it('samples sibling tags, allows curation and trains with all minus exceptions',
     token
   );
 });
+
+it.each(['video', 'photo'] as const)(
+  'combines %s picks across categories and keeps them when reshuffling',
+  async (mode) => {
+    setup();
+    click(/Train concept/);
+    await screen.findByText('10 selected');
+    if (mode === 'photo') {
+      click('Photo');
+      await screen.findByText('10 selected');
+      click('Clear selection');
+    }
+    const file = (source: string) =>
+      source + (mode === 'video' ? '.mp4' : '.jpg');
+    const tile = (source: string) =>
+      screen.findByRole('button', {
+        name: file(source) + (mode === 'video' ? ' at 0:02.500' : ''),
+      });
+    await chooseSource('Beach');
+    const beach = await tile('Beach');
+    expect(beach.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(beach);
+    await screen.findByText(mode === 'video' ? '11 selected' : '1 selected');
+    click(/Choose non-matches/);
+    await screen.findByText(mode === 'video' ? '3 selected' : '1 selected');
+    await chooseSource('Park');
+    fireEvent.click(await tile('Park'));
+    await chooseSource('Sit');
+    click('Reshuffle');
+    await screen.findByText('Selected (2)');
+    await tile('Park');
+    click(/Review training/);
+    click('Train concept');
+    await screen.findByText('Training queued');
+    expect(mockTrain).toHaveBeenCalledWith(
+      mode,
+      expect.objectContaining({
+        label: tag,
+        all: mode === 'video',
+        positives: [
+          {
+            ...example(true, 2, mode),
+            tag: 'Beach',
+            path: file('Beach'),
+            manual: true,
+          },
+        ],
+        negatives: [
+          {
+            ...example(false, 2, mode),
+            tag: 'Park',
+            path: file('Park'),
+            pinned: true,
+          },
+          example(false, 2, mode),
+        ],
+      }),
+      token
+    );
+  }
+);
 
 it('keeps photo and video training independent with no temporal option for photos', async () => {
   const { container } = setup();
@@ -314,7 +396,7 @@ it.each([true, false])(
       {
         ...previous,
         positives: positive ? previous.positives : [],
-        negatives: positive ? [] : [example(false, 2)],
+        negatives: positive ? [] : [{ ...example(false, 2), pinned: true }],
         temporal: positive,
       },
       token

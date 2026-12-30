@@ -6,8 +6,10 @@ export type ConceptSample = {
   timeStamp: number | null;
   tag: string;
   positive: boolean;
-  /** From the palette. Always included, even when positives stores exclusions. */
+  /** Extra match or palette choice. Always included, even in "Use all". */
   manual?: boolean;
+  /** Explicitly chosen non-match, kept across random draws. */
+  pinned?: boolean;
 };
 export type ConceptSelection = {
   label: string;
@@ -33,6 +35,7 @@ export type TagConcept = {
 
 type Token = string | null | undefined;
 type PageOptions = {
+  /** Explicit source tag in any category. Omit for the default pool. */
   sibling?: string;
   offset?: number;
   limit?: number;

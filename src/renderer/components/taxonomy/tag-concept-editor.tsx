@@ -10,6 +10,7 @@ import { useSelector } from '@xstate/react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { GlobalStateContext } from '../../state';
 import { mediaServerBase, send } from '../../platform';
+import ConceptSourcePicker from './concept-source-picker';
 import {
   ConceptMode,
   ConceptSample,
@@ -139,7 +140,8 @@ export default function TagConceptEditor({
   const client = useQueryClient();
   const [step, setStep] = useState<Step>('matches');
   const [page, setPage] = useState(0);
-  const [sibling, setSibling] = useState('');
+  const [matchSource, setMatchSource] = useState('');
+  const [otherSource, setOtherSource] = useState('');
   const [view, setView] = useState<'browse' | 'picks' | 'added'>('browse');
   const picks = view !== 'browse';
   const [drawSize, setDrawSize] = useState<string>();
@@ -171,6 +173,8 @@ export default function TagConceptEditor({
   const report = active || step === 'job';
   const video = mode === 'video';
   const positive = step === 'matches';
+  const source = positive ? matchSource : otherSource;
+  const browsingExtra = positive && !!source && !picks;
   const saved = job?.selection;
   const linked = video && !!job?.baseExamples;
   const selection: ConceptSelection = draft ??
@@ -191,12 +195,13 @@ export default function TagConceptEditor({
     () => positives.filter((s) => !s.manual),
     [positives]
   );
-  const exceptions = positive && selection.all && view !== 'added';
+  const exceptions =
+    positive && selection.all && view !== 'added' && !browsingExtra;
   const list = !positive
     ? negatives
     : exceptions
     ? excluded
-    : view === 'added'
+    : view === 'added' || browsingExtra
     ? added
     : positives;
   const chosen = useMemo(() => new Set(list.map(sampleId)), [list]);
@@ -212,7 +217,7 @@ export default function TagConceptEditor({
     Array.from(phrase).length <= 120 &&
     !/\p{Cc}/u.test(phrase);
 
-  // The first page is also our count and sibling list. Reuse its query when
+  // The target's first page provides the count. Reuse its query when
   // browsing page one. "All" is a server-side set, even for very large tags.
   const candidates = (matches: boolean, index = 0, from = '') => ({
     queryKey: ['concept-examples', mode, label, matches, index, from],
@@ -236,7 +241,7 @@ export default function TagConceptEditor({
   const eligible = !!job && !report;
   const matches = useQuery({ ...candidates(true), enabled: eligible });
   const browse = useQuery({
-    ...candidates(positive, page, positive ? '' : sibling),
+    ...candidates(positive, page, source),
     enabled: eligible && !picks && (positive || step === 'others'),
   });
   const count = selection.all
@@ -263,7 +268,9 @@ export default function TagConceptEditor({
     const other = (s: ConceptSample) => sampleId(s) !== key;
     const current = positive ? positives : negatives;
     const removing = chosen.has(key);
-    const updated = removing ? current.filter(other) : [...current, sample];
+    const updated = removing
+      ? current.filter(other)
+      : [...current, positive ? sample : { ...sample, pinned: true }];
     if (positive) {
       const including = removing === exceptions;
       edit({
@@ -291,13 +298,13 @@ export default function TagConceptEditor({
         label,
         false,
         {
-          sibling: sibling || undefined,
+          sibling: otherSource || undefined,
           random: true,
           limit: +amount,
         },
         token
       );
-      const pinned = negatives.filter((s) => s.manual);
+      const pinned = negatives.filter((s) => s.manual || s.pinned);
       const taken = new Set([...added, ...pinned].map(sampleId));
       const samples = uniqueSamples(result.samples).filter(
         (s) => !taken.has(sampleId(s))
@@ -305,9 +312,7 @@ export default function TagConceptEditor({
       if (samples.length && samples.length < +amount)
         setDrawSize(String(samples.length));
       if (!samples.length) {
-        setIssue(
-          'No eligible examples found. Try another tag or index more files.'
-        );
+        setIssue('No new examples found. Try another tag or index more files.');
         changeView(false);
         return;
       }
@@ -365,35 +370,39 @@ export default function TagConceptEditor({
 
   const positiveActions = (
     <>
-      <button
-        type="button"
-        className="ts-btn"
-        onClick={() => {
-          const rejected = new Set(negatives.map(sampleId));
-          edit({
-            all: true,
-            positives: [
-              ...added,
-              ...(selection.all
-                ? excluded.filter((s) => rejected.has(sampleId(s)))
-                : []),
-            ],
-          });
-          changeView(false);
-        }}
-      >
-        Use all
-      </button>
-      <button
-        type="button"
-        className="ts-btn"
-        onClick={() => {
-          edit({ all: false, positives: [] });
-          changeView(false);
-        }}
-      >
-        Clear selection
-      </button>
+      {!matchSource && (
+        <>
+          <button
+            type="button"
+            className="ts-btn"
+            onClick={() => {
+              const rejected = new Set(negatives.map(sampleId));
+              edit({
+                all: true,
+                positives: [
+                  ...added,
+                  ...(selection.all
+                    ? excluded.filter((s) => rejected.has(sampleId(s)))
+                    : []),
+                ],
+              });
+              changeView(false);
+            }}
+          >
+            Use all
+          </button>
+          <button
+            type="button"
+            className="ts-btn"
+            onClick={() => {
+              edit({ all: false, positives: [] });
+              changeView(false);
+            }}
+          >
+            Clear selection
+          </button>
+        </>
+      )}
       <button
         type="button"
         className="ts-btn"
@@ -423,22 +432,6 @@ export default function TagConceptEditor({
   );
   const negativeActions = (
     <>
-      <select
-        aria-label="Source tag"
-        value={sibling}
-        onChange={(e) => {
-          setSibling(e.target.value);
-          changeView(false);
-          setIssue('');
-        }}
-      >
-        <option value="">All other tags</option>
-        {matches.data?.tags.map((tag) => (
-          <option key={tag} value={tag}>
-            {tag}
-          </option>
-        ))}
-      </select>
       <input
         type="number"
         aria-label="Random sample size"
@@ -452,7 +445,7 @@ export default function TagConceptEditor({
         className="ts-btn"
         disabled={!validAmount}
         onClick={draw}
-        title="Replace the sample and keep examples added from the palette"
+        title="Replace random examples and keep hand-picked examples"
       >
         {negatives.length ? 'Reshuffle' : 'Draw random'}
       </button>
@@ -701,14 +694,27 @@ export default function TagConceptEditor({
             ) : (
               <>
                 <fieldset className="concept-toolbar" disabled={busy}>
+                  <ConceptSourcePicker
+                    label={label}
+                    category={matches.data?.category ?? ''}
+                    value={source}
+                    positive={positive}
+                    disabled={busy}
+                    onChange={(tag) => {
+                      if (positive) setMatchSource(tag);
+                      else setOtherSource(tag);
+                      changeView(false);
+                      setIssue('');
+                    }}
+                  />
                   {positive ? positiveActions : negativeActions}
                 </fieldset>
                 <p>
-                  {positive
+                  {browsingExtra
+                    ? `Select ${noun} to add as matches for “${label}”. Their tags stay the same.`
+                    : positive
                     ? hint
-                    : `Choose ${noun} without “${label}” from other tags in ${
-                        matches.data?.category || 'this category'
-                      }. Reshuffle keeps examples added from the palette.`}
+                    : `Choose ${noun} without “${label}”. Reshuffle keeps hand-picked examples.`}
                 </p>
                 {!positive && !validAmount && (
                   <p role="alert">
