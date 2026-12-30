@@ -345,8 +345,10 @@ func scanPreviewSources(ctx context.Context, db *sql.DB, visit func(string, floa
 	}
 	queries := []string{"SELECT rowid,path,0 FROM media WHERE rowid>? ORDER BY rowid LIMIT 512"}
 	if tags {
-		queries = append(queries, `SELECT rowid,media_path,CASE time_stamp WHEN 0 THEN -1 ELSE time_stamp END
-		FROM media_tag_by_category WHERE rowid>? AND time_stamp>=0 ORDER BY rowid LIMIT 512`)
+		// Untimed tags share the file preview visited above. Only -1 and
+		// positive offsets have separate timestamped thumbnail objects.
+		queries = append(queries, `SELECT rowid,media_path,time_stamp
+		FROM media_tag_by_category WHERE rowid>? AND (time_stamp=-1 OR time_stamp>0) ORDER BY rowid LIMIT 512`)
 	}
 	for _, query := range queries {
 		var cursor int64

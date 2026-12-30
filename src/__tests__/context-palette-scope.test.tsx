@@ -451,7 +451,7 @@ describe('context palette scope toggle', () => {
     mockContext.contextPalette.selection = [path];
     mockContext.contextPalette.target = { type: 'file', path };
     mockContext.query.predicates.push({ type: 'visual', value: 'sunset', exclude: false });
-    mockContext.library = [{ path, timeStamp: 0 }, { path, timeStamp: 5 }];
+    mockContext.library = [{ path, timeStamp: 0, momentStart: 0 }, { path, timeStamp: 5 }];
     renderPalette();
     fireEvent.click(screen.getByText('This motion'));
     expect(mockSend).toHaveBeenCalledWith({

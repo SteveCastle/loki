@@ -98,7 +98,7 @@ it('seeks between moment hits from the same source including the first frame', (
   expect(video().currentTime).toBe(0);
 });
 
-it('keys a first-frame preview separately from the default midpoint', async () => {
+it('uses midpoint for zero and omitted tags, keeping first-frame tags and search hits distinct', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const ref = createRef<HTMLVideoElement>();
   mockPreview.mockClear().mockResolvedValue('preview.mp4');
@@ -111,6 +111,9 @@ it('keys a first-frame preview separately from the default midpoint', async () =
   const r = render(tile(undefined, false));
   await settle();
   r.rerender(tile(0, false));
+  await settle();
+  expect(mockPreview).toHaveBeenCalledTimes(1);
+  r.rerender(tile(-1, false));
   await settle();
   r.rerender(tile(0, true));
   await settle();

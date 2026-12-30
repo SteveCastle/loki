@@ -250,7 +250,9 @@ func (m *previewManager) syncLibrary(ctx context.Context, library string, db *sq
 			if len(args) == 0 {
 				return nil
 			}
-			query := "SELECT media_path,tag_label,coalesce(category_label,''),time_stamp FROM media_tag_by_category WHERE time_stamp>=0 AND media_path IN (" + strings.Repeat("?,", len(args)-1) + "?)"
+			// Assignment timestamps already use the preview API convention.
+			// NULL/0 use the file preview and must not pin a search hit at 0s.
+			query := "SELECT media_path,tag_label,coalesce(category_label,''),time_stamp FROM media_tag_by_category WHERE (time_stamp=-1 OR time_stamp>0) AND media_path IN (" + strings.Repeat("?,", len(args)-1) + "?)"
 			tags, err := db.QueryContext(ctx, query, args...)
 			if err != nil {
 				return err
@@ -261,9 +263,6 @@ func (m *previewManager) syncLibrary(ctx context.Context, library string, db *sq
 				if err := tags.Scan(&path, &label, &category, &ts); err != nil {
 					tags.Close()
 					return err
-				}
-				if ts == 0 {
-					ts = -1
 				}
 				k, err := previewIdentity(path, "thumbnail_path_600", ts)
 				if err != nil || k.MS < 0 {

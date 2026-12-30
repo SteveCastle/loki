@@ -99,6 +99,37 @@ it('uses the shared profile, exact source string and first frame protocol', asyn
   ).not.toContain(file);
 });
 
+it.each([undefined, 0])(
+  'routes an untimed tag (%s) to the midpoint object on the server',
+  async (time) => {
+    const item = { path: source, cache, timeStamp: 0 };
+    const [midpoint] = objectPaths(dbPath, item);
+    http
+      .mockResolvedValueOnce(json({ dbPath, version: 1 }))
+      .mockResolvedValueOnce(json(midpoint));
+    expect(await request(event, [source, cache, time])).toBe(midpoint);
+    expect(JSON.parse(http.mock.calls[1][1].body)).toMatchObject(item);
+    expect(asyncCreateThumbnail).not.toHaveBeenCalled();
+  }
+);
+
+it.each([
+  [undefined, false, 0],
+  [0, false, 0],
+  [-1, false, -1],
+  [0, true, -1],
+  [12.25, false, 12.25],
+] as const)(
+  'passes tag or search timestamp %s (search %s) to the offline Electron worker as %s',
+  async (time, search, expected) => {
+    http.mockRejectedValueOnce(new Error('offline'));
+    await request(event, [source, cache, time, search]);
+    expect(asyncCreateThumbnail).toHaveBeenCalledWith(
+      source, expect.any(String), cache, expected
+    );
+  }
+);
+
 it('uses offline managed PNGs and catches up with deduplicated access and tag notifications', async () => {
   const image = path.join(root, 'test.jpg');
   const item = { path: image, cache, timeStamp: 0 };

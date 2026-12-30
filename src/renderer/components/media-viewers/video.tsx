@@ -12,6 +12,7 @@ import { useVisibilityLoader } from '../../hooks/useVisibilityLoader';
 import { estimateFrameRate } from '../../video-frame';
 import { loopedBack } from '../../video-loop';
 import { useThumbnailRevision } from '../../thumbnail-revision';
+import { previewSeconds } from '../../context-selection';
 
 import './video.css';
 import './sizing.css';
@@ -131,10 +132,10 @@ export function Video({
   // When loadDelay is 0, load immediately (detail view)
   const shouldLoad = useVisibilityLoader(loadDelay);
 
-  // An omitted time means midpoint. An explicit 0, whether from a tag
-  // or a search hit, uses the thumbnail protocol's first-frame key.
-  const startTime = requestedTime ?? 0;
-  const previewTime = requestedTime === 0 ? -1 : startTime;
+  // The thumbnail API uses 0 for midpoint and -1 for the first frame.
+  const seconds = previewSeconds(requestedTime, isMoment);
+  const startTime = seconds ?? 0;
+  const previewTime = seconds === 0 ? -1 : startTime;
   const revision = useThumbnailRevision(cache ? path : '') || version;
   const [retryVersion, setRetryVersion] = useState(0);
   const retrying = useRef(false);
@@ -229,10 +230,10 @@ export function Video({
     if (mediaRef && mediaRef.current && initialTimestamp) {
       mediaRef.current.currentTime = initialTimestamp;
     }
-    if (mediaRef && mediaRef.current && (isMoment || startTime)) {
+    if (mediaRef && mediaRef.current && seconds != null) {
       mediaRef.current.currentTime = startTime;
     }
-  }, [initialTimestamp, startTime, cache, isMoment]);
+  }, [initialTimestamp, startTime, cache, seconds]);
 
   useEffect(() => {
     if (mediaRef && mediaRef.current && settable) {
@@ -786,7 +787,7 @@ export function Video({
               mediaRef &&
               mediaRef.current &&
               initialTimestamp &&
-              !startTime
+              seconds == null
             ) {
               mediaRef.current.currentTime = validateCurrentTime(
                 e.currentTarget.duration * initialTimestamp
@@ -794,7 +795,7 @@ export function Video({
                 ? e.currentTarget.duration * initialTimestamp
                 : 0;
             }
-            if (mediaRef && mediaRef.current && startTime) {
+            if (mediaRef && mediaRef.current && seconds != null) {
               mediaRef.current.currentTime = startTime;
             }
 

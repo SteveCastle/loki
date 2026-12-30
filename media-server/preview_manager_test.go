@@ -60,6 +60,17 @@ func TestManagedPreviewIdentity(t *testing.T) {
 	if def.MS != -1 || zero.MS != 0 || match.MS != 8721 || tiny == zero || other != match {
 		t.Fatal(def, zero, tiny, match, other)
 	}
+	for _, tc := range []struct {
+		ts     float64
+		search bool
+		want   thumbcache.Key
+	}{{0, false, def}, {-1, false, zero}, {0, true, zero}, {8.721, false, match}} {
+		p := previewRequest{Path: file, Cache: previewTier, TimeStamp: tc.ts, Search: tc.search}
+		key, err := p.key()
+		if err != nil || key != tc.want {
+			t.Fatalf("request %+v got %v, %v", p, key, err)
+		}
+	}
 	if previewDigest(match) != createHash("v448\n8721\n"+file) {
 		t.Fatal("desktop digest mismatch")
 	}
@@ -96,7 +107,9 @@ func TestManagedPreviewTagAndPinProtectSharedMoment(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for tag, sec := range []int{0, 4, 4} {
+	// An explicit first-frame tag protects the shared 0s search preview.
+	// Once removed, the remaining whole-file tags must not keep it alive.
+	for tag, sec := range []any{-1, 4, 4, 0, nil} {
 		if _, err := other.Exec("INSERT INTO media_tag_by_category(media_path,tag_label,category_label,time_stamp) VALUES(?,?,?,?)", source, tag, "test", sec); err != nil {
 			t.Fatal(err)
 		}

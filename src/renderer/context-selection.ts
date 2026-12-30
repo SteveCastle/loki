@@ -9,6 +9,14 @@
 
 export type ExtendMode = 'range' | 'single';
 
+// Library assignments store 0/NULL for the whole file and -1 for the first
+// frame. Search hits already use real seconds, including zero. Selection
+// keys, feedback and regeneration use undefined for the midpoint.
+export function previewSeconds(seconds?: number | null, searchPreview = false) {
+  if (seconds == null || (!searchPreview && seconds === 0)) return undefined;
+  return seconds === -1 ? 0 : seconds;
+}
+
 // File actions operate on unique paths. Preview actions also distinguish
 // multiple moments in the same file, and a temporary search preview from
 // a timestamped tag at the same time. NUL cannot occur in a path.
@@ -47,10 +55,12 @@ export function extendSelection(
   items: Array<{ path: string; timeStamp?: number; momentStart?: number }>,
   timed = false
 ): string[] {
-  const itemKey = (i: number) =>
-    timed && items[i]
-      ? previewKey(items[i].path, items[i].timeStamp, items[i].momentStart != null)
-      : items[i]?.path;
+  const itemKey = (i: number) => {
+    const item = items[i];
+    if (!timed || !item) return item?.path;
+    const search = item.momentStart != null;
+    return previewKey(item.path, previewSeconds(item.timeStamp, search), search);
+  };
   if (mode === 'single' || anchorIdx === null || typeof idx !== 'number') {
     const key =
       timed && idx != null && items[idx]?.path === path ? itemKey(idx) : path;

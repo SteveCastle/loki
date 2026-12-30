@@ -23,7 +23,7 @@ import { TEXT_CAPTURE_LANGUAGES } from '../metadata/text-capture';
 import { subscribeStream, streamConnected } from '../../stream-bus';
 import { onIdleAfterFirstPaint } from '../../first-paint';
 import { displayTagLabel } from '../../tag-display';
-import { previewSource } from '../../context-selection';
+import { previewSeconds, previewSource } from '../../context-selection';
 import type { Predicate } from '../../query/types';
 import useOnClickOutside from '../../hooks/useOnClickOutside';
 import { absorbNextClick } from '../../absorb-next-click';
@@ -840,7 +840,7 @@ export default function ContextPalette() {
     (target.type === 'file' && target.path === referencePath
       ? target.momentTime ??
         (anchor != null && items[anchor]?.path === referencePath
-          ? items[anchor].timeStamp
+          ? previewSeconds(items[anchor].timeStamp, items[anchor].momentStart != null)
           : undefined)
       : undefined);
   const handleFindSimilar = () => {

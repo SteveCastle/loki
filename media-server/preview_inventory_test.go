@@ -23,7 +23,7 @@ func inventoryManager(t *testing.T) *previewManager {
 	_, err = db.Exec(`CREATE TABLE media(path TEXT PRIMARY KEY);
 		CREATE TABLE media_tag_by_category(media_path TEXT,time_stamp REAL);
 		INSERT INTO media VALUES ('test.jpg'),('video.mp4');
-		INSERT INTO media_tag_by_category VALUES ('video.mp4',0),('video.mp4',1.12345),('video.mp4',1.12345)`)
+		INSERT INTO media_tag_by_category VALUES ('video.mp4',-1),('video.mp4',1.12345),('video.mp4',1.12345)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +54,21 @@ func assertInventory(t *testing.T, m *previewManager, action string, want int) {
 	n, err := m.inventory(t.Context(), action)
 	if err != nil || n != want {
 		t.Fatalf("%s updated %d want %d: %v", action, n, want, err)
+	}
+}
+
+func TestPreviewInventoryUntimedTags(t *testing.T) {
+	m := inventoryManager(t)
+	if _, err := m.db.Exec(`INSERT INTO media VALUES ('untimed.mp4');
+		INSERT INTO media_tag_by_category VALUES ('untimed.mp4',0),('untimed.mp4',NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, ts := range []float64{0, -1} {
+		writeInventoryPreview(t, getThumbnailPath("untimed.mp4", m.legacy, previewTier, ts))
+	}
+	assertInventory(t, m, "inventory", 1)
+	if _, ok := m.idx.Lookup(thumbcache.Key{Path: "untimed.mp4", Profile: "v448", MS: -1}); !ok {
+		t.Fatal("untimed tags should reuse the midpoint file preview")
 	}
 }
 

@@ -711,7 +711,7 @@ func markLiveThumbnails(ctx context.Context, db *sql.DB, ix *thumbCacheIndex, in
 				SELECT mtbc.rowid, mtbc.media_path, mtbc.time_stamp
 				FROM media_tag_by_category mtbc
 				JOIN media m ON m."path" = mtbc.media_path
-				WHERE mtbc.rowid > ? AND mtbc.time_stamp > 0
+				WHERE mtbc.rowid > ? AND (mtbc.time_stamp = -1 OR mtbc.time_stamp > 0)
 				ORDER BY mtbc.rowid LIMIT ?`, afterRow, thumbScanChunk)
 			if err != nil {
 				return st, fmt.Errorf("loading tagged timestamps: %w", err)
@@ -950,7 +950,7 @@ func thumbScopeVictims(ctx context.Context, libs []thumbLibrary, ix *thumbCacheI
 			return nil, err
 		} else if ok {
 			ts, err = lib.DB.PrepareContext(ctx,
-				`SELECT DISTINCT time_stamp FROM media_tag_by_category WHERE media_path IN (?, ?, ?) AND time_stamp > 0`)
+				`SELECT DISTINCT time_stamp FROM media_tag_by_category WHERE media_path IN (?, ?, ?) AND (time_stamp = -1 OR time_stamp > 0)`)
 			if err != nil {
 				live.Close()
 				return nil, fmt.Errorf("%s: %w", lib.Label, err)

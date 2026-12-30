@@ -95,12 +95,13 @@ func TestThumbnailCleanupFullSweepClassification(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO media ("path") VALUES (?), (?)`, imgPath, vidPath); err != nil {
 		t.Fatal(err)
 	}
-	// A tag pinned at 5.5s on the live video: its timestamped thumbnail must
+	// Tags pinned to the opening frame and 5.5s on the live video must
 	// survive. The same timestamp on a path with no media row must not.
 	if _, err := db.Exec(
 		`INSERT INTO media_tag_by_category (media_path, tag_label, category_label, weight, time_stamp)
-		 VALUES (?, 'scene', 'Marks', 0, 5.5), ('C:\gone\dead.mp4', 'scene', 'Marks', 0, 5.5)`,
-		vidPath); err != nil {
+		 VALUES (?, 'scene', 'Marks', 0, 5.5), (?, 'opening', 'Marks', 0, -1),
+		 ('C:\gone\dead.mp4', 'scene', 'Marks', 0, 5.5)`,
+		vidPath, vidPath); err != nil {
 		t.Fatal(err)
 	}
 
@@ -125,6 +126,7 @@ func TestThumbnailCleanupFullSweepClassification(t *testing.T) {
 		writeThumb(t, baseDir, "thumbnail_path_600", thumbHashHex(`C:/pics/a.jpg`)):      true, // separator-variant spelling
 		writeThumb(t, baseDir, "thumbnail_path_600", thumbHashHex(vidPath)+".mp4"):       true, // video thumb
 		writeThumb(t, baseDir, "thumbnail_path_600", thumbHashHex(vidPath+"5.5")+".mp4"): true, // tagged-timestamp thumb
+		writeThumb(t, baseDir, "thumbnail_path_600", thumbHashHex(vidPath+"-1")+".mp4"):  true, // explicit first frame
 		refPath: true, // literal tag reference
 		recPath: true, // literal media reference
 		writeThumb(t, baseDir, "thumbnail_path_600", thumbHashHex(`C:\gone\z.jpg`)):                 false,
@@ -154,8 +156,8 @@ func TestThumbnailCleanupFullSweepClassification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("markLiveThumbnails: %v", err)
 	}
-	if st.MediaRows != 2 || st.Timestamps != 1 || st.Literals != 2 {
-		t.Errorf("stats = %+v, want 2 rows, 1 timestamp, 2 literals", st)
+	if st.MediaRows != 2 || st.Timestamps != 2 || st.Literals != 2 {
+		t.Errorf("stats = %+v, want 2 rows, 2 timestamps, 2 literals", st)
 	}
 	check := func(label string) {
 		for i := range ix.entries {

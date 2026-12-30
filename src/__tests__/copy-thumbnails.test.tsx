@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import CopyThumbnails, {
   copyVideoThumbnails,
 } from '../renderer/components/controls/copy-thumbnails';
-import { extendSelection, previewKey } from '../renderer/context-selection';
+import { extendSelection, previewKey, previewSource } from '../renderer/context-selection';
 import { fetchMediaPreview, invoke } from '../renderer/platform';
 
 jest.mock('../renderer/platform', () => ({
@@ -11,6 +11,32 @@ jest.mock('../renderer/platform', () => ({
 }));
 
 beforeEach(() => jest.clearAllMocks());
+
+it('copies the midpoint for an untimed tag and the first frame for explicit starts', async () => {
+  const path = 'film.mp4';
+  const items = [
+    { path, timeStamp: 0 },
+    { path },
+    { path, timeStamp: -1 },
+    { path, timeStamp: 0, momentStart: 0 },
+  ];
+  const keys = extendSelection([], 'range', 0, 3, path, items, true);
+  // Pin and regenerate consume these same normalized seconds.
+  expect(keys.map(previewSource)).toEqual([
+    { path },
+    { path, timeStamp: 0 },
+    { path, timeStamp: 0, searchPreview: true },
+  ]);
+  (fetchMediaPreview as jest.Mock).mockImplementation(
+    async (_p, _cache, t, _signal, search) => `cache/${t ?? 'middle'}-${!!search}.mp4`
+  );
+  await copyVideoThumbnails(keys, jest.fn());
+  expect(invoke).toHaveBeenCalledWith('copy-file-into-clipboard', [
+    'cache/middle-false.mp4',
+    'cache/-1-false.mp4',
+    'cache/-1-true.mp4',
+  ]);
+});
 
 it('copies each selected video moment as a separate MP4 with one file-list write', async () => {
   const items = [

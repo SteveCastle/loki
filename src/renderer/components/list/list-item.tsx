@@ -20,7 +20,7 @@ import './list-item.css';
 import Tags from '../metadata/tags';
 import FilePathInfo from '../metadata/file-path-info';
 import { similarityBadge, timeLabel } from '../../query/moments';
-import { previewKey } from '../../context-selection';
+import { previewKey, previewSeconds } from '../../context-selection';
 
 type Props = {
   item: Item;
@@ -117,6 +117,7 @@ function selectionSet(selection: string[] | null | undefined): Set<string> {
 }
 
 function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
+  const momentTime = previewSeconds(item.timeStamp, item.momentStart != null);
   const mediaRef = useRef<
     HTMLImageElement | HTMLVideoElement | HTMLAudioElement
   >(null);
@@ -133,7 +134,7 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
       state.context.contextPalette.display &&
       (state.context.contextPalette.previewSelection
         ? selectionSet(state.context.contextPalette.previewSelection).has(
-            previewKey(item.path, item.timeStamp, item.momentStart != null)
+            previewKey(item.path, momentTime, item.momentStart != null)
           )
         : selectionSet(state.context.contextPalette.selection).has(item.path))
   );
@@ -287,7 +288,7 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
           target: {
             type: 'file',
             path: item.path,
-            momentTime: item.timeStamp,
+            momentTime,
             searchPreview: item.momentStart != null,
           },
           idx,
@@ -298,7 +299,7 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
         });
       }
     },
-    [libraryService, idx, item.path, item.timeStamp, item.momentStart]
+    [libraryService, idx, item.path, momentTime, item.momentStart]
   );
 
   // Touch-only corner control (see list-item.css): opens this item
