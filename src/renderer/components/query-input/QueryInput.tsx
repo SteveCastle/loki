@@ -19,7 +19,7 @@ import {
   type MomentScope,
 } from '../../query/moments';
 import {
-  rememberSearch,
+  rememberSearchScope,
   savedScope,
   useSearchOptions,
 } from '../../query/search-preferences';
@@ -172,12 +172,7 @@ export default function QueryInput({
   const refine = source?.scope ? source.refine !== false : options.refine;
   const frameModel = source?.frameModel ?? options.frameModel;
   const setScope = (next?: MomentScope, model?: string, precise?: boolean) => {
-    rememberSearch({
-      mode: next === 'everything' ? 'everything' : next ? 'video' : 'photo',
-      ...(next && next !== 'everything' && { video: next }),
-      ...(model && { frameModel: model }),
-      ...(precise !== undefined && { refine: precise }),
-    });
+    rememberSearchScope(next, model, precise);
     if (source) {
       onScopeQuery?.(
         changeMomentScope(query.predicates, source, next, model ?? frameModel, precise ?? refine)

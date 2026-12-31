@@ -21,7 +21,18 @@
   border-style: dashed;
 }
 
-/* Group labels: "Full control" over the custom box, "Presets" over the chips. */
+/* The chooser shares a row with the presets label below Full control. */
+.transform-options {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.transform-options button {
+  flex: none;
+  margin-left: auto;
+}
+
 .transform-group-label {
   font-size: 10px;
   font-weight: 600;
@@ -35,39 +46,36 @@
   letter-spacing: 0;
   text-transform: none;
   color: rgba(255, 255, 255, 0.4);
-  margin-left: 4px;
+  margin-left: 8px;
+  display: inline-block;
 }
 
-/* Full control: one accented box holding the custom intents. */
 .transform-custom {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--ctx-accent-strong);
-  border-radius: 6px;
-  background: rgba(0, 200, 150, 0.06);
 }
 
 .transform-custom-cards {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(86px, 100%), 1fr));
   gap: 6px;
 }
 
 .transform-custom-card {
-  flex: 1 1 calc(50% - 3px);
   min-width: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
+  justify-content: center;
+  gap: 4px;
+  padding: 7px 2px;
   border: 1px solid var(--ctx-accent-strong);
   border-radius: 5px;
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(0, 200, 150, 0.06);
   color: white;
   font-family: inherit;
-  text-align: left;
+  text-align: center;
   cursor: pointer;
 }
 
@@ -85,24 +93,15 @@
   background: var(--ctx-accent-strong);
 }
 
-.transform-custom-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
 .transform-custom-title {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
-  white-space: nowrap;
 }
 
-.transform-custom-sub {
-  font-size: 10px;
-  line-height: 1.3;
-  color: rgba(255, 255, 255, 0.55);
+.transform-section .transform-chip {
+  padding: 5px 4px;
+  white-space: normal;
 }
-
 
 .transform-custom-card:disabled {
   opacity: 0.5;

@@ -1,4 +1,4 @@
-import { render, act, fireEvent, screen } from '@testing-library/react';
+import { render, act, fireEvent, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TextEncoder } from 'util';
 
@@ -190,6 +190,77 @@ describe('context palette scope toggle', () => {
     ) as any;
   });
 
+  it('combines indexing and metadata and keeps quick actions in the header', () => {
+    localStorage.setItem('loki.contextPalette.tab', 'Metadata');
+    renderPalette();
+    const search = screen.getByRole('tabpanel', { name: 'Search' });
+    expect(within(search).getByText('Index photos')).toBeTruthy();
+    expect(within(search).getByRole('checkbox', { name: /Descriptions/ })).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: 'Metadata' })).toBeNull();
+    expect(screen.queryByText('Match')).toBeNull();
+    choose('Create');
+    const person = screen.getByRole('button', { name: 'Find person' });
+    const scene = screen.getByRole('button', { name: 'Scene editor' });
+    expect(person.closest('.context-palette-header')).toBeTruthy();
+    expect(scene.closest('.context-palette-header')).toBeTruthy();
+    fireEvent.click(person);
+    expect(mockSend).toHaveBeenCalledWith({
+      type: 'ADD_PREDICATE',
+      data: { predicate: expect.objectContaining({ type: 'face', value: FILE }) },
+    });
+  });
+
+  it('uses the tagged moment for Scene editor and for a filtered reference search', () => {
+    const platform = jest.requireMock('../renderer/platform');
+    platform.isElectron = true;
+    const path = 'C:/media/example.mp4';
+    mockContext.contextPalette.selection = [path];
+    mockContext.contextPalette.target = { type: 'file', path, momentTime: 7.25 };
+    mockContext.settings.filteringMode = 'AND';
+    mockContext.query.predicates.push({ type: 'visual', value: 'sky', exclude: false });
+    try {
+      renderPalette();
+      fireEvent.click(screen.getByRole('button', { name: 'Scene editor' }));
+      expect(platform.send).toHaveBeenCalledWith('open-scene-editor', [path, 7.25]);
+      fireEvent.click(screen.getByRole('button', { name: 'Similarity search' }));
+      expect(mockSend).toHaveBeenCalledWith({
+        type: 'APPLY_QUERY_STATE',
+        data: { predicates: [
+          mockContext.query.predicates[0],
+          expect.objectContaining({ type: 'similar', value: path, momentTime: 7.25 }),
+        ] },
+      });
+    } finally {
+      platform.isElectron = false;
+    }
+  });
+
+  it('uses the chosen mode when adding a photo to a blended query', () => {
+    mockContext.settings.filteringMode = 'OR';
+    mockContext.query.predicates.push({ type: 'visual', value: 'sky', scope: 'motion', exclude: false });
+    renderPalette();
+    fireEvent.click(screen.getByRole('button', { name: 'Search options, Everything' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Photo' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Similarity search' }));
+    expect(mockSend).toHaveBeenCalledWith({
+      type: 'APPLY_QUERY_STATE',
+      data: { predicates: [
+        mockContext.query.predicates[0],
+        { type: 'visual', value: 'sky', exclude: false, nodes: [{ kind: 'image', value: FILE }] },
+      ] },
+    });
+  });
+
+  it('hides visual actions on an audio file', () => {
+    const path = 'C:/media/audio.mp3';
+    mockContext.contextPalette.selection = [path];
+    mockContext.contextPalette.target = { type: 'file', path };
+    renderPalette();
+    for (const name of ['Similarity search', 'Scene editor', 'Find person']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
+  });
+
   it('keeps Studio and group similarity available in the header on other tabs', () => {
     const platform = jest.requireMock('../renderer/platform');
     platform.isElectron = true;
@@ -198,7 +269,7 @@ describe('context palette scope toggle', () => {
     mockContext.contextPalette.selection = files;
     try {
       renderPalette();
-      choose('Metadata');
+      choose('Jobs');
       const studio = screen.getByRole('button', { name: 'Studio' });
       expect(studio.closest('.context-palette-header')).toBeTruthy();
       expect(studio.getAttribute('title')).toBe('Open 2 items in Studio');
@@ -220,7 +291,7 @@ describe('context palette scope toggle', () => {
 
   it('remembers the tab across opens and temporary fallbacks while resetting scope', () => {
     const { rerender } = renderPalette();
-    fireEvent.click(screen.getByText('Entire library'));
+    fireEvent.click(screen.getByText('Current view'));
     choose('Cleanup');
 
     for (const display of [false, true]) {
@@ -233,7 +304,7 @@ describe('context palette scope toggle', () => {
     }
     expect(screen.queryByRole('tab', { name: 'Cleanup' })).toBeNull();
     expect(screen.getByRole('tab', { name: 'Search', selected: true })).toBeTruthy();
-    fireEvent.click(screen.getByText('Entire library'));
+    fireEvent.click(screen.getByText('Current view'));
     expect(screen.getByRole('tab', { name: 'Cleanup', selected: true })).toBeTruthy();
   });
 
@@ -242,7 +313,7 @@ describe('context palette scope toggle', () => {
     fireEvent.keyDown(screen.getByRole('tab', { name: 'Search' }), { key: 'ArrowDown' });
     unmount();
     renderPalette();
-    expect(screen.getByRole('tab', { name: 'Metadata', selected: true })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Previews', selected: true })).toBeTruthy();
   });
 
   it('navigates applicable tabs by keyboard and preserves unfinished index options', () => {
@@ -252,11 +323,11 @@ describe('context palette scope toggle', () => {
     fireEvent.click(screen.getByTitle('Search index options and coverage'));
     fireEvent.click(screen.getByLabelText('Rebuild existing embeddings'));
     fireEvent.keyDown(search, { key: 'ArrowDown' });
-    const metadata = screen.getByRole('tab', { name: 'Metadata', selected: true });
-    expect(document.activeElement).toBe(metadata);
-    expect(screen.getByRole('tabpanel', { name: 'Metadata' })).toBeTruthy();
+    const previews = screen.getByRole('tab', { name: 'Previews', selected: true });
+    expect(document.activeElement).toBe(previews);
+    expect(screen.getByRole('tabpanel', { name: 'Previews' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Rebuild index' })).toBeNull();
-    fireEvent.keyDown(metadata, { key: 'End' });
+    fireEvent.keyDown(previews, { key: 'End' });
     const jobs = screen.getByRole('tab', { name: 'Jobs', selected: true });
     fireEvent.keyDown(jobs, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(search);
@@ -268,7 +339,7 @@ describe('context palette scope toggle', () => {
     renderPalette();
     choose('Train');
     expect(JSON.parse(screen.getByTestId('concept-samples').textContent!)).toEqual([{ path: FILE }]);
-    fireEvent.click(screen.getByText('Entire library'));
+    fireEvent.click(screen.getByText('Current view'));
     expect(screen.queryByTestId('concept-samples')).toBeNull();
   });
 
@@ -329,7 +400,7 @@ describe('context palette scope toggle', () => {
     expect(mockSend).toHaveBeenCalledWith('HIDE_CONTEXT_PALETTE');
 
     await act(async () => {
-      fireEvent.click(screen.getByText('Entire library'));
+      fireEvent.click(screen.getByText('Current view'));
     });
     expect(screen.queryByText(/Regenerate thumbnails/)).toBeNull();
   });
@@ -356,7 +427,7 @@ describe('context palette scope toggle', () => {
       }),
     }));
     expect(mockSend).toHaveBeenCalledWith('HIDE_CONTEXT_PALETTE');
-    fireEvent.click(screen.getByText('Entire library'));
+    fireEvent.click(screen.getByText('Current view'));
     expect(screen.queryByText(/pin previews/i)).toBeNull();
   });
 
@@ -364,13 +435,13 @@ describe('context palette scope toggle', () => {
     renderPalette();
     choose('Previews');
     expect(screen.queryByText(/Regenerate thumbnails/)).toBeNull();
-    choose('Metadata');
+    choose('Search');
 
     // Default scope: the right-clicked file only.
-    expect(screen.getByText('1 file')).toBeTruthy();
+    expect(screen.getByText('a.jpg')).toBeTruthy();
 
     await act(async () => {
-      fireEvent.click(screen.getByText('Run'));
+      fireEvent.click(screen.getByText('Generate'));
     });
     const fileInput = lastJobInput();
     expect(fileInput).toBe(`autotag "${FILE}"`);
@@ -378,7 +449,7 @@ describe('context palette scope toggle', () => {
 
     // Widen to the whole current view.
     await act(async () => {
-      fireEvent.click(screen.getByText('Entire library'));
+      fireEvent.click(screen.getByText('Current view'));
     });
 
     // The header now describes the library context, not the file.
@@ -386,7 +457,7 @@ describe('context palette scope toggle', () => {
     expect(screen.getByText('1 filter selected')).toBeTruthy();
 
     await act(async () => {
-      fireEvent.click(screen.getByText('Run'));
+      fireEvent.click(screen.getByText('Generate'));
     });
     const libraryInput = lastJobInput();
     expect(decodeQuery64(libraryInput)).toBe('tag:"cats"');
@@ -402,16 +473,16 @@ describe('context palette scope toggle', () => {
     mockContext.contextPalette.selection = [FILE, 'C:/media/b.jpg'];
     renderPalette();
 
-    expect(screen.getByText('2 files')).toBeTruthy();
-    expect(screen.getByText('2 selected')).toBeTruthy();
-    choose('Metadata');
+    expect(screen.getByText('2 files selected')).toBeTruthy();
+    expect(screen.getByRole('radio', { name: 'Selection' })).toBeTruthy();
+    choose('Search');
 
     await act(async () => {
-      fireEvent.click(screen.getByText('Entire library'));
+      fireEvent.click(screen.getByText('Current view'));
     });
 
     await act(async () => {
-      fireEvent.click(screen.getByText('Run'));
+      fireEvent.click(screen.getByText('Generate'));
     });
     const input = lastJobInput();
     expect(decodeQuery64(input)).toBe('tag:"cats"');
@@ -428,13 +499,13 @@ describe('context palette scope toggle', () => {
     mockContext.dbQuery = { tags: [] };
     mockContext.query = { predicates: [] };
     renderPalette();
-    choose('Metadata');
+    choose('Search');
 
     await act(async () => {
-      fireEvent.click(screen.getByText('Entire library'));
+      fireEvent.click(screen.getByText('Current view'));
     });
     await act(async () => {
-      fireEvent.click(screen.getByText('Run'));
+      fireEvent.click(screen.getByText('Generate'));
     });
 
     // No representable predicates: the query matches the directory being
@@ -449,7 +520,7 @@ describe('context palette scope toggle', () => {
     mockContext.contextPalette.selection = [];
     renderPalette();
 
-    expect(screen.queryByText('Entire library')).toBeNull();
+    expect(screen.queryByText('Current view')).toBeNull();
   });
 
   it('submits video embeddings for the video selection or the filtered library', async () => {
@@ -474,7 +545,7 @@ describe('context palette scope toggle', () => {
     });
     expect(lastJobInput()).toMatch(/^video-embed --mode=all /);
     expect(lastJobInput().split('"')).toEqual([expect.any(String), path, '']);
-    fireEvent.click(screen.getByText('Entire library'));
+    fireEvent.click(screen.getByText('Current view'));
     await act(async () => {
       fireEvent.click(screen.getByText('Start indexing'));
     });
@@ -488,26 +559,22 @@ describe('context palette scope toggle', () => {
     mockContext.query.predicates.push({ type: 'visual', value: 'sunset', exclude: false });
     mockContext.library = [{ path, timeStamp: 0, momentStart: 0 }, { path, timeStamp: 5 }];
     renderPalette();
-    fireEvent.click(screen.getByText('This motion'));
-    expect(mockSend).toHaveBeenCalledWith({
-      type: 'APPLY_QUERY_STATE',
-      data: { predicates: [expect.objectContaining({ type: 'similar', value: path, scope: 'motion', momentTime: 0 })] },
-    });
-    // Generic Find similar should reuse both the remembered motion scope and
-    // the exact reference, even at the first frame.
-    fireEvent.click(screen.getByRole('button', { name: 'Find visually similar' }));
-    expect(mockSend).toHaveBeenCalledWith({
-      type: 'ADD_PREDICATE',
-      data: { predicate: expect.objectContaining({ value: path, scope: 'motion', momentTime: 0 }) },
-    });
-    mockSend.mockClear();
+    const options = screen.getByRole('button', { name: 'Search options, Everything' });
+    fireEvent.click(options);
+    const menu = screen.getByRole('dialog', { name: 'Media search' });
+    fireEvent.click(within(menu).getByRole('button', { name: 'Video' }));
+    fireEvent.change(within(menu).getByLabelText('Search in'), { target: { value: 'motion' } });
+    fireEvent.keyDown(menu, { key: 'Escape' });
+    expect(mockSend).not.toHaveBeenCalledWith('HIDE_CONTEXT_PALETTE');
+    expect(mockSend).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'ADD_PREDICATE' }));
+    expect(screen.getByRole('button', { name: 'Search options, Motion' })).toBe(options);
     expect(screen.queryByRole('button', { name: 'Studio' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Similarity search' }));
     expect(mockSend).toHaveBeenCalledWith({
       type: 'ADD_PREDICATE',
       data: { predicate: expect.objectContaining({ value: path, scope: 'motion', momentTime: 0 }) },
     });
-    fireEvent.click(screen.getByText('Entire library'));
+    fireEvent.click(screen.getByText('Current view'));
     await act(async () => {
       fireEvent.click(screen.getByText('Start indexing'));
     });
@@ -567,8 +634,8 @@ describe('context palette scope toggle', () => {
     mockContext.authToken = null;
     renderPalette();
 
-    expect(screen.queryByText('Entire library')).toBeNull();
+    expect(screen.queryByText('Current view')).toBeNull();
     // ...and the file context still renders normally.
-    expect(screen.getByText('1 file')).toBeTruthy();
+    expect(screen.getByText('a.jpg')).toBeTruthy();
   });
 });

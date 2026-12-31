@@ -46,12 +46,17 @@ import {
   quoteValue,
   LEGACY_PREFIX,
 } from './context-query';
-import { groupSimilarPredicate } from '../../query/reducer';
-import { isMomentSource, referenceQuery } from '../../query/moments';
 import {
-  referenceOptions,
-  searchOptions,
-} from '../../query/search-preferences';
+  addOrMergeSimilarityPredicate,
+  groupSimilarPredicate,
+} from '../../query/reducer';
+import {
+  changeMomentScope,
+  isMomentSource,
+  referenceQuery,
+} from '../../query/moments';
+import { referenceOptions } from '../../query/search-preferences';
+import { ReferenceSearchMode } from '../query-input/search-mode';
 import VideoMoments from './video-moments';
 import ConceptActions from './concept-actions';
 import ContextTabs, { type ContextTab } from './context-tabs';
@@ -589,7 +594,10 @@ export default function ContextPalette() {
         setSelectedTypes((prev) => (prev === EMPTY_SELECTION ? stored : prev));
         try {
           const tab = localStorage.getItem(TAB_STORAGE_KEY);
-          if (tab) setChosenTab((prev) => prev ?? tab);
+          if (tab)
+            setChosenTab(
+              (prev) => prev ?? (tab === 'Metadata' ? 'Search' : tab)
+            );
         } catch {
           // Use the default tab.
         }
@@ -810,11 +818,6 @@ export default function ContextPalette() {
   const hasSelection = !libraryScope && selection.length > 0;
   const multiSelection = !libraryScope && selection.length > 1;
   const libraryLabel = buildLabel({ type: 'library' }, libraryCtx);
-  const itemCount = hasSelection
-    ? selection.length
-    : effectiveTarget.type === 'file'
-    ? 1
-    : items.length;
   const contextLabel = multiSelection
     ? `${selection.length} files selected`
     : buildLabel(effectiveTarget, libraryCtx);
@@ -849,12 +852,15 @@ export default function ContextPalette() {
   // vectors into a single query (the group centroid) instead of intersecting
   // per-item result sets. A single file falls back to the classic
   // find-similar. No server job either way.
-  const similarSearchPaths = hasSelection
+  const targetPaths = hasSelection
     ? selection
     : similarTargetPath
     ? [similarTargetPath]
     : [];
-  const indexFiles = similarSearchPaths.length ? similarSearchPaths : null;
+  const indexFiles = targetPaths.length ? targetPaths : null;
+  const similarSearchPaths = targetPaths.filter(
+    (path) => mediaKind(path) !== 'audio'
+  );
   const referencePath = indexFiles?.length === 1 ? indexFiles[0] : '';
   const anchor = libraryService.getSnapshot().context.contextPalette.anchorIdx;
   const pick = previews?.length === 1 ? previewSource(previews[0]) : undefined;
@@ -872,23 +878,61 @@ export default function ContextPalette() {
   const handleFindSimilar = () => {
     if (similarSearchPaths.length === 0) return;
     const options: Partial<Predicate> = referenceOptions();
-    libraryService.send({
-      type: 'ADD_PREDICATE',
-      data: {
-        predicate: {
-          ...groupSimilarPredicate(
-            similarSearchPaths,
-            filteringMode === 'OR' ? 'OR' : 'AND'
-          ),
-          ...options,
-          ...(options.scope &&
-          isIndexableVideo(referencePath) &&
-          referenceTime != null
-            ? { momentTime: referenceTime }
-            : {}),
-        },
-      },
-    });
+    const video = isIndexableVideo(referencePath);
+    const predicate = {
+      ...groupSimilarPredicate(
+        similarSearchPaths,
+        filteringMode === 'OR' ? 'OR' : 'AND'
+      ),
+      ...options,
+      ...(options.scope && video && referenceTime != null
+        ? { momentTime: referenceTime }
+        : {}),
+    };
+    const existing =
+      filteringMode !== 'EXCLUSIVE' &&
+      predicates.find((p) => isMomentSource(p) && !p.exclude);
+    if (!existing) {
+      libraryService.send({ type: 'ADD_PREDICATE', data: { predicate } });
+    } else {
+      // A blend node can't carry a timestamp. Use the video as the new
+      // reference, keeping the nonvisual filters. Images can still blend,
+      // but the resulting query needs the mode chosen in the dropdown.
+      let next: Predicate[];
+      if (video && options.scope && options.frameModel) {
+        next = referenceQuery(
+          predicates,
+          filteringMode,
+          referencePath,
+          options.scope,
+          options.frameModel,
+          referenceTime,
+          options.refine !== false
+        );
+      } else {
+        const merged = addOrMergeSimilarityPredicate(
+          { predicates },
+          predicate,
+          filteringMode
+        );
+        const source = merged.predicates.find(
+          (p) => isMomentSource(p) && !p.exclude
+        );
+        next = source
+          ? changeMomentScope(
+              merged.predicates,
+              source,
+              options.scope,
+              options.frameModel,
+              options.refine !== false
+            )
+          : merged.predicates;
+      }
+      libraryService.send({
+        type: 'APPLY_QUERY_STATE',
+        data: { predicates: next },
+      });
+    }
     libraryService.send('HIDE_CONTEXT_PALETTE');
   };
 
@@ -1726,124 +1770,86 @@ export default function ContextPalette() {
     hasSelection &&
     selection.some((path) => getFileType(path, true) === FileTypes.Video);
   const tabs: ContextTab[] = [];
-  if ((canSearch && similarSearchPaths.length) || (online && canIndex))
-    tabs.push('Search');
-  if (online || canManageSelection) tabs.push('Metadata');
+  if (online || canManageSelection) tabs.push('Search');
   if (canCopy || previewTargets.length || canSetWallpaper)
     tabs.push('Previews');
-  if (canGenerate || canScene || (isElectron && studioPaths.length))
-    tabs.push('Create');
+  if (canGenerate) tabs.push('Create');
   if (canTrainLora || canContinueLora || samples.length) tabs.push('Train');
   if (canManageSelection || canDedupe) tabs.push('Cleanup');
   if (online) tabs.push('Jobs');
   // A temporary fallback for this selection shouldn't replace the preference.
-  const activeTab =
-    tabs.find((tab) => tab === chosenTab) ??
-    (personTarget && online ? 'Metadata' : tabs[0]);
+  const activeTab = tabs.find((tab) => tab === chosenTab) ?? tabs[0];
 
-  const similarButton = (quick: boolean) =>
-    canSearch &&
-    similarSearchPaths.length > 0 && (
-      <button
-        type="button"
-        className={
-          quick
-            ? 'context-quick-action'
-            : 'merge-selection-btn context-shortcut'
-        }
-        onClick={handleFindSimilar}
-        title={
-          multiSelection
-            ? `Find media similar to these ${selection.length} items (combined search)`
-            : 'Find visually similar'
-        }
-        aria-label={
-          quick
-            ? 'Similarity search'
-            : multiSelection
-            ? `Find media similar to these ${selection.length} items`
-            : 'Find visually similar'
-        }
-      >
-        <svg
-          width={quick ? 16 : 14}
-          height={quick ? 16 : 14}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="11" cy="11" r="7" />
-          <line x1="21" y1="21" x2="16.5" y2="16.5" />
-          <path d="M11 8l.9 1.8 1.9.3-1.4 1.4.3 1.9-1.7-.9-1.7.9.3-1.9L8.2 10.1l1.9-.3z" />
-        </svg>
-        {!quick && (multiSelection ? 'Similar to group' : 'Find similar')}
-      </button>
-    );
-
-  const studioButton = (quick: boolean) =>
-    isElectron &&
-    studioPaths.length > 0 && (
-      <button
-        type="button"
-        className={
-          quick
-            ? 'context-quick-action'
-            : 'merge-selection-btn context-shortcut'
-        }
-        onClick={handleOpenInStudio}
-        title={
-          studioPaths.length > 1
-            ? `Open ${studioPaths.length} items in Studio`
-            : 'Open in Studio'
-        }
-        aria-label={
-          quick
-            ? 'Studio'
-            : studioPaths.length > 1
-            ? `Open ${studioPaths.length} items in Studio`
-            : 'Open in Studio'
-        }
-      >
-        <svg
-          width={quick ? 16 : 14}
-          height={quick ? 16 : 14}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <rect x="3" y="9" width="18" height="11" rx="2" />
-          <path d="M3 9l1.8-4.6 16.2 1.7-1 2.9" />
-          <path d="M8.5 4.9L7 9" />
-          <path d="M13.7 5.4L12.2 9" />
-          <path d="M18.8 6L17.4 9" />
-        </svg>
-        {!quick && 'Open in Studio'}
-      </button>
-    );
-
-  const searchPanel = (
+  const quickActions = (
     <>
-      <div className="context-shortcuts">
-        {similarButton(false)}
-        {canSearch && similarTargetPath && (
+      {isElectron && studioPaths.length > 0 && (
+        <button
+          type="button"
+          className="context-quick-action"
+          onClick={handleOpenInStudio}
+          title={
+            studioPaths.length > 1
+              ? `Open ${studioPaths.length} items in Studio`
+              : 'Open in Studio'
+          }
+          aria-label="Studio"
+        >
+          <svg
+            width={16}
+            height={16}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="9" width="18" height="11" rx="2" />
+            <path d="M3 9l1.8-4.6 16.2 1.7-1 2.9" />
+            <path d="M8.5 4.9L7 9" />
+            <path d="M13.7 5.4L12.2 9" />
+            <path d="M18.8 6L17.4 9" />
+          </svg>
+        </button>
+      )}
+      {canScene && (
+        <button
+          type="button"
+          className="context-quick-action"
+          onClick={() => {
+            openSceneEditor(
+              transformPaths[0],
+              referenceTime ?? getTransformVideoTime()
+            );
+            libraryService.send('HIDE_CONTEXT_PALETTE');
+          }}
+          title="Open in Scene editor"
+          aria-label="Scene editor"
+        >
+          <GlyphScene size={16} />
+        </button>
+      )}
+      {canSearch &&
+        similarTargetPath &&
+        mediaKind(similarTargetPath) !== 'audio' && (
           <button
             type="button"
-            className="merge-selection-btn context-shortcut"
+            className="context-quick-action"
             onClick={handleFindPerson}
-            title="Find this person (face match)"
-            aria-label="Find this person"
+            title={
+              multiSelection
+                ? `Find the person in ${buildLabel(
+                    effectiveTarget,
+                    libraryCtx
+                  )}`
+                : 'Find this person by face'
+            }
+            aria-label="Find person"
           >
             <svg
-              width="14"
-              height="14"
+              width={16}
+              height={16}
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
@@ -1855,53 +1861,44 @@ export default function ContextPalette() {
               <circle cx="12" cy="8" r="4" />
               <path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5" />
             </svg>
-            Find this person
           </button>
         )}
-      </div>
-      {serverAvailable && authToken && (
-        <VideoMoments
-          key={effectiveTarget.type}
-          authToken={authToken}
-          canIndex={canIndex}
-          canVideo={
-            indexFiles
-              ? indexFiles.some(isIndexableVideo)
-              : effectiveTarget.type !== 'library' ||
-                (filters !== 'static' && filters !== 'audio')
-          }
-          target={indexTarget}
-          reference={
-            isIndexableVideo(referencePath)
-              ? 'video'
-              : isIndexableImage(referencePath)
-              ? 'image'
-              : undefined
-          }
-          momentTime={referenceTime}
-          onSearch={(searchScope, model) => {
-            const next = referenceQuery(
-              predicates,
-              filteringMode,
-              referencePath,
-              searchScope,
-              model,
-              referenceTime,
-              searchOptions().refine
-            );
-            libraryService.send({
-              type: 'APPLY_QUERY_STATE',
-              data: { predicates: next },
-            });
-            libraryService.send('HIDE_CONTEXT_PALETTE');
-          }}
-          onQueued={() => libraryService.send('HIDE_CONTEXT_PALETTE')}
-        />
+      {canSearch && similarSearchPaths.length > 0 && (
+        <div className="context-similarity">
+          <button
+            type="button"
+            className="context-quick-action"
+            onClick={handleFindSimilar}
+            title={
+              multiSelection
+                ? `Find media similar to these ${similarSearchPaths.length} items (combined search)`
+                : 'Find visually similar'
+            }
+            aria-label="Similarity search"
+          >
+            <svg
+              width={16}
+              height={16}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <line x1="21" y1="21" x2="16.5" y2="16.5" />
+              <path d="M11 8l.9 1.8 1.9.3-1.4 1.4.3 1.9-1.7-.9-1.7.9.3-1.9L8.2 10.1l1.9-.3z" />
+            </svg>
+          </button>
+          <ReferenceSearchMode path={similarSearchPaths[0]} />
+        </div>
       )}
     </>
   );
 
-  const metadataPanel = (
+  const searchPanel = (
     <>
       {personTarget && serverAvailable && authToken && (
         <div className="context-palette-person">
@@ -1932,28 +1929,24 @@ export default function ContextPalette() {
           </div>
         </div>
       )}
-      {canManageSelection && (
-        <div className="context-palette-merge">
-          {selectionScopePaths.length <= SELECTION_TAGS_MAX ? (
-            <SelectionTags
-              selection={selectionScopePaths}
-              active={activeTab === 'Metadata'}
-              applyTagPreview={applyTagPreview}
-              authToken={authToken}
-              libraryService={libraryService}
-            />
-          ) : (
-            <span className="merge-selection-note">
-              too many items for shared-tag editing (max {SELECTION_TAGS_MAX}) —
-              narrow the view, or use tag drag-and-drop with Ctrl held
-            </span>
-          )}
-        </div>
+      {serverAvailable && authToken && canIndex && (
+        <VideoMoments
+          key={effectiveTarget.type}
+          authToken={authToken}
+          canVideo={
+            indexFiles
+              ? indexFiles.some(isIndexableVideo)
+              : effectiveTarget.type !== 'library' ||
+                (filters !== 'static' && filters !== 'audio')
+          }
+          target={indexTarget}
+          onQueued={() => libraryService.send('HIDE_CONTEXT_PALETTE')}
+        />
       )}
       {serverAvailable && authToken && (
         <div className={`generate-block${genMode === 'all' ? ' caution' : ''}`}>
           <div className="generate-mode-row">
-            <span className="generate-label">Generate</span>
+            <span className="generate-label">Metadata</span>
             <div
               className="mode-toggle"
               role="radiogroup"
@@ -1975,7 +1968,7 @@ export default function ContextPalette() {
                 className={`mode-opt${genMode === 'all' ? ' active' : ''}`}
                 onClick={() => setGenMode('all')}
               >
-                All
+                Replace all
               </button>
             </div>
           </div>
@@ -2050,7 +2043,7 @@ export default function ContextPalette() {
                   : undefined
               }
             >
-              Run
+              Generate
               {selectedTypes.length > 1 && (
                 <span className="generate-run-count">
                   {selectedTypes.length}
@@ -2060,14 +2053,33 @@ export default function ContextPalette() {
             <span className="generate-run-hint">
               {selectedTypes.length === 0
                 ? 'Pick one or more operations'
-                : selectedTypes.length > 1
-                ? 'Together, one pass per file'
                 : genMode === 'all'
                 ? 'Replaces existing output'
+                : selectedTypes.length > 1
+                ? 'One pass per file'
                 : 'Fills what’s missing'}
             </span>
           </div>
           <DepRequirementRows deps={deps} onChange={refreshDeps} />
+        </div>
+      )}
+      {canManageSelection && (
+        <div className="context-palette-merge">
+          {selectionScopePaths.length <= SELECTION_TAGS_MAX ? (
+            <SelectionTags
+              key={effectiveTarget.type}
+              selection={selectionScopePaths}
+              active={activeTab === 'Search'}
+              applyTagPreview={applyTagPreview}
+              authToken={authToken}
+              libraryService={libraryService}
+            />
+          ) : (
+            <span className="merge-selection-note">
+              too many items for shared-tag editing (max {SELECTION_TAGS_MAX}) —
+              narrow the view, or use tag drag-and-drop with Ctrl held
+            </span>
+          )}
         </div>
       )}
     </>
@@ -2184,41 +2196,19 @@ export default function ContextPalette() {
     </>
   );
 
-  const createPanel = (
-    <>
-      <div className="context-shortcuts">
-        {studioButton(false)}
-        {canScene && (
-          <button
-            type="button"
-            className="merge-selection-btn context-shortcut"
-            onClick={() => {
-              openSceneEditor(transformPaths[0], getTransformVideoTime());
-              libraryService.send('HIDE_CONTEXT_PALETTE');
-            }}
-            title="Scene editor (opens a window): mask parts of the picture, edit them, then animate them one by one"
-            aria-label="Open in Scene editor"
-          >
-            <GlyphScene size={14} />
-            Scene editor
-          </button>
-        )}
-      </div>
-      {canGenerate && (
-        <TransformSection
-          paths={canTransform ? transformPaths : []}
-          authToken={authToken}
-          getVideoTime={getTransformVideoTime}
-          onDone={() => libraryService.send('HIDE_CONTEXT_PALETTE')}
-          notify={(type, title, message) =>
-            libraryService.send({
-              type: 'ADD_TOAST',
-              data: { type, title, message },
-            })
-          }
-        />
-      )}
-    </>
+  const createPanel = canGenerate && (
+    <TransformSection
+      paths={canTransform ? transformPaths : []}
+      authToken={authToken}
+      getVideoTime={getTransformVideoTime}
+      onDone={() => libraryService.send('HIDE_CONTEXT_PALETTE')}
+      notify={(type, title, message) =>
+        libraryService.send({
+          type: 'ADD_TOAST',
+          data: { type, title, message },
+        })
+      }
+    />
   );
 
   const trainingPanel = (
@@ -2332,7 +2322,7 @@ export default function ContextPalette() {
       {canManageSelection && (
         <div className="context-palette-merge">
           <span className="action-group-title">
-            {libraryScope ? 'Entire library' : 'Selection'}
+            {libraryScope ? 'Current view' : 'Selection'}
           </span>
           <button
             type="button"
@@ -2431,21 +2421,21 @@ export default function ContextPalette() {
       }}
     >
       <div className="context-palette-header">
-        <span className="context-label" title={contextLabel}>
+        <span
+          className="context-label"
+          title={
+            multiSelection && selection.length <= 20
+              ? selection.join('\n')
+              : contextLabel
+          }
+        >
           {contextLabel}
         </span>
         <div className="context-header-right">
-          {multiSelection ? (
-            <span className="context-count" title={selection.join('\n')}>
-              {itemCount} files
-            </span>
-          ) : effectiveTarget.type === 'library' ? (
-            <span className="context-count">{itemCount} items</span>
-          ) : effectiveTarget.type === 'file' ? (
-            <span className="context-count">1 file</span>
-          ) : null}
-          {studioButton(true)}
-          {similarButton(true)}
+          {effectiveTarget.type === 'library' && (
+            <span className="context-count">{items.length} items</span>
+          )}
+          {quickActions}
         </div>
       </div>
 
@@ -2465,9 +2455,7 @@ export default function ContextPalette() {
                   : 'Run on this file only'
               }
             >
-              {selection.length > 1
-                ? `${selection.length} selected`
-                : 'This file'}
+              {selection.length > 1 ? 'Selection' : 'This file'}
             </button>
             <button
               type="button"
@@ -2477,7 +2465,7 @@ export default function ContextPalette() {
               onClick={() => setScope('library')}
               title={`Run on everything in the current view as a query — ${libraryLabel} (${items.length} items)`}
             >
-              Entire library
+              Current view
             </button>
           </div>
         </div>
@@ -2512,7 +2500,6 @@ export default function ContextPalette() {
           jobCount={activeJobs.length}
           panels={{
             Search: searchPanel,
-            Metadata: metadataPanel,
             Previews: previewsPanel,
             Create: createPanel,
             Train: trainingPanel,

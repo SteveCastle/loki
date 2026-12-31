@@ -102,6 +102,20 @@ export function rememberSearch(patch: Partial<SearchOptions>) {
   listeners.forEach((notify) => notify());
 }
 
+// Both search controls keep the last video settings when switching modes.
+export function rememberSearchScope(
+  scope?: MomentScope,
+  frameModel?: string,
+  refine?: boolean
+) {
+  rememberSearch({
+    mode: scope === 'everything' ? 'everything' : scope ? 'video' : 'photo',
+    ...(scope && scope !== 'everything' && { video: scope }),
+    ...(frameModel && { frameModel }),
+    ...(refine !== undefined && { refine }),
+  });
+}
+
 export function savedScope(
   options: SearchOptions,
   text: boolean

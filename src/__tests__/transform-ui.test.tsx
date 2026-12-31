@@ -80,10 +80,22 @@ describe('TransformSection (palette chips)', () => {
     expect(getFlowRequest()).toMatchObject({ paths: [IMG], intent: 'direct', phase: 'shape' });
   });
 
+  it('puts All options between Full control and the presets without a separate Transform header', () => {
+    setup([IMG]);
+    const custom = screen.getByRole('group', { name: 'Full control' });
+    const chooser = screen.getByRole('button', { name: /All options/ });
+    const presets = screen.getByRole('group', { name: 'Presets' });
+    expect(screen.queryByText(/^Transforms?$/)).toBeNull();
+    expect(custom.compareDocumentPosition(chooser) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(chooser.compareDocumentPosition(presets) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('offers only Generate for a selection no other intent can use', () => {
     setup(['C:/media/notes.txt']);
     expect(Array.from(document.querySelectorAll('.transform-custom-title')).map((c) => c.textContent)).toEqual(['Generate…']);
     expect(document.querySelectorAll('.transform-chip')).toHaveLength(0);
+    expect(screen.getByRole('button', { name: /All options/ })).toBeTruthy();
+    expect(screen.queryByText(/Shift-click/)).toBeNull();
   });
 
   it('with nothing selected, Generate is there and opens the flow at its prompt', () => {

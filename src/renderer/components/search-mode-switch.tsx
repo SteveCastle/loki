@@ -13,12 +13,10 @@ export default function SearchModeSwitch({
   mode,
   onChange,
   index = false,
-  video = true,
 }: {
   mode: SearchMode;
   onChange: (mode: SearchMode) => void;
   index?: boolean;
-  video?: boolean;
 }) {
   return (
     <div
@@ -31,8 +29,7 @@ export default function SearchModeSwitch({
           key={key}
           type="button"
           aria-pressed={mode === key}
-          title={!video && key !== 'photo' ? 'Select videos to include video moments' : modes[key][1]}
-          disabled={!video && key !== 'photo'}
+          title={modes[key][1]}
           onClick={() => mode !== key && onChange(key)}
         >
           {modes[key][0]}

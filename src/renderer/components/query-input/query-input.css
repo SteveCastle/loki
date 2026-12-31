@@ -135,11 +135,6 @@
   color: white;
 }
 
-.search-mode-switch button:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
 .search-mode-switch button[aria-pressed="true"] {
   background: var(--ctx-accent-soft, #675caf66);
   color: var(--ctx-accent, #fff);

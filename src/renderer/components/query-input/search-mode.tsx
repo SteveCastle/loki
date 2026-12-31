@@ -13,6 +13,12 @@ import {
   type VideoScope,
 } from '../../query/moments';
 import type { Predicate } from '../../query/types';
+import {
+  rememberSearchScope,
+  savedScope,
+  useSearchOptions,
+} from '../../query/search-preferences';
+import './query-input.css';
 import SearchModeSwitch from '../search-mode-switch';
 
 interface Props {
@@ -69,6 +75,21 @@ const shortNames = {
   frames: 'Frames',
   motion: 'Motion',
 };
+
+// Configure the next reference search without changing the current query.
+export function ReferenceSearchMode({ path }: { path: string }) {
+  const options = useSearchOptions();
+  return (
+    <SearchMode
+      source={{ type: 'similar', value: path, exclude: false }}
+      scope={savedScope(options, false)}
+      videoScope={options.video}
+      frameModel={options.frameModel}
+      refine={options.refine}
+      onChange={rememberSearchScope}
+    />
+  );
+}
 
 export default function SearchMode({
   source,

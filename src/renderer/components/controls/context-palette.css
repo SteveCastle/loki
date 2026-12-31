@@ -61,7 +61,7 @@
 .context-header-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
@@ -83,6 +83,48 @@
   background: var(--ctx-accent-strong);
   border-color: var(--ctx-accent);
   color: white;
+}
+
+.context-similarity {
+  display: flex;
+  align-items: center;
+}
+
+.context-similarity .context-quick-action {
+  border-radius: 5px 0 0 5px;
+  width: 30px;
+}
+
+.context-similarity .query-video-scope {
+  --mode-accent: var(--ctx-accent);
+  --mode-fill: var(--ctx-accent-soft);
+  margin-left: 0;
+}
+
+.context-similarity .query-mode-trigger {
+  height: 26px;
+  padding-inline: 6px;
+  gap: 4px;
+  border: 1px solid transparent;
+  border-left-color: var(--ctx-accent-strong);
+  border-radius: 0 5px 5px 0;
+}
+
+.context-similarity .query-mode-trigger:is(:hover, [aria-expanded="true"]) {
+  background: var(--ctx-accent-strong);
+  border-color: var(--ctx-accent);
+}
+
+@media (min-width: 380px) {
+  .context-similarity .query-mode-trigger svg:first-child {
+    display: none;
+  }
+}
+
+@media (max-width: 379px) {
+  .context-similarity .query-mode-trigger span {
+    display: none;
+  }
 }
 
 .context-count {
@@ -160,8 +202,7 @@
   padding: 1px 4px 4px 0;
 }
 
-.context-panel[hidden],
-.context-shortcuts:empty {
+.context-panel[hidden] {
   display: none;
 }
 
@@ -179,17 +220,11 @@
   border-bottom: none;
 }
 
-.context-shortcuts,
 .context-shortcut {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-}
-
-.context-shortcuts .context-shortcut {
-  flex: 1 0 auto;
-  justify-content: center;
 }
 
 .context-jobs-empty {
@@ -253,7 +288,25 @@
 .generate-block {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+}
+
+.generate-block .type-chip {
+  padding: 4px 6px;
+}
+
+/* Keep shared tags in reach without shrinking labels on small screens. */
+.context-sections:has(.selection-tags) {
+  height: min(322px, calc(100vh - 120px));
+}
+
+@media (min-width: 446px) {
+  .context-panel:has(.generate-block + .context-palette-merge) .generate-block .type-chip {
+    flex-basis: calc((100% - 12px) / 3);
+    padding-inline: 2px;
+    font-size: 11px;
+    white-space: normal;
+  }
 }
 
 .generate-mode-row {
@@ -361,12 +414,6 @@
   color: var(--ctx-muted, #adbab8);
 }
 
-.video-moments .mode-opt {
-  color: #d9e5e2;
-  padding: 5px 7px;
-}
-
-.video-moments .mode-opt:hover,
 .video-moments-options:hover {
   background: var(--ctx-accent-soft);
   color: white;
@@ -466,7 +513,6 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 8px;
   /* Fixed-height row: neither the button nor the hint may ever wrap, so
      toggling chips can't shift the layout below. */
   min-height: 28px;
@@ -997,6 +1043,10 @@
   border-bottom: 1px solid var(--ctx-hairline);
 }
 
+.generate-block + .context-palette-merge {
+  border-top: 1px solid var(--ctx-hairline);
+}
+
 .context-preview-pins {
   display: flex;
   flex-wrap: wrap;
@@ -1052,10 +1102,15 @@
 
 /* Bulk tag editing for the multi-item selection (selection-tags.tsx). */
 .selection-tags {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
   gap: 6px;
-  margin-top: 4px;
+}
+
+.selection-tags > :is(input, .selection-tags-results, .selection-tags-empty) {
+  grid-column: 1 / -1;
+  min-width: 0;
 }
 
 .selection-tags-label {

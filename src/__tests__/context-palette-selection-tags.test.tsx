@@ -8,7 +8,7 @@ if (typeof (AbortSignal as any).timeout !== 'function') {
   (AbortSignal as any).timeout = () => new AbortController().signal;
 }
 
-// Bulk tag editing for a multi-item selection in the Metadata tab:
+// Bulk tag editing for a multi-item selection in the Search tab:
 //  - shows the tags shared by EVERY selected item,
 //  - removes a shared tag from all items with a two-click confirm,
 //  - adds a searched tag to all items with one create-assignment call.
@@ -166,7 +166,7 @@ function renderPalette() {
       <ContextPalette />
     </QueryClientProvider>
   );
-  fireEvent.click(screen.getByRole('tab', { name: 'Metadata' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Search' }));
 }
 
 describe('context palette selection tags', () => {
@@ -176,6 +176,18 @@ describe('context palette selection tags', () => {
     mockInvoke.mockClear();
     localStorage.setItem('loki.contextPalette.selectedTypes', '[]');
     global.fetch = jest.fn(() => Promise.reject(new Error('offline'))) as any;
+  });
+
+  it('waits for a request to load shared tags on large selections', async () => {
+    mockContext.contextPalette.selection = Array.from(
+      { length: 25 }, (_, i) => `C:/media/${i}.jpg`
+    );
+    renderPalette();
+    const reads = () => mockInvoke.mock.calls.filter(([ch]) => ch === 'load-tags-by-media-path');
+    expect(reads()).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit shared tags (25)' }));
+    expect(await screen.findByText('No shared tags')).toBeTruthy();
+    expect(reads()).toHaveLength(25);
   });
 
   it('shows only the tags shared by every selected item', async () => {

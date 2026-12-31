@@ -77,7 +77,25 @@ async function rejectPersonFaces(
   }
 }
 
-export default function SelectionTags({
+// Search opens by default. Avoid starting a request for every file in a
+// large selection until the user actually wants to edit its shared tags.
+export default function SelectionTags(props: SelectionTagsProps) {
+  const [requested, setRequested] = useState(false);
+  if (!requested && props.selection.length > 20) {
+    return (
+      <button
+        type="button"
+        className="merge-selection-btn"
+        onClick={() => setRequested(true)}
+      >
+        Edit shared tags ({props.selection.length})
+      </button>
+    );
+  }
+  return <SharedTagEditor {...props} />;
+}
+
+function SharedTagEditor({
   selection,
   active,
   applyTagPreview,

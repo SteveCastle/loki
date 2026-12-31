@@ -52,11 +52,12 @@ export default function TransformSection(props: TransformSectionProps) {
   const { paths, authToken, getVideoTime, onDone, notify } = props;
   const [busy, setBusy] = useState<IntentId | 'last' | null>(null);
   const last = useLastRun();
-  const lastOk = !!last && availability(last.intent, classify(paths)).ok;
   const inputs = classify(paths);
   const fits = (id: IntentId) => availability(id, inputs).ok;
+  const lastOk = !!last && fits(last.intent);
   const custom = CUSTOM_ORDER.filter(fits);
   const chips = PRESET_ORDER.map(intentById).filter((i) => fits(i.id));
+  const hasPresets = chips.length > 0 || lastOk;
   const hasVideoOnly = inputs.images.length === 0 && inputs.videos.length === 1;
 
   const open = (intent: IntentId | undefined, start?: { prompt?: string; settings?: TransformSettings }) => {
@@ -113,21 +114,13 @@ export default function TransformSection(props: TransformSectionProps) {
   if (custom.length === 0 && chips.length === 0) return null;
   return (
     <div className="context-palette-merge transform-section">
-      <div className="workflow-picker-header">
-        <span className="action-group-title">Transform</span>
-        <button
-          type="button"
-          className="person-rename-btn"
-          onClick={() => open(undefined)}
-          title="Every preset, custom prompt and option, step by step"
-        >
-          All options ▸
-        </button>
-      </div>
       {custom.length > 0 && (
         <div className="transform-custom" role="group" aria-label="Full control">
           <span className="transform-group-label">
-            Full control <span className="transform-group-hint">your prompt, references, every setting</span>
+            Full control
+            <span className="transform-group-hint">
+              {paths.length === 0 ? 'nothing selected' : 'Use your own prompt'}
+            </span>
           </span>
           <div className="transform-custom-cards">
             {custom.map((id) => (
@@ -140,65 +133,73 @@ export default function TransformSection(props: TransformSectionProps) {
                 title={chipTitle(id)}
               >
                 <IntentIcon id={id} size={18} />
-                <span className="transform-custom-text">
-                  <span className="transform-custom-title">{customTitle(id, hasVideoOnly)}</span>
-                  <span className="transform-custom-sub">{customSub(id, inputs.images.length > 1)}</span>
-                </span>
+                <span className="transform-custom-title">{customTitle(id, hasVideoOnly)}</span>
               </button>
             ))}
           </div>
         </div>
       )}
-      {(chips.length > 0 || (last && lastOk)) && (
-        <>
+      <div className="transform-options">
+        {hasPresets && (
           <span className="transform-group-label">
-            Presets <span className="transform-group-hint">built-in, with your last settings</span>
+            Presets
+            <span className="transform-group-hint">Shift-click to adjust</span>
           </span>
-          <div className="type-chips" role="group" aria-label="Presets">
-            {last && lastOk && (
-              <button
-                type="button"
-                className="type-chip transform-chip transform-chip-last"
-                disabled={busy !== null}
-                onClick={onLast}
-                title={`Last run: ${intentById(last.intent).title} · ${runSummary(last.intent, last.settings)}
+        )}
+        <button
+          type="button"
+          className="person-rename-btn"
+          disabled={busy !== null}
+          onClick={() => open(undefined)}
+          title="Browse every preset, prompt and setting"
+        >
+          All options ▸
+        </button>
+      </div>
+      {hasPresets && (
+        <div className="type-chips" role="group" aria-label="Presets">
+          {last && lastOk && (
+            <button
+              type="button"
+              className="type-chip transform-chip transform-chip-last"
+              disabled={busy !== null}
+              onClick={onLast}
+              title={`Last run: ${intentById(last.intent).title} · ${runSummary(last.intent, last.settings)}
 Click to run it again on this selection, Shift-click to adjust first.`}
-              >
-                <GlyphReplay size={13} />
-                {busy === 'last' ? 'Queuing…' : `${intentById(last.intent).title} again`}
-              </button>
-            )}
-            {chips.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                className="type-chip transform-chip"
-                disabled={busy !== null}
-                onClick={(e) => onChip(e, c.id)}
-                title={chipTitle(c.id)}
-              >
-                <IntentIcon id={c.id} size={13} />
-                {busy === c.id ? 'Queuing…' : chipLabel(c.id, hasVideoOnly)}
-              </button>
-            ))}
-          </div>
-        </>
+            >
+              <GlyphReplay size={13} />
+              {busy === 'last' ? 'Queuing…' : `${intentById(last.intent).title} again`}
+            </button>
+          )}
+          {chips.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className="type-chip transform-chip"
+              disabled={busy !== null}
+              onClick={(e) => onChip(e, c.id)}
+              title={chipTitle(c.id)}
+            >
+              <IntentIcon id={c.id} size={13} />
+              {busy === c.id ? 'Queuing…' : chipLabel(c.id, hasVideoOnly)}
+            </button>
+          ))}
+        </div>
       )}
-      <span className="merge-selection-note">
-        {paths.length === 0 ? 'nothing selected: Generate makes a new picture from a description · ' : ''}
-        {hasVideoOnly ? 'acts on the frame you are looking at · ' : ''}
-        {last && lastOk ? '“again” repeats your last run · ' : ''}Shift-click a preset to adjust it first · “…” opens its settings
-      </span>
+      {hasVideoOnly && (
+        <span className="merge-selection-note">Frame edits use the current playback position.</span>
+      )}
     </div>
   );
 }
 
 function chipTitle(id: IntentId): string {
   const def = intentById(id);
-  if (id === 'generate') return `Custom: ${def.tagline}. Opens the prompt box; the selection is left alone.`;
-  if (intentKind(id) === 'custom') return `Custom: ${def.tagline}. Opens the prompt box.`;
-  if (def.oneClick) return `Preset: ${def.tagline}. Click to run with your last settings, Shift-click to adjust first.`;
-  return `Preset: ${def.tagline}. Opens its settings.`;
+  if (id === 'generate') return 'Create a new picture from a description. Your selection stays unchanged.';
+  if (id === 'edit') return 'Describe a change. Additional selected images serve as references.';
+  if (intentKind(id) === 'custom') return `${def.tagline}. Opens the prompt box.`;
+  if (def.oneClick) return `${def.tagline}. Click to run with your last settings, Shift-click to adjust first.`;
+  return `${def.tagline}. Opens its settings.`;
 }
 
 function customTitle(id: IntentId, videoFrame: boolean): string {
@@ -206,13 +207,6 @@ function customTitle(id: IntentId, videoFrame: boolean): string {
   if (id === 'direct') return 'Direct video…';
   if (id === 'generate') return 'Generate…';
   return chipLabel(id, videoFrame);
-}
-
-function customSub(id: IntentId, severalImages: boolean): string {
-  if (id === 'edit') return severalImages ? 'Any change, using the others as references' : 'Describe any change';
-  if (id === 'direct') return 'Images, clips & music → video';
-  if (id === 'generate') return 'A new picture from a description';
-  return intentById(id).tagline;
 }
 
 function chipLabel(id: IntentId, videoFrame: boolean): string {

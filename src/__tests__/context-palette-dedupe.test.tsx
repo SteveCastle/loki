@@ -199,7 +199,7 @@ describe('context palette dedupe action', () => {
     renderPalette();
 
     await act(async () => {
-      fireEvent.click(screen.getByText('Entire library'));
+      fireEvent.click(screen.getByText('Current view'));
     });
     fireEvent.click(screen.getByRole('tab', { name: 'Cleanup' }));
     await act(async () => {

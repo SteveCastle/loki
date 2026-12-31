@@ -2,19 +2,15 @@ import { useId, useState, type KeyboardEvent, type ReactNode } from 'react';
 
 const sections = {
   Search: {
-    title: 'Find similar media and people, or build the search index',
-    icon: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6',
-  },
-  Metadata: {
-    title: 'Tags, descriptions, transcripts, file info and faces',
-    icon: 'M3 3h9l9 9-9 9-9-9ZM9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0Z',
+    title: 'Build the search index and manage metadata, tags and faces',
+    icon: 'M20 6a8 3 0 1 1-16 0 8 3 0 1 1 16 0Zm0 0v12a8 3 0 1 1-16 0V6m0 6a8 3 0 1 0 16 0',
   },
   Previews: {
     title: 'Thumbnails, pins and wallpaper',
     icon: 'M3 4h18v16H3ZM3 16l6-6 7 7m-2-2 3-3 4 4M16 8h.1',
   },
   Create: {
-    title: 'Open an editor or transform media',
+    title: 'Generate and transform media',
     icon: 'M4 17 17 4l3 3L7 20H4Zm10-10 3 3M5 4v6M2 7h6m10 8v6m-3-3h6',
   },
   Train: {
