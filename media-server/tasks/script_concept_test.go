@@ -133,7 +133,8 @@ func TestScriptConceptPalette(t *testing.T) {
 	if _, err := source.bind(raw, original, current); err == nil {
 		t.Fatal("allowed overwriting a newer model")
 	}
-	if _, origin, latest, err := source.readExamples(); err != nil || origin != original || latest == current {
+	_, origin, latest, err := source.readExamples()
+	if err != nil || origin != original || latest == current {
 		t.Fatal("lost original training features", err)
 	}
 	// Link the script to a different tag while keeping the original phrase and feedback.
@@ -151,6 +152,34 @@ func TestScriptConceptPalette(t *testing.T) {
 	status, err := TagConceptStatus(ctx, q, "video", "p")
 	if err != nil || !status.BaseExamples || status.TrainedAt == "" || len(status.Selection.Negatives) != 1 {
 		t.Fatal(status, err)
+	}
+	// A linked trigger can even be changed to its own tag name. The
+	// standalone feature archive still uses the original phrase and digest.
+	linkedModels, err := ListManagedConcepts(ctx, q, "p")
+	if err != nil || len(linkedModels) != 1 || linkedModels[0].Origin != "script" {
+		t.Fatal(linkedModels, err)
+	}
+	if err := ChangeManagedConcept(ctx, q, "video", linkedModels[0].ID, "rename", "p"); err != nil {
+		t.Fatal(err)
+	}
+	source, err = findScriptConcept(ctx, q, "p")
+	if err != nil || source.phrase != "p" || source.original != phrase {
+		t.Fatal(source, err)
+	}
+	if _, _, digest, err := source.readExamples(); err != nil || digest != latest {
+		t.Fatal("rename changed the archive binding", err)
+	}
+	status, err = TagConceptStatus(ctx, q, "video", "p")
+	if err != nil || !status.BaseExamples || status.Selection.Phrase != "p" {
+		t.Fatal("lost link when trigger and tag match", err)
+	}
+	replacement := []byte(strings.Replace(string(raw), phrase, "p", 1))
+	bound, err := source.bind(replacement, original, latest)
+	if err != nil || saveConceptFile(path, bound) != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := source.readExamples(); err != nil {
+		t.Fatal("feedback broke renamed archive", err)
 	}
 	updated, err := AddConceptExamples(ctx, q, "video", "p", true, []ConceptSample{sample})
 	if err != nil || updated.Selection.Label != "p" || len(updated.Selection.Negatives) != 0 || len(updated.Selection.Positives) != 1 {
@@ -178,5 +207,20 @@ func TestScriptConceptPalette(t *testing.T) {
 	}
 	if _, _, _, err := source.readExamples(); err == nil {
 		t.Fatal("accepted wrong example archive")
+	}
+	if err := q.CancelJob(req.JobID); err != nil {
+		t.Fatal(err)
+	}
+	models, err := ListManagedConcepts(ctx, q, "p")
+	if err != nil || len(models) != 1 || models[0].Phrase != "p" {
+		t.Fatal(models, err)
+	}
+	if err := ChangeManagedConcept(ctx, q, "video", models[0].ID, "delete", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{path, archivePath, source.files.selection, triggerPath(path)} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatal("installed script artifact remains", p, err)
+		}
 	}
 }

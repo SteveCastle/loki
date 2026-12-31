@@ -20,6 +20,7 @@ func tagConceptHandler(deps *Dependencies) http.HandlerFunc {
 		}
 		var req struct {
 			Action, Mode, Label, Sibling string
+			ID, Phrase                   string
 			Positive                     *bool
 			Random                       bool
 			Samples                      []tasks.ConceptSample
@@ -37,7 +38,9 @@ func tagConceptHandler(deps *Dependencies) http.HandlerFunc {
 			}
 			return
 		}
-		if decoder.Decode(new(any)) != io.EOF || (req.Action != "list" && req.Label == "") || (req.Mode != "photo" && req.Mode != "video") {
+		editing := req.Action == "rename" || req.Action == "delete"
+		needLabel := req.Action != "list" && req.Action != "manage" && !editing
+		if decoder.Decode(new(any)) != io.EOF || needLabel && req.Label == "" || req.Action != "manage" && req.Mode != "photo" && req.Mode != "video" {
 			httpError(w, "choose a tag and Photo or Video", 400)
 			return
 		}
@@ -51,6 +54,17 @@ func tagConceptHandler(deps *Dependencies) http.HandlerFunc {
 		var err error
 		positive := req.Positive != nil && *req.Positive
 		switch req.Action {
+		case "manage":
+			var concepts []tasks.ManagedConcept
+			concepts, err = tasks.ListManagedConcepts(ctx, q, req.Label)
+			data = map[string]any{"concepts": concepts}
+		case "rename", "delete":
+			if req.ID == "" || req.Selection != nil || len(req.Samples) > 0 {
+				httpError(w, "choose an existing concept", 400)
+				return
+			}
+			err = tasks.ChangeManagedConcept(ctx, q, req.Mode, req.ID, req.Action, req.Phrase)
+			data = map[string]bool{"ok": err == nil}
 		case "list":
 			var concepts []tasks.TrainedTagConcept
 			concepts, err = tasks.ListTrainedTagConcepts(ctx, q, req.Mode)

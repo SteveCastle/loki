@@ -213,7 +213,8 @@ export default function TagConceptEditor({
     page,
     Math.max(0, Math.ceil(list.length / pageSize) - 1)
   );
-  const phrase = (linked && saved ? saved.phrase : selection.phrase).trim();
+  const fixedPhrase = linked || !!job?.trainedAt;
+  const phrase = (fixedPhrase && saved ? saved.phrase : selection.phrase).trim();
   const temporal =
     video && (linked && saved ? saved.temporal : selection.temporal);
   const validPhrase =
@@ -363,6 +364,7 @@ export default function TagConceptEditor({
         ...queued,
         selection: queued.selection ?? input,
       });
+      client.invalidateQueries(['trained-concepts', mode]);
       setDraft(undefined);
       setStep('job');
     } catch (e) {
@@ -633,8 +635,8 @@ export default function TagConceptEditor({
                   <span className="ts-field-label">Search phrase</span>
                   <input
                     type="text"
-                    value={linked ? phrase : selection.phrase}
-                    readOnly={linked || !!job.trainedAt || busy}
+                    value={fixedPhrase ? phrase : selection.phrase}
+                    readOnly={fixedPhrase || busy}
                     onChange={(e) => edit({ phrase: e.target.value })}
                   />
                 </label>
@@ -645,8 +647,8 @@ export default function TagConceptEditor({
                   </p>
                 ) : (
                   <p>
-                    {linked || job.trainedAt
-                      ? 'The search phrase stays the same when you retrain.'
+                    {fixedPhrase
+                      ? 'To change the trigger phrase, use Rename in Edit Tag.'
                       : `Choose a phrase unique to this ${mode} concept on the server.`}
                   </p>
                 )}

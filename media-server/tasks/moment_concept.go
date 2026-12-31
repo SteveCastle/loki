@@ -27,6 +27,7 @@ type videoConcept struct {
 	Models                                    struct{ Linear, Temporal conceptHead }
 	words                                     []string
 	file                                      string
+	original                                  string // stable name used by standalone training archives
 }
 
 func (h conceptHead) valid(dim int) bool {
@@ -65,10 +66,14 @@ func (c videoConcept) compatible(mode string) bool {
 }
 
 func loadConcepts(dir, mode string) []videoConcept {
+	return loadMatchingConcepts(dir, mode, nil)
+}
+
+func loadMatchingConcepts(dir, mode string, include func(name string) bool) []videoConcept {
 	entries, _ := os.ReadDir(dir)
 	var out []videoConcept
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".json") || !e.Type().IsRegular() {
+		if !strings.HasSuffix(e.Name(), ".json") || !e.Type().IsRegular() || include != nil && !include(e.Name()) {
 			continue
 		}
 		info, err := e.Info()
@@ -84,6 +89,8 @@ func loadConcepts(dir, mode string) []videoConcept {
 			continue
 		}
 		c.file = filepath.Join(dir, e.Name())
+		c.original = c.Concept
+		c.Concept = conceptTrigger(c.file, c.Concept)
 		c.words = conceptWords(c.Concept)
 		if len(c.words) > 0 {
 			out = append(out, c)

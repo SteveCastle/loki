@@ -262,3 +262,76 @@
   font-size: 0.75rem;
   color: rgb(230, 150, 120);
 }
+
+.input-modal-content.tag-settings {
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+}
+
+.linked-concepts .action-row {
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.linked-concepts .action-row-text {
+  flex-basis: 10rem;
+  overflow-wrap: anywhere;
+}
+
+.linked-concepts .action-row-description {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.linked-concepts .linked-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+
+.linked-concepts button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.linked-concepts button.remove:hover:enabled,
+.linked-concepts [role='alert'] {
+  color: #ffa099;
+}
+
+.linked-concepts .concept-edit,
+.linked-concepts [role='alert'] {
+  flex-basis: 100%;
+  font-size: 0.7rem;
+  line-height: 1.45;
+}
+
+.linked-concepts .concept-edit {
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.linked-concepts .concept-edit input {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  font: inherit;
+  padding: 0.35rem 0.5rem;
+  color: white;
+  background: #2d2d31;
+  border: none;
+  border-radius: 2px;
+}
+
+.linked-concepts .concept-edit .linked-buttons {
+  margin-top: 0.35rem;
+}
+
+.linked-concepts button.apply {
+  background-color: var(--controls-button-color);
+  color: white;
+}
+
+.linked-concepts button.danger {
+  background-color: #a93735;
+  color: white;
+}

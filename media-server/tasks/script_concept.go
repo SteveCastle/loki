@@ -23,6 +23,7 @@ type scriptConcept struct {
 	temporal bool
 	examples string
 	phrase   string
+	original string
 }
 
 func scriptSource(ctx context.Context, db *sql.DB, m videoConcept) (scriptConcept, bool, error) {
@@ -36,7 +37,7 @@ func scriptSource(ctx context.Context, db *sql.DB, m videoConcept) (scriptConcep
 	if info, e := os.Lstat(examples); e != nil || !info.Mode().IsRegular() || info.Size() > 256<<20 {
 		return source, false, nil
 	}
-	scoped, err := tagConceptFiles(ctx, db, "video", m.Concept)
+	scoped, err := tagConceptFiles(ctx, db, "video", m.original)
 	if err != nil {
 		return source, false, err
 	}
@@ -45,7 +46,7 @@ func scriptSource(ctx context.Context, db *sql.DB, m videoConcept) (scriptConcep
 	if m.FeedbackLibrary != "" && m.FeedbackLibrary != filepath.Base(scoped.selection) {
 		return source, false, nil
 	}
-	return scriptConcept{scoped, m.Models.Temporal.valid(4096), examples, m.Concept}, true, nil
+	return scriptConcept{scoped, m.Models.Temporal.valid(4096), examples, m.Concept, m.original}, true, nil
 }
 
 // A script selection is keyed by library and original phrase. A different
@@ -54,7 +55,7 @@ func (s scriptConcept) label(status TagConcept) string {
 	if status.Selection != nil && status.Selection.Phrase == s.phrase && status.Selection.Label != "" {
 		return status.Selection.Label
 	}
-	return s.phrase
+	return s.original
 }
 
 func lookupScriptConcept(ctx context.Context, q *jobqueue.Queue, label string, linkedOnly bool) (scriptConcept, bool, error) {
@@ -70,7 +71,7 @@ func lookupScriptConcept(ctx context.Context, q *jobqueue.Queue, label string, l
 		if err != nil {
 			return scriptConcept{}, false, err
 		}
-		if source.label(status) == label && (!linkedOnly || label != source.phrase) {
+		if source.label(status) == label && (!linkedOnly || label != source.original) {
 			return source, true, nil
 		}
 	}
@@ -99,7 +100,7 @@ func (s scriptConcept) add(ctx context.Context, q *jobqueue.Queue, positive bool
 	if err := mergeConceptExamples(ctx, q.Db, "video", &sel, positive, items); err != nil {
 		return TagConcept{}, err
 	}
-	if sel.Label != s.phrase {
+	if sel.Label != s.original {
 		return s.queueLinked(ctx, q, sel, old.JobID, true)
 	}
 	// A phrase may also be a real tag. Script feedback never depends on
@@ -134,7 +135,7 @@ func (s scriptConcept) readExamples() ([]conceptExample, string, string, error) 
 	}
 	current := fmt.Sprintf("%x", sha256.Sum256(raw))
 	var model videoConcept
-	if json.Unmarshal(raw, &model) != nil || !model.compatible("video") || model.Concept != s.phrase {
+	if json.Unmarshal(raw, &model) != nil || !model.compatible("video") || model.Concept != s.original {
 		return nil, "", "", errors.New("script model changed")
 	}
 	origin := model.FeedbackSource
@@ -191,6 +192,11 @@ func (s scriptConcept) bind(model []byte, origin, current string) ([]byte, error
 	var result map[string]json.RawMessage
 	if err = json.Unmarshal(model, &result); err != nil {
 		return nil, err
+	}
+	// Keep the archive identity stable even after the search trigger changes.
+	if s.original != s.phrase {
+		delete(result, "Concept")
+		result["concept"], _ = json.Marshal(s.original)
 	}
 	result["feedbackSource"], _ = json.Marshal(origin)
 	result["feedbackLibrary"], _ = json.Marshal(filepath.Base(s.files.selection))

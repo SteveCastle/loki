@@ -44,6 +44,14 @@ Video training skips inaccessible sources and clips that fail to decode. Other t
 
 Search phrases are shared across the server's libraries and unique within each mode. The same phrase can have a Photo model and a Video model. The models live in the server account's `photo-concepts/` and `video-concepts/` directories, with private selections in each `selections/` subdirectory. The first successful training fixes the phrase. A phrase already owned by another tag or an existing script model must be changed before starting.
 
+## Manage search concepts
+
+Open **Config → Concepts** on the media server to filter Photo and Video concepts by trigger or linked tag. In the desktop app, **Edit Tag → Search concepts** shows the concepts linked to that tag, with controls for retraining and managing each one.
+
+- **Rename** changes the trigger for the next search. The tag, trained weights and curated examples stay the same. You can use multiple words. Triggers must be unique within each mode, ignoring case and punctuation.
+- **Delete** removes the installed model, its saved selection and any installed script example archive. The tag, assignments, media, embeddings and original training folder stay intact. Deleting a shared standalone model removes it from search across libraries.
+- Wait for running and queued training jobs to finish before renaming or deleting. Each change takes effect immediately on the server.
+
 ## Search with a learned motion
 
 1. Write one distinctive phrase such as `hand wave` in `video-concepts/concept.txt`. Put example clips in `positive/` and `negative/` under the same folder. Use `review/positive/` and `review/negative/` for evaluation on separate recordings.

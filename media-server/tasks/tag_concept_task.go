@@ -75,9 +75,13 @@ func tagConceptFiles(ctx context.Context, db *sql.DB, mode, label string) (conce
 	if err := db.QueryRowContext(ctx, "SELECT file FROM pragma_database_list WHERE name='main'").Scan(&library); err != nil {
 		return conceptFiles{}, err
 	}
-	name := fmt.Sprintf("tag-%x.json", sha256.Sum256([]byte(library+"\x00"+label)))
+	name := tagConceptName(library, label)
 	dir := conceptDirectory(mode)
 	return conceptFiles{filepath.Join(dir, "selections", name), filepath.Join(dir, name)}, nil
+}
+
+func tagConceptName(library, label string) string {
+	return fmt.Sprintf("tag-%x.json", sha256.Sum256([]byte(library+"\x00"+label)))
 }
 
 func (files conceptFiles) read(q *jobqueue.Queue) (TagConcept, error) {
@@ -102,6 +106,10 @@ func (files conceptFiles) read(q *jobqueue.Queue) (TagConcept, error) {
 	}
 	if status.Selection == nil {
 		return status, errors.New("missing saved selection")
+	}
+	status.Selection.Phrase = conceptTrigger(files.model, status.Selection.Phrase)
+	if status.running != nil {
+		status.running.Selection.Phrase = status.Selection.Phrase
 	}
 	status.BaseExamples = strings.HasPrefix(filepath.Base(files.selection), "script-")
 	if info, e := os.Stat(files.model); e == nil {
@@ -190,6 +198,11 @@ func QueueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel Co
 	return queueTagConcept(ctx, q, mode, sel, "")
 }
 
+func validConceptPhrase(phrase string) bool {
+	return utf8.RuneCountInString(phrase) <= 120 && strings.IndexFunc(phrase, unicode.IsControl) < 0 &&
+		strings.IndexFunc(phrase, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0
+}
+
 func queueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel ConceptSelection, expectedID string) (TagConcept, error) {
 	var empty TagConcept
 	files, err := tagConceptFiles(ctx, q.Db, mode, sel.Label)
@@ -197,7 +210,7 @@ func queueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel Co
 		return empty, err
 	}
 	sel.Phrase = strings.TrimSpace(sel.Phrase)
-	if utf8.RuneCountInString(sel.Phrase) > 120 || strings.IndexFunc(sel.Phrase, unicode.IsControl) >= 0 || strings.IndexFunc(sel.Phrase, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) < 0 {
+	if !validConceptPhrase(sel.Phrase) {
 		return empty, errors.New("use a one-line search phrase up to 120 characters with a letter or number")
 	}
 	if mode == "photo" && sel.Temporal {

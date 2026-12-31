@@ -1,0 +1,254 @@
+{{ define "concepts-panel-style" }}
+<style>
+  #concept-filter { flex: 1; min-width: 12rem; }
+  #concept-mode { width: auto; }
+  #concept-list { padding: 0; margin: var(--space-3) 0 0; list-style: none; }
+  .concept-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(10rem, 1fr) auto;
+    gap: var(--space-4);
+    align-items: center;
+    padding: var(--space-4) 0;
+    border-top: 1px solid var(--border-subtle);
+    overflow-wrap: anywhere;
+  }
+  .concept-row .hint { display: block; margin-top: var(--space-1); }
+  .concept-row strong { color: var(--text-primary); }
+  .concept-row .actions { gap: var(--space-2); }
+  .concept-row .btn { padding: var(--space-2) var(--space-3); }
+  .concept-row .status-badge { text-transform: none; letter-spacing: normal; }
+  #concept-dialog {
+    color: var(--text-primary);
+    width: min(28rem, 94vw);
+    margin: auto;
+    overflow-wrap: anywhere;
+    box-shadow: var(--shadow-lg);
+  }
+  #concept-dialog::backdrop { background: rgba(0, 0, 0, 0.65); }
+  #concept-dialog .actions { justify-content: flex-end; margin-top: var(--space-5); }
+  #concept-dialog .status:empty, #concept-message:empty { display: none; }
+  @media (max-width: 850px) {
+    .concept-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  }
+  @media (max-width: 500px) {
+    .concept-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+    #concept-filter { flex-basis: 100%; }
+  }
+</style>
+{{ end }}
+
+{{ define "concepts-panel" }}
+<section class="config-card config-card--purple" aria-labelledby="concept-title">
+  <div id="concept-title" class="section-title">
+    Search concepts <span id="concept-count" class="ai-chip"></span>
+  </div>
+  <p class="section-subtitle">
+    This library’s concepts and shared script models are available in Search by meaning.
+    Changes apply on your next search.
+  </p>
+  <div class="field-inline">
+    <input type="search" class="input" id="concept-filter" aria-label="Filter concepts by trigger or tag" placeholder="Filter by trigger or tag" />
+    <select class="input" id="concept-mode" aria-label="Concept type">
+      <option value="">All types</option>
+      <option value="photo">Photo</option>
+      <option value="video">Video</option>
+    </select>
+    <button type="button" id="concept-refresh" class="btn btn-secondary">Refresh</button>
+  </div>
+  <div id="concept-message" class="status" role="status"></div>
+  <ul id="concept-list" aria-label="Search concepts"></ul>
+  <p id="concept-empty" class="hint"></p>
+</section>
+
+<template id="concept-row">
+  <li class="concept-row">
+    <div><strong></strong><small class="hint concept-kind"></small></div>
+    <div><span class="concept-source"></span><small class="hint concept-origin"></small></div>
+    <div><span class="status-badge"></span><small class="hint concept-date"></small></div>
+    <div class="actions">
+      <button type="button" class="btn btn-secondary">Change trigger</button>
+      <button type="button" class="btn-danger-outline">Delete</button>
+    </div>
+  </li>
+</template>
+
+<dialog id="concept-dialog" class="config-card config-card--purple" aria-labelledby="concept-heading" aria-describedby="concept-description">
+  <form id="concept-form">
+    <h2 id="concept-heading" class="section-title"></h2>
+    <p id="concept-description" class="section-subtitle"></p>
+    <div id="concept-input">
+      <label class="field" for="concept-trigger">Trigger word or phrase
+        <input id="concept-trigger" class="input" maxlength="120" required autocomplete="off" />
+      </label>
+    </div>
+    <div id="concept-error" class="status error" role="alert"></div>
+    <div class="actions">
+      <button type="button" class="btn btn-secondary" id="concept-cancel">Cancel</button>
+      <button type="submit" id="concept-submit"></button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+  window.conceptsPanel = (() => {
+    const el = name => document.getElementById('concept-' + name);
+    const list = el('list'), filter = el('filter'), mode = el('mode');
+    const dialog = el('dialog'), input = el('trigger'), submit = el('submit');
+    let entries = [], visible = false, selection, timer, request = 0;
+    let saving = false;
+
+    async function api(body) {
+      const response = await fetch('/api/tags/concepts', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data) {
+        throw new Error(data?.error || 'Could not access concepts. Check your server connection and admin sign-in.');
+      }
+      return data;
+    }
+
+    function row(c) {
+      const item = el('row').content.firstElementChild.cloneNode(true);
+      const field = selector => item.querySelector(selector);
+      field('strong').textContent = c.phrase;
+      field('.concept-kind').textContent = c.mode === 'photo' ? 'Photo' : c.temporal ? 'Video · Temporal' : 'Video';
+      field('.concept-source').textContent = c.label || 'No linked tag';
+      field('.concept-origin').textContent = c.origin === 'script' ? 'Script-trained' : 'Tag-trained';
+      const badge = field('.status-badge');
+      const [label, color] = c.busy
+        ? (c.state === 'paused' ? ['Paused', 'pending'] : c.state === 'pending' ? ['Queued', 'pending'] : ['Training', 'running'])
+        : c.state === 'error' ? ['Last run failed', 'error']
+        : c.state === 'cancelled' ? ['Last run cancelled', 'pending']
+        : c.trainedAt ? ['Ready', 'success'] : ['Untrained', 'pending'];
+      badge.textContent = label;
+      badge.classList.add('status-badge--' + color);
+      if (c.trainedAt) {
+        const date = new Date(c.trainedAt);
+        field('.concept-date').textContent = 'Trained ' + date.toLocaleDateString();
+        field('.concept-date').title = date.toLocaleString();
+      }
+      for (const button of item.querySelectorAll('button')) {
+        button.disabled = c.busy;
+        button.setAttribute('aria-label', button.textContent + ' · ' + c.phrase);
+        if (c.busy) button.title = 'Wait for training to finish to make changes.';
+        const action = button.classList.contains('btn-danger-outline') ? 'delete' : 'rename';
+        button.addEventListener('click', () => edit(c, action));
+      }
+      return item;
+    }
+
+    function render() {
+      const match = filter.value.trim().toLowerCase();
+      const shown = entries.filter(c => (!mode.value || mode.value === c.mode) &&
+        [c.phrase, c.label].some(s => s && s.toLowerCase().includes(match)));
+      el('count').textContent = shown.length === entries.length ? entries.length : shown.length + ' of ' + entries.length;
+      list.replaceChildren(...shown.map(row));
+      el('empty').textContent = shown.length ? '' : entries.length
+        ? 'No concepts match these filters.'
+        : 'No concepts yet. Open Edit Tag in the viewer to train your first concept.';
+    }
+
+    function poll() {
+      clearTimeout(timer);
+      if (visible && !dialog.open && entries.some(c => c.busy)) {
+        timer = setTimeout(() => load(true), 5000);
+      }
+    }
+
+    async function load(background = false, notice = '') {
+      const current = ++request;
+      clearTimeout(timer);
+      el('refresh').disabled = true;
+      if (!background) {
+        entries = [];
+        list.replaceChildren();
+        el('count').textContent = el('empty').textContent = '';
+        el('message').textContent = 'Loading concepts…';
+        el('message').className = 'status';
+      }
+      try {
+        const data = await api({action: 'manage'});
+        if (current !== request) return;
+        el('message').textContent = notice;
+        el('message').className = notice ? 'status success' : 'status';
+        const concepts = data.concepts || [];
+        if (!background || JSON.stringify(entries) !== JSON.stringify(concepts)) {
+          entries = concepts;
+          render();
+        }
+        poll();
+      } catch (err) {
+        if (current !== request) return;
+        el('message').textContent = err.message;
+        el('message').className = 'status error';
+      } finally {
+        if (current === request) el('refresh').disabled = false;
+      }
+    }
+
+    function edit(c, action) {
+      clearTimeout(timer);
+      selection = { action, id: c.id, mode: c.mode };
+      const remove = action === 'delete';
+      const name = (c.mode === 'photo' ? 'photo' : 'video') + ' concept “' + c.phrase + '”';
+      el('heading').textContent = remove ? 'Delete ' + name + '?' : 'Change trigger';
+      el('description').textContent = remove
+        ? 'This removes the installed model and saved examples. Tags, source media, embeddings and original training folders stay intact. This cannot be undone.'
+        : 'Choose a new search phrase for the ' + name + '. The linked tag and training examples stay the same.';
+      el('input').hidden = remove;
+      input.disabled = remove;
+      input.value = c.phrase;
+      el('error').textContent = '';
+      submit.className = remove ? 'btn btn--danger' : 'btn btn-primary';
+      submit.textContent = remove ? 'Delete concept' : 'Save trigger';
+      dialog.showModal();
+      if (remove) el('cancel').focus();
+      else input.select();
+    }
+
+    el('form').addEventListener('submit', async event => {
+      event.preventDefault();
+      if (saving || !selection) return;
+      if (selection.action === 'rename') {
+        selection.phrase = input.value.trim();
+        if (!selection.phrase) {
+          el('error').textContent = 'Enter a trigger word or phrase.';
+          return;
+        }
+      }
+      saving = submit.disabled = el('cancel').disabled = input.readOnly = true;
+      el('error').textContent = '';
+      try {
+        const notice = selection.action === 'delete' ? 'Concept deleted.' : 'Trigger changed to “' + selection.phrase + '”.';
+        await api(selection);
+        dialog.close();
+        await load(false, notice);
+      } catch (err) {
+        el('error').textContent = err.message;
+      } finally {
+        saving = submit.disabled = el('cancel').disabled = input.readOnly = false;
+      }
+    });
+    dialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
+    dialog.addEventListener('close', () => { selection = null; poll(); });
+    el('cancel').addEventListener('click', () => dialog.close());
+    el('refresh').addEventListener('click', () => load());
+    filter.addEventListener('input', render);
+    mode.addEventListener('change', render);
+
+    return {
+      setVisible(show) {
+        visible = show;
+        if (show) load();
+        else {
+          clearTimeout(timer);
+          ++request;
+        }
+      },
+    };
+  })();
+</script>
+{{ end }}

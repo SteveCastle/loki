@@ -6,6 +6,7 @@ import { invoke } from '../../platform';
 import { GlobalStateContext } from '../../state';
 import { TagGroup, sortGroups } from './tag-groups';
 import TagConceptEditor from './tag-concept-editor';
+import LinkedConcepts from './linked-concepts';
 import type { ConceptMode, ConceptSelection } from '../../query/tag-concepts';
 
 import './new-modal.css';
@@ -329,7 +330,7 @@ export default function NewTagModal({
 
   return (
     <div className="input-modal">
-      <div className="input-modal-content" ref={ref}>
+      <div className="input-modal-content tag-settings" ref={ref}>
         <div className="input-modal-header">
           <div className="input-modal-title">
             {isEditing ? 'Edit Tag' : 'New Tag'}
@@ -424,19 +425,25 @@ export default function NewTagModal({
         {isEditing && (
           <>
             <div className="input-modal-divider" />
+            <LinkedConcepts
+              label={currentValue}
+              onTrain={(target) => {
+                if (target) setMode(target);
+                setTraining(true);
+              }}
+              onChange={(target, phrase) => {
+                setDrafts((prev) => {
+                  const draft = prev[target];
+                  return {
+                    ...prev,
+                    [target]: draft && phrase ? { ...draft, phrase } : undefined,
+                  };
+                });
+              }}
+            />
+            <div className="input-modal-divider" />
             <div className="input-modal-actions">
               <div className="input-modal-actions-label">Actions</div>
-              <div className="action-row">
-                <div className="action-row-text">
-                  <div className="action-row-title">Teach search this tag</div>
-                  <div className="action-row-description">
-                    Choose photo or video examples for a search phrase
-                  </div>
-                </div>
-                <button type="button" onClick={() => setTraining(true)}>
-                  Train concept…
-                </button>
-              </div>
               <div className="action-row">
                 <div className="action-row-text">
                   <div className="action-row-title">

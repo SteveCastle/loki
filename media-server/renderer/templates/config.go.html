@@ -820,6 +820,7 @@
       }
     </style>
     {{ template "engines-panel-style" . }}
+    {{ template "concepts-panel-style" . }}
   </head>
   <body>
     <div class="container">
@@ -839,6 +840,9 @@
           </button>
           <button class="tab-button" data-tab="search">
             Search &amp; Faces
+          </button>
+          <button class="tab-button" data-tab="concepts">
+            Concepts
           </button>
           <button class="tab-button" data-tab="transcription">
             Transcription
@@ -1566,6 +1570,10 @@
           </div>
         </div>
 
+        <div id="tab-concepts" class="tab-content">
+          {{ template "concepts-panel" . }}
+        </div>
+
         <div id="tab-transcription" class="tab-content">
           <div class="config-sections">
             <div class="config-card config-card--pink">
@@ -2033,12 +2041,12 @@
           if (tabName === 'dependencies' && !window.dependenciesLoaded) {
             loadDependencies();
           }
-          // The GPU Engines tab saves on its own (/api/engines) and polls
-          // worker status only while it shows.
+          // These panels save independently and poll only while visible.
           if (tabName === 'engines') window.enginesPanel.show();
           else window.enginesPanel.hide();
+          window.conceptsPanel.setVisible(tabName === 'concepts');
           document.querySelector('.config-footer').style.display =
-            tabName === 'engines' ? 'none' : '';
+            tabName === 'engines' || tabName === 'concepts' ? 'none' : '';
           history.replaceState(null, '', '#' + tabName);
         });
       });
@@ -3061,7 +3069,7 @@
       loadUsers();
       loadKeys();
 
-      // Deep link: /config#engines opens that tab.
+      // A deep link such as /config#concepts opens the requested tab.
       {
         const b = document.querySelector(
           `.tab-button[data-tab="${location.hash.slice(1)}"]`

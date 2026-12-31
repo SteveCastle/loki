@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import NewTagModal from '../renderer/components/taxonomy/new-tag-modal';
 import type {
@@ -10,6 +16,8 @@ import type {
 const mockStatus = jest.fn();
 const mockCandidates = jest.fn();
 const mockTrain = jest.fn();
+const mockLinked = jest.fn();
+const mockChange = jest.fn();
 const mockPreview = jest.fn();
 const mockInvoke = jest.fn();
 const mockClose = jest.fn();
@@ -34,6 +42,8 @@ jest.mock('../renderer/query/tag-concepts', () => ({
   getTagConcept: (...args: any[]) => mockStatus(...args),
   listConceptCandidates: (...args: any[]) => mockCandidates(...args),
   trainTagConcept: (...args: any[]) => mockTrain(...args),
+  listLinkedConcepts: (...args: any[]) => mockLinked(...args),
+  changeConcept: (...args: any[]) => mockChange(...args),
 }));
 
 function example(
@@ -64,6 +74,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockStatus.mockResolvedValue({});
   mockTrain.mockResolvedValue({ jobId: 'train-1', state: 'pending' });
+  mockLinked.mockResolvedValue([]);
+  mockChange.mockResolvedValue({ ok: true });
   mockPreview.mockImplementation(async (p: string) => 'preview-' + p);
   mockInvoke.mockImplementation(async (key: string) =>
     key === 'get-tag'
@@ -479,6 +491,100 @@ it('does not start a concept for a new unsaved tag', () => {
   setup('');
   expect(screen.queryByText(/Train concept/)).toBeNull();
   expect(mockStatus).not.toHaveBeenCalled();
+  expect(mockLinked).not.toHaveBeenCalled();
+});
+
+const photoConcept = {
+  id: 'p',
+  mode: 'photo',
+  phrase: 'Raised hand',
+  origin: 'tag',
+  trainedAt: '2026-01-01',
+};
+const videoConcept = {
+  id: 'v',
+  mode: 'video',
+  phrase: previous.phrase,
+  origin: 'script',
+  temporal: true,
+  trainedAt: '2026-01-01',
+};
+
+it('shows both linked concepts, renames the trigger independently and opens the right mode', async () => {
+  mockLinked.mockResolvedValue([photoConcept, videoConcept]);
+  const { client } = setup();
+  const row = await screen.findByRole('group', {
+    name: 'photo concept Raised hand',
+  });
+  expect(mockLinked).toHaveBeenCalledWith(tag, token, expect.any(AbortSignal));
+  expect(screen.getByText('Video · Temporal · Script · Ready')).toBeTruthy();
+  fireEvent.change(screen.getByDisplayValue(tag), {
+    target: { value: 'Unsaved' },
+  });
+  client.setQueryData(['trained-concepts', 'photo'], [photoConcept]);
+  fireEvent.click(within(row).getByRole('button', { name: 'Rename' }));
+  const phrase = screen.getByLabelText('Trigger phrase');
+  fireEvent.change(phrase, { target: { value: ' ' } });
+  expect((screen.getByText('Save phrase') as HTMLButtonElement).disabled).toBe(
+    true
+  );
+  mockChange.mockRejectedValueOnce(new Error('Trigger is already in use'));
+  fireEvent.change(phrase, { target: { value: ' Other phrase ' } });
+  click('Save phrase');
+  await screen.findByText('Trigger is already in use');
+  mockLinked.mockResolvedValue([
+    { ...photoConcept, phrase: 'Other phrase' },
+    videoConcept,
+  ]);
+  click('Save phrase');
+  await screen.findByText('Other phrase');
+  expect(mockChange).toHaveBeenLastCalledWith(
+    photoConcept,
+    { action: 'rename', phrase: 'Other phrase' },
+    token
+  );
+  expect(
+    client.getQueryState(['trained-concepts', 'photo'])?.isInvalidated
+  ).toBe(true);
+  expect(screen.getByDisplayValue('Unsaved')).toBeTruthy();
+  fireEvent.click(within(row).getByRole('button', { name: /Retrain/ }));
+  await waitFor(() =>
+    expect(mockStatus).toHaveBeenCalledWith('photo', tag, token)
+  );
+});
+
+it('protects training concepts and requires confirmation before removing saved examples', async () => {
+  const busy = { ...photoConcept, busy: true, state: 'in_progress' };
+  mockLinked.mockResolvedValue([busy, videoConcept]);
+  setup();
+  const locked = await screen.findByRole('group', {
+    name: 'photo concept Raised hand',
+  });
+  for (const name of ['Delete', 'Rename']) {
+    expect(
+      (within(locked).getByRole('button', { name }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true);
+  }
+  const row = screen.getByRole('group', { name: 'video concept Hand wave' });
+  fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+  screen.getByText(/saved example selections/);
+  fireEvent.click(within(row).getByRole('button', { name: 'Cancel' }));
+  expect(mockChange).not.toHaveBeenCalled();
+  fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+  mockLinked.mockResolvedValue([busy]);
+  click('Delete concept');
+  await waitFor(() => expect(screen.queryByText('Hand wave')).toBeNull());
+  expect(mockChange).toHaveBeenCalledWith(
+    videoConcept,
+    { action: 'delete' },
+    token
+  );
+  expect(screen.getByText('Raised hand')).toBeTruthy();
+  click('View job');
+  await waitFor(() =>
+    expect(mockStatus).toHaveBeenCalledWith('photo', tag, token)
+  );
 });
 
 it('separates added matches from exclusions and preserves manual negatives on reshuffle', async () => {

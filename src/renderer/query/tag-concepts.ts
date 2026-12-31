@@ -68,7 +68,7 @@ type Candidates = {
 };
 
 async function conceptRequest<T>(
-  mode: ConceptMode,
+  mode: ConceptMode | undefined,
   token: Token,
   body: Record<string, unknown>,
   signal?: AbortSignal
@@ -86,11 +86,11 @@ async function conceptRequest<T>(
     });
   } catch (error) {
     if (signal?.aborted) throw error;
-    throw new Error('Connect to the media server to train concepts.');
+    throw new Error('Connect to the media server to manage concepts.');
   }
   if (response.status === 401 || response.status === 403) {
     throw new Error(
-      'Sign in as a media server administrator to train concepts.'
+      'Sign in as a media server administrator to manage concepts.'
     );
   }
   const data = await response.json().catch(() => null);
@@ -107,6 +107,39 @@ async function conceptRequest<T>(
 
 export function getTagConcept(mode: ConceptMode, label: string, token: Token) {
   return conceptRequest<TagConcept>(mode, token, { action: 'status', label });
+}
+
+export type LinkedConcept = {
+  id: string;
+  mode: ConceptMode;
+  phrase: string;
+  origin: 'tag' | 'script';
+  temporal: boolean;
+  busy: boolean;
+  state?: string;
+  trainedAt?: string;
+};
+
+export async function listLinkedConcepts(
+  label: string,
+  token: Token,
+  signal?: AbortSignal
+) {
+  const result = await conceptRequest<{ concepts: LinkedConcept[] | null }>(
+    undefined,
+    token,
+    { action: 'manage', label },
+    signal
+  );
+  return result.concepts ?? [];
+}
+
+export function changeConcept(
+  { id, mode }: LinkedConcept,
+  change: { action: 'rename'; phrase: string } | { action: 'delete' },
+  token: Token
+) {
+  return conceptRequest<{ ok: true }>(mode, token, { id, ...change });
 }
 
 export type TrainedConcept = {
