@@ -48,12 +48,12 @@ func TestConceptDecisionBoundary(t *testing.T) {
 
 func TestConceptRejectsUnrelatedModalities(t *testing.T) {
 	frames := []MomentHit{{Path: "unrelated"}, {Path: "match", TimeMS: 1000, StartMS: 1000, EndMS: 1000}}
-	visual := fuseMatches(frames, []MomentHit{{Path: "match", EndMS: 4000, ConceptScore: .8, Concept: "wave"}}, 10, true)
-	hits := fuseMatches(visual, []MomentHit{{Path: "unrelated", Transcript: "words", EndMS: 2000}, {Path: "match", Transcript: "hi", EndMS: 2000}}, 10, true)
+	visual := defaultFalloff.fuseMatches(frames, []MomentHit{{Path: "match", EndMS: 4000, ConceptScore: .8, Concept: "wave"}}, 10, true)
+	hits := defaultFalloff.fuseMatches(visual, []MomentHit{{Path: "unrelated", Transcript: "words", EndMS: 2000}, {Path: "match", Transcript: "hi", EndMS: 2000}}, 10, true)
 	if len(hits) != 1 || hits[0].ConceptScore != .8 || hits[0].Transcript != "hi" || hits[0].Path != "match" {
 		t.Fatal(hits)
 	}
-	if hits := fuseMatches(nil, frames, 5, true); len(hits) != 0 {
+	if hits := defaultFalloff.fuseMatches(nil, frames, 5, true); len(hits) != 0 {
 		t.Fatal("fallback bypassed classifier")
 	}
 }
@@ -180,7 +180,7 @@ func TestConceptEvidenceSurvivesCue(t *testing.T) {
 		if want.Temporal {
 			frame.ConceptScore = .6
 		}
-		hits := fuseMatches(fuseMatches([]MomentHit{frame}, []MomentHit{video}, 4, true), []MomentHit{cue}, 4, true)
+		hits := defaultFalloff.fuseMatches(defaultFalloff.fuseMatches([]MomentHit{frame}, []MomentHit{video}, 4, true), []MomentHit{cue}, 4, true)
 		if len(hits) != 1 || hits[0].TimeMS != 2000 || hits[0].MatchStartMS != want.MatchStartMS || hits[0].MatchEndMS != want.MatchEndMS || hits[0].MatchModel != want.MatchModel || hits[0].Temporal != want.Temporal || hits[0].LinearScore != want.LinearScore {
 			t.Fatal(hits)
 		}

@@ -53,7 +53,7 @@ const (
 // Use exactly the training feature extractor, including full precision,
 // normalization and bias. A failed decode leaves the linear decision intact.
 // The extra pool contains rejected windows with their signed margin in Score.
-func (m *learnedMotion) rescoreTemporal(ctx context.Context, hits, near []MomentHit, enc MomentEncoder, decode conceptDecoder) ([]MomentHit, error) {
+func (m *learnedMotion) rescoreTemporal(ctx context.Context, hits, near []MomentHit, enc MomentEncoder, decode conceptDecoder, width motionFalloff) ([]MomentHit, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -124,5 +124,5 @@ func (m *learnedMotion) rescoreTemporal(ctx context.Context, hits, near []Moment
 			}
 		}
 	}
-	return distinctMoments(out, len(out)), ctx.Err()
+	return width.rankMoments(out, len(out)), ctx.Err()
 }

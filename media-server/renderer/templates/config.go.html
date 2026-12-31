@@ -1316,6 +1316,29 @@
         <div id="tab-search" class="tab-content">
           <div class="config-sections">
             <div class="config-card config-card--cyan">
+              <div class="section-title">🎞️ Motion search</div>
+              <div class="field">
+                <label class="label" for="motion-falloff">Nearby match falloff (seconds)</label>
+                <div class="field-inline">
+                  <input type="range" id="motion-range" aria-label="Nearby match falloff in seconds"
+                    min="0" max="{{.MaxMotionFalloff}}" step="1" value="{{.MotionFalloffSeconds}}"
+                    style="flex:1; min-width:100px; accent-color:var(--accent-primary)" />
+                  <input id="motion-falloff" type="number" class="input" style="width:6em" required
+                    min="0" max="{{.MaxMotionFalloff}}" step="1" value="{{.MotionFalloffSeconds}}"
+                    aria-describedby="motion-hint motion-effect" />
+                  <button type="button" class="btn btn-secondary" id="motion-default"
+                    data-seconds="{{.DefaultMotionFalloff}}">Reset to {{.DefaultMotionFalloff}}s</button>
+                </div>
+                <small id="motion-hint" class="hint">
+                  Lower the rank of nearby matches in the same video. At this distance they regain full weight.
+                  Set to 0 to turn it off. Matches under two seconds apart stay grouped.
+                  Saved for this library and applied on the next search.
+                </small>
+                <output id="motion-effect" class="hint" for="motion-falloff motion-range"></output>
+              </div>
+            </div>
+
+            <div class="config-card config-card--cyan">
               <div class="section-title">🖼️ Visual Embedding</div>
               <div class="fields">
                 <div class="field">
@@ -2402,7 +2425,40 @@
           .catch((err) => alert('Request failed: ' + err.message));
       }
 
+      const motionFalloff = document.getElementById('motion-falloff');
+      const motionRange = document.getElementById('motion-range');
+      const motionDefault = document.getElementById('motion-default');
+      const motionEffect = document.getElementById('motion-effect');
+      function previewMotionFalloff() {
+        if (!motionFalloff.validity.valid) {
+          motionEffect.textContent = 'Enter whole seconds from 0 to ' + motionFalloff.max + '.';
+          return;
+        }
+        motionRange.value = motionFalloff.value;
+        const width = motionFalloff.valueAsNumber;
+        // Same Gaussian as motionFalloff.motionRank on the server.
+        motionEffect.textContent = width <= 2 ? 'No extra penalty.' :
+          'Ranking penalty at ' + [2, 4, 8, 12, 30].map((gap) => {
+            const percent = gap >= width ? 0 : 70 * Math.exp(-8 * (gap / width) ** 2);
+            return gap + 's ≈ ' + Math.round(percent) + '%';
+          }).join(' · ');
+      }
+      motionFalloff.addEventListener('input', previewMotionFalloff);
+      motionRange.addEventListener('input', () => {
+        motionFalloff.value = motionRange.value;
+        previewMotionFalloff();
+      });
+      motionDefault.addEventListener('click', () => {
+        motionFalloff.value = motionDefault.dataset.seconds;
+        previewMotionFalloff();
+      });
+      previewMotionFalloff();
+
       document.getElementById('save-btn').addEventListener('click', () => {
+        if (!motionFalloff.validity.valid) {
+          setStatus('Motion falloff must be a whole number from 0 to ' + motionFalloff.max + ' seconds.', 'error');
+          return;
+        }
         const dbPath = document.getElementById('db-path').value.trim();
         if (!dbPath) {
           setStatus('dbPath cannot be empty', 'error');
@@ -2431,6 +2487,8 @@
         }
         const payload = {
           dbPath,
+          motionFalloffSeconds: motionFalloff.value === motionFalloff.defaultValue
+            ? undefined : motionFalloff.valueAsNumber,
           port:
             parseInt(document.getElementById('server-port').value, 10) || 0,
           discordToken: document.getElementById('discord-token').value.trim(),
@@ -2565,6 +2623,9 @@
         })
           .then((r) => r.json())
           .then((res) => {
+            if (payload.motionFalloffSeconds !== undefined) {
+              motionFalloff.defaultValue = String(payload.motionFalloffSeconds);
+            }
             activeDbPathEl.textContent = res.activeDBPath || dbPath;
             if (res.logoutRequired) {
               setStatus(

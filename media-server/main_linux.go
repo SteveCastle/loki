@@ -1112,6 +1112,7 @@ func formatBytes(bytes int64) string {
 // -----------------------------------------------------------------------------
 
 type configTemplateData struct {
+	motionSearchConfig
 	Config                 appconfig.Config
 	TextCaptureLanguages   []string
 	ConfigPath             string
@@ -1125,6 +1126,7 @@ type configTemplateData struct {
 }
 
 type updateConfigRequest struct {
+	MotionFalloffSeconds *int    `json:"motionFalloffSeconds"`
 	DBPath               string  `json:"dbPath"`
 	Port                 int     `json:"port"`
 	DownloadPath         string  `json:"downloadPath"`
@@ -1323,6 +1325,7 @@ func configHandler(deps *Dependencies) http.HandlerFunc {
 			}
 			currentConfig = cfg
 			data := configTemplateData{
+				motionSearchConfig:     motionSearchConfig{media.MotionFalloffSeconds(deps.DB)},
 				Config:                 cfg,
 				TextCaptureLanguages:   appconfig.TextCaptureLanguages,
 				ConfigPath:             cfgPath,
@@ -1517,6 +1520,10 @@ func configHandler(deps *Dependencies) http.HandlerFunc {
 			if v := keepStoredIfRedacted(req.DiscordToken, newCfg.DiscordToken); v != "" {
 				newCfg.DiscordToken = v
 			}
+			falloffChanged, ok := saveMotionFalloff(w, deps.DB, req.MotionFalloffSeconds)
+			if !ok {
+				return
+			}
 			if req.Roots != nil {
 				// Recover S3 credentials for roots posted back with the
 				// "<redacted>" placeholder (both the config page and
@@ -1621,7 +1628,7 @@ func configHandler(deps *Dependencies) http.HandlerFunc {
 			tasks.ApplyHostLimits(deps.Queue, newCfg)
 
 			// Determine if any config field actually changed
-			changed := !reflect.DeepEqual(oldCfg, newCfg)
+			changed := falloffChanged || !reflect.DeepEqual(oldCfg, newCfg)
 
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{

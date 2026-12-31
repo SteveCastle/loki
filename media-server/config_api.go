@@ -5,11 +5,14 @@ package main
 // Untagged so every platform main registers it.
 
 import (
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/stevecastle/shrike/appconfig"
+	"github.com/stevecastle/shrike/media"
 )
 
 // redactedPlaceholder is what GET /api/config and the config page show in
@@ -107,6 +110,33 @@ func keepStoredIfRedacted(incoming, stored string) string {
 	return v
 }
 
+// This preference travels with the active database, like storage roots.
+// Keep it out of the installation-wide config.json.
+type motionSearchConfig struct {
+	MotionFalloffSeconds int `json:"motionFalloffSeconds"`
+}
+
+func (motionSearchConfig) DefaultMotionFalloff() int { return media.DefaultMotionFalloffSeconds }
+func (motionSearchConfig) MaxMotionFalloff() int     { return media.MaxMotionFalloffSeconds }
+
+func saveMotionFalloff(w http.ResponseWriter, db *sql.DB, seconds *int) (changed, ok bool) {
+	if seconds == nil {
+		return false, true
+	}
+	if *seconds < 0 || *seconds > media.MaxMotionFalloffSeconds {
+		http.Error(w, fmt.Sprintf("motion falloff must be between 0 and %d seconds", media.MaxMotionFalloffSeconds), http.StatusBadRequest)
+		return false, false
+	}
+	if *seconds == media.MotionFalloffSeconds(db) {
+		return false, true
+	}
+	if err := media.SetMotionFalloffSeconds(db, *seconds); err != nil {
+		http.Error(w, "failed to save motion falloff: "+err.Error(), http.StatusInternalServerError)
+		return false, false
+	}
+	return true, true
+}
+
 func configGetAPIHandler(deps *Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -119,6 +149,9 @@ func configGetAPIHandler(deps *Dependencies) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(redactConfig(cfg))
+		_ = json.NewEncoder(w).Encode(struct {
+			appconfig.Config
+			motionSearchConfig
+		}{redactConfig(cfg), motionSearchConfig{media.MotionFalloffSeconds(deps.DB)}})
 	}
 }

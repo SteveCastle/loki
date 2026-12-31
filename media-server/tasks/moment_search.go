@@ -28,6 +28,7 @@ type MomentQuery struct {
 	learned           *learnedMotion
 	photo             *learnedMotion
 	temporalPool      *momentHeap
+	falloff           motionFalloff
 }
 
 type MomentHit struct {
@@ -337,8 +338,10 @@ func topMoments(ctx context.Context, db *sql.DB, model string, motion bool, quer
 		return nil, fmt.Errorf("incompatible %s video index, rebuild it with Video Embedding", model)
 	}
 	push()
-	return distinctMoments(h, q.Limit), nil
+	return q.falloff.rankMoments(h, q.Limit), nil
 }
+
+const momentSpacingMS = 2000
 
 func distinctMoments(h []MomentHit, limit int) []MomentHit {
 	sort.Slice(h, func(i, j int) bool { return betterMoment(h[i], h[j]) })
@@ -350,10 +353,10 @@ func distinctMoments(h []MomentHit, limit int) []MomentHit {
 	used := map[key]int64{}
 	out := h[:0]
 	for _, hit := range h {
-		bin := hit.TimeMS / 2000
+		bin := hit.TimeMS / momentSpacingMS
 		near := false
 		for i := bin - 1; i <= bin+1; i++ {
-			if t, ok := used[key{hit.Path, i}]; ok && absMillis(t-hit.TimeMS) < 2000 {
+			if t, ok := used[key{hit.Path, i}]; ok && absMillis(t-hit.TimeMS) < momentSpacingMS {
 				near = true
 				break
 			}
@@ -380,11 +383,7 @@ func absMillis(t int64) int64 {
 // unrelated model spaces. Fuse frames with clips first, then fuse that
 // visual ranking with speech. A cue must contain the visual timestamp on
 // the same path. Use its start so playback includes the whole phrase.
-func fuseMoments(frames, clips []MomentHit, limit int) []MomentHit {
-	return fuseMatches(frames, clips, limit, false)
-}
-
-func fuseMatches(frames, clips []MomentHit, limit int, requireConcept bool) []MomentHit {
+func (width motionFalloff) fuseMatches(frames, clips []MomentHit, limit int, requireConcept bool) []MomentHit {
 	if len(frames) == 0 {
 		return acceptedMatches(clips, requireConcept)
 	}
@@ -447,7 +446,7 @@ func fuseMatches(frames, clips []MomentHit, limit int, requireConcept bool) []Mo
 			out[best].StartMS, out[best].EndMS = c.StartMS, c.EndMS
 		}
 	}
-	return distinctMoments(acceptedMatches(out, requireConcept), limit)
+	return width.rankMoments(acceptedMatches(out, requireConcept), limit)
 }
 
 // With a named classifier, frame and speech evidence may boost a matching
@@ -547,6 +546,10 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery, every
 	}
 	if q.Limit < 1 || len(q.Terms) == 0 {
 		return nil, errors.New("empty video search")
+	}
+	if q.Scope != "frames" && q.Scope != "transcript" {
+		// One library setting snapshot for the scan, refinement and fusion.
+		q.falloff = motionFalloff(media.MotionFalloffSeconds(db)) * 1000
 	}
 	q.learned = q.learnedMotion()
 	exactMotion := q.learned != nil && len(q.learned.remaining) == 0
@@ -657,8 +660,11 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery, every
 			return nil, err
 		}
 		if q.Refine && enc != nil && !optionalMotion {
+			if motion {
+				restoreMotionScores(hits)
+			}
 			refineMoments(ctx, hits, enc, v, motion, q.photo)
-			hits = distinctMoments(hits, q.Limit)
+			hits = q.falloff.rankMoments(hits, q.Limit)
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -709,6 +715,6 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery, every
 		return frames, nil
 	}
 	required := q.learned != nil && len(q.learned.required) > 0 || q.photo != nil && len(q.photo.required) > 0
-	visual := fuseMatches(frames, clips, q.Limit, required)
-	return fuseMatches(visual, cues, q.Limit, required), nil
+	visual := q.falloff.fuseMatches(frames, clips, q.Limit, required)
+	return q.falloff.fuseMatches(visual, cues, q.Limit, required), nil
 }

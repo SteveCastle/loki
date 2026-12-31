@@ -237,7 +237,8 @@ func (m *learnedMotion) exactSearch(ctx context.Context, db *sql.DB, q MomentQue
 		enc, err := NewMomentEncoder(ctx, MomentMotionModel, false)
 		if err == nil {
 			defer enc.Close()
-			hits, err = m.rescoreTemporal(ctx, hits, distinctMoments(near, temporalMisses), enc, DecodeMoments)
+			restoreMotionScores(hits)
+			hits, err = m.rescoreTemporal(ctx, hits, distinctMoments(near, temporalMisses), enc, DecodeMoments, q.falloff)
 			if err != nil {
 				return nil, err
 			}

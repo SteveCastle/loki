@@ -182,7 +182,7 @@ func TestTemporalConceptRerank(t *testing.T) {
 		}
 		return decode(ctx, path, start, span, fps, visit)
 	}
-	got, err := m.rescoreTemporal(t.Context(), hits, near, enc, rescued)
+	got, err := m.rescoreTemporal(t.Context(), hits, near, enc, rescued, defaultFalloff)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,16 +214,16 @@ func TestTemporalConceptFallbackAndCancellation(t *testing.T) {
 	w := make([]float32, 4096)
 	w[0] = 1
 	m := learnedMotion{temporal: conceptHead{Weights: w, Method: "logistic"}}
-	if got, err := m.rescoreTemporal(t.Context(), hits, nil, nil, nil); err != nil || !slices.Equal(got, hits) {
+	if got, err := m.rescoreTemporal(t.Context(), hits, nil, nil, nil, defaultFalloff); err != nil || !slices.Equal(got, hits) {
 		t.Fatal(got, err)
 	}
 	m.temporal.Weights = w[:1024]
-	if _, err := m.rescoreTemporal(t.Context(), hits, nil, nil, nil); err == nil {
+	if _, err := m.rescoreTemporal(t.Context(), hits, nil, nil, nil, defaultFalloff); err == nil {
 		t.Fatal("accepted linear weights")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := m.rescoreTemporal(ctx, hits, nil, nil, nil); !errors.Is(err, context.Canceled) {
+	if _, err := m.rescoreTemporal(ctx, hits, nil, nil, nil, defaultFalloff); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }

@@ -4,8 +4,35 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
+
+const (
+	DefaultMotionFalloffSeconds = 18
+	MaxMotionFalloffSeconds     = 120
+	motionFalloffKey            = "motion_falloff_seconds"
+)
+
+// Zero explicitly disables soft suppression. Missing or invalid settings
+// use the default so old libraries can search without a migration.
+func MotionFalloffSeconds(db *sql.DB) int {
+	if db != nil {
+		if raw, ok, err := GetLibrarySetting(db, motionFalloffKey); err == nil && ok {
+			if n, err := strconv.Atoi(raw); err == nil && n >= 0 && n <= MaxMotionFalloffSeconds {
+				return n
+			}
+		}
+	}
+	return DefaultMotionFalloffSeconds
+}
+
+func SetMotionFalloffSeconds(db *sql.DB, n int) error {
+	if n < 0 || n > MaxMotionFalloffSeconds {
+		return fmt.Errorf("motion falloff must be between 0 and %d seconds", MaxMotionFalloffSeconds)
+	}
+	return SetLibrarySetting(db, motionFalloffKey, strconv.Itoa(n))
+}
 
 // library_settings holds settings that belong to a library rather than to the
 // server install (storage roots: the media paths in a library only make sense
