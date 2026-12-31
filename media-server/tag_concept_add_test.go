@@ -4,12 +4,98 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stevecastle/shrike/jobqueue"
 	"github.com/stevecastle/shrike/media"
 	"github.com/stevecastle/shrike/tasks"
 )
+
+func TestConceptFeedbackDuringTraining(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(map[bool]string{false: "published", true: "failed"}[fail], func(t *testing.T) {
+			d := conceptTestLibrary(t, t.TempDir())
+			q, ctx := d.Queue, t.Context()
+			sel := tasks.ConceptSelection{Label: "parrot", Phrase: "bright plumage", All: true, Negatives: []tasks.ConceptSample{{Path: "private-night.png", Tag: "owl"}}}
+			first, err := tasks.QueueTagConcept(ctx, q, "photo", sel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current, err := q.ClaimJob()
+			if err != nil || current == nil || current.ID != first.JobID {
+				t.Fatal(current, err)
+			}
+			list, err := tasks.ListTrainedTagConcepts(ctx, q, "photo")
+			if err != nil || len(list) != 1 || !list[0].Busy {
+				t.Fatal("initial fit unavailable", list, err)
+			}
+			add := func(positive bool, path string) tasks.TagConcept {
+				t.Helper()
+				result, err := tasks.AddConceptExamples(ctx, q, "photo", "parrot", positive, []tasks.ConceptSample{{Path: path}})
+				if err != nil || !result.Batched || result.RunningJobID != first.JobID || result.JobID == first.JobID {
+					t.Fatal(result, err)
+				}
+				return result
+			}
+			next := add(false, "private-blue.webp")
+			if add(true, "private-blue.webp").JobID != next.JobID || add(false, "private-red.jpg").JobID != next.JobID || len(q.GetJobs()) != 2 {
+				t.Fatal("expected one coalesced follow-up")
+			}
+			if j, _ := q.ClaimJob(); j != nil {
+				t.Fatal("overlapping training jobs")
+			}
+			if fail {
+				if err := q.ErrorJob(first.JobID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				task, _ := tasks.GetTask(current.Command)
+				if err := task.Fn(current, q, nil); err != nil {
+					t.Fatal(err)
+				}
+				_, logs, _ := q.JobSnapshot(first.JobID, 50)
+				if !strings.Contains(strings.Join(logs, " "), "Validated 2 positive and 1 negative") {
+					t.Fatal("running input changed", logs)
+				}
+			}
+			runConceptJob(t, q, next.JobID, jobqueue.StateCompleted)
+			status, err := tasks.TagConceptStatus(ctx, q, "photo", "parrot")
+			if err != nil || status.RunningJobID != "" || status.JobID != next.JobID || !strings.Contains(strings.Join(status.Logs, " "), "Validated 1 positive and 2 negative") {
+				t.Fatal("wrong final batch", status, err)
+			}
+		})
+	}
+}
+
+func TestConcurrentConceptFeedback(t *testing.T) {
+	d := conceptTestLibrary(t, t.TempDir())
+	ctx, q := t.Context(), d.Queue
+	sel := tasks.ConceptSelection{Label: "parrot", Phrase: "bright plumage", All: true, Negatives: []tasks.ConceptSample{{Path: "private-night.png", Tag: "owl"}}}
+	first, err := tasks.QueueTagConcept(ctx, q, "photo", sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.DB.Exec("INSERT INTO media(path) VALUES('one.png'),('two.png'),('three.png')"); err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan error, 3)
+	for _, path := range []string{"one.png", "two.png", "three.png"} {
+		go func() {
+			_, err := tasks.AddConceptExamples(ctx, q, "photo", "parrot", true, []tasks.ConceptSample{{Path: path}})
+			results <- err
+		}()
+	}
+	for range 3 {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	status, err := tasks.TagConceptStatus(ctx, q, "photo", "parrot")
+	if err != nil || status.JobID != first.JobID || len(q.GetJobs()) != 1 || len(status.Selection.Positives) != 3 {
+		t.Fatal("concurrent additions lost or queued more than once", status, err)
+	}
+}
 
 func TestTagConceptPalette(t *testing.T) {
 	root := t.TempDir()
@@ -90,7 +176,11 @@ func TestTagConceptPalette(t *testing.T) {
 	if !list(handler, "photo")[0].Busy {
 		t.Fatal("queued concept not busy")
 	}
-	add("parrot", false, 400, "new.png")
+	changed := add("parrot", false, 202, "new.png")
+	restored := add("parrot", true, 202, "new.png")
+	if !changed.Batched || !restored.Batched || changed.JobID != added.JobID || restored.JobID != added.JobID || len(changed.Selection.Negatives) != 2 || len(restored.Selection.Negatives) != 1 {
+		t.Fatal("pending corrections should share one job and the last label should win")
+	}
 	runConceptJob(t, d.Queue, added.JobID, jobqueue.StateCompleted)
 	// An unrelated, untagged photo is now searchable without assigning any tag.
 	hits, err := tasks.SearchByText(t.Context(), d.DB, selection.Phrase, 10, nil)

@@ -83,7 +83,11 @@ function TrainingReport({ job, phrase }: { job: TagConcept; phrase: string }) {
             max={total || 1}
             value={total ? done : undefined}
           />
-          <p>You can close this window and follow training in Jobs.</p>
+          <p>
+            {job.runningJobId
+              ? 'Training is in progress. New examples are queued together for the next run.'
+              : 'You can close this window and follow training in Jobs.'}
+          </p>
         </>
       )}
       {job.state === 'completed' && (

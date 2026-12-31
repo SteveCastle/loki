@@ -2,19 +2,31 @@ import { mediaServerBase } from '../platform';
 import { subscribeStream } from '../stream-bus';
 import { isActiveJobState, type PathJob } from '../job-status';
 
+// APPLY_QUERY_STATE replaces the query object. An earlier refresh would
+// invalidate the follow-up's guard, so follow only the latest batch.
+const bySearch = new WeakMap<object, { id: string; stop: () => void }>();
+
 // Outlives the palette. Events are fast, and a small status request covers
 // jobs that completed before we subscribed and gaps in the shared SSE stream.
 export function followConceptJob(
   jobId: string,
   token: string,
   stillCurrent: () => boolean,
-  onComplete: () => void
+  onComplete: () => void,
+  search?: object
 ) {
+  if (search) {
+    const previous = bySearch.get(search);
+    if (previous?.id === jobId) return previous.stop;
+    previous?.stop();
+  }
   let stopped = false;
   let timer: number;
   let failures = 0;
   const stop = () => {
+    if (stopped) return;
     stopped = true;
+    if (search) bySearch.delete(search);
     window.clearTimeout(timer);
     unsubscribe();
   };
@@ -52,5 +64,6 @@ export function followConceptJob(
     if (!stopped) timer = window.setTimeout(poll, 10000);
   }
   timer = window.setTimeout(poll, 1200);
+  if (search) bySearch.set(search, { id: jobId, stop });
   return stop;
 }

@@ -90,9 +90,6 @@ func (s scriptConcept) add(ctx context.Context, q *jobqueue.Queue, positive bool
 	if err != nil {
 		return TagConcept{}, err
 	}
-	if conceptBusy(old) {
-		return TagConcept{}, errors.New("this concept is already queued or training")
-	}
 	sel := ConceptSelection{Label: s.label(old), Phrase: s.phrase, Temporal: s.temporal}
 	if old.Selection != nil {
 		sel.All = old.Selection.All
@@ -103,7 +100,7 @@ func (s scriptConcept) add(ctx context.Context, q *jobqueue.Queue, positive bool
 		return TagConcept{}, err
 	}
 	if sel.Label != s.phrase {
-		return s.queueLinked(ctx, q, sel, old.JobID)
+		return s.queueLinked(ctx, q, sel, old.JobID, true)
 	}
 	// A phrase may also be a real tag. Script feedback never depends on
 	// a matching assignment or on the contents of that tag.
@@ -111,10 +108,10 @@ func (s scriptConcept) add(ctx context.Context, q *jobqueue.Queue, positive bool
 		sel.Positives[i].Manual = true
 		sel.Positives[i].Tag = ""
 	}
-	return s.files.enqueue(q, "video", sel, old.JobID, 0, true)
+	return s.files.enqueue(q, "video", sel, old.JobID, 0, true, true)
 }
 
-func (s scriptConcept) queueLinked(ctx context.Context, q *jobqueue.Queue, sel ConceptSelection, expectedID string) (TagConcept, error) {
+func (s scriptConcept) queueLinked(ctx context.Context, q *jobqueue.Queue, sel ConceptSelection, expectedID string, feedback bool) (TagConcept, error) {
 	if sel.Phrase != s.phrase || sel.Temporal != s.temporal {
 		return TagConcept{}, errors.New("keep the linked concept's original phrase and motion setting")
 	}
@@ -127,7 +124,7 @@ func (s scriptConcept) queueLinked(ctx context.Context, q *jobqueue.Queue, sel C
 	if !sel.All && len(sel.Positives)+len(neg) == 0 {
 		return TagConcept{}, errors.New("select at least one additional example")
 	}
-	return s.files.enqueue(q, "video", sel, expectedID, before-len(neg), true)
+	return s.files.enqueue(q, "video", sel, expectedID, before-len(neg), true, feedback)
 }
 
 func (s scriptConcept) readExamples() ([]conceptExample, string, string, error) {

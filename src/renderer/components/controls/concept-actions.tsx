@@ -120,7 +120,7 @@ export default function ConceptActions({ authToken, samples, onClose }: Props) {
           : ' photos');
 
   const add = async (positive: boolean) => {
-    if (!selected || selected.busy || busy) return;
+    if (!selected || busy) return;
     const { query, contextPalette } = libraryService.getSnapshot().context;
     setPending(positive);
     setError('');
@@ -143,9 +143,13 @@ export default function ConceptActions({ authToken, samples, onClose }: Props) {
       const refresh =
         !!result.jobId && query.predicates.some(isMomentSource) && sameSearch();
       if (result.jobId && refresh) {
-        followConceptJob(result.jobId, authToken, sameSearch, () => {
-          libraryService.send({ type: 'APPLY_QUERY_STATE', data: query });
-        });
+        followConceptJob(
+          result.jobId,
+          authToken,
+          sameSearch,
+          () => libraryService.send({ type: 'APPLY_QUERY_STATE', data: query }),
+          query
+        );
       }
       client.invalidateQueries(key);
       client.invalidateQueries(['tag-concept', mode, selected.label]);
@@ -153,7 +157,9 @@ export default function ConceptActions({ authToken, samples, onClose }: Props) {
         type: 'ADD_TOAST',
         data: {
           type: 'success',
-          title: `Retraining “${selected.phrase}”`,
+          title: result.batched
+            ? `Queued feedback for “${selected.phrase}”`
+            : `Retraining “${selected.phrase}”`,
           message: `${description} added as ${
             positive ? 'positive' : 'negative'
           }.${
@@ -244,7 +250,7 @@ export default function ConceptActions({ authToken, samples, onClose }: Props) {
               <button
                 type="button"
                 key={String(positive)}
-                disabled={!selected || selected.busy || busy}
+                disabled={!selected || busy}
                 onClick={() => add(positive)}
               >
                 {pending === positive
@@ -258,7 +264,7 @@ export default function ConceptActions({ authToken, samples, onClose }: Props) {
           <span>
             {mixed && description + ' · '}
             {selected?.busy
-              ? 'Training in progress. Follow it in Jobs.'
+              ? 'Keep labeling. New examples will train together in the next run.'
               : 'Selecting a class starts retraining.'}
           </span>
         </>

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/stevecastle/shrike/jobqueue"
 	"github.com/stevecastle/shrike/media"
@@ -20,10 +21,12 @@ type TrainedTagConcept struct {
 	Temporal bool   `json:"temporal"`
 }
 
-func conceptBusy(s TagConcept) bool { return s.State != nil && !s.State.IsTerminal() }
+func conceptBusy(s TagConcept) bool {
+	return s.running != nil || s.State != nil && !s.State.IsTerminal()
+}
 
-// Only offer models with editable local examples, either a tag selection
-// belonging to this library or a feature archive from the standalone trainer.
+// Offer editable local selections, including first fits that haven't
+// published a model yet, and feature archives from the standalone trainer.
 func ListTrainedTagConcepts(ctx context.Context, q *jobqueue.Queue, mode string) ([]TrainedTagConcept, error) {
 	if mode != "photo" && mode != "video" {
 		return nil, errors.New("choose photo or video")
@@ -73,6 +76,23 @@ func ListTrainedTagConcepts(ctx context.Context, q *jobqueue.Queue, mode string)
 			result = append(result, TrainedTagConcept{sel.Label, sel.Phrase, conceptBusy(saved), sel.Temporal})
 		}
 	}
+	for _, job := range q.ActiveJobsForCommand(tagConceptCommand) {
+		if len(job.Arguments) != 2 || job.Arguments[0] != mode {
+			continue
+		}
+		label := job.OriginalInput
+		if slices.ContainsFunc(result, func(c TrainedTagConcept) bool { return c.Label == label }) {
+			continue
+		}
+		files, err := tagConceptFiles(ctx, q.Db, mode, label)
+		if err != nil {
+			return nil, err
+		}
+		status, err := files.read(q)
+		if err == nil && status.Selection != nil && status.Selection.Label == label && (status.JobID == job.ID || status.RunningJobID == job.ID) {
+			result = append(result, TrainedTagConcept{label, status.Selection.Phrase, true, status.Selection.Temporal})
+		}
+	}
 	for _, script := range scripts {
 		// Older clients identify a selection by its label. Never make two
 		// entries address the same target.
@@ -86,9 +106,13 @@ func ListTrainedTagConcepts(ctx context.Context, q *jobqueue.Queue, mode string)
 	return result, nil
 }
 
-// Merge outside the publication lock. The saved job ID is a revision token,
-// checked under the lock before writing so concurrent additions cannot vanish.
+// Several feedback requests can now share a job ID. Serialize their
+// read/merge/write cycles without holding up publication or training.
+var feedbackWrites sync.Mutex
+
 func AddConceptExamples(ctx context.Context, q *jobqueue.Queue, mode, label string, positive bool, items []ConceptSample) (TagConcept, error) {
+	feedbackWrites.Lock()
+	defer feedbackWrites.Unlock()
 	var empty TagConcept
 	if len(items) == 0 {
 		return empty, errors.New("select at least one example")
@@ -101,11 +125,10 @@ func AddConceptExamples(ctx context.Context, q *jobqueue.Queue, mode, label stri
 	if err != nil {
 		return empty, err
 	}
-	if conceptBusy(saved) {
-		return empty, errors.New("this concept is already queued or training")
-	}
 	sel := saved.Selection
-	if sel == nil || saved.JobID == "" || sel.Label != label || !slices.ContainsFunc(loadConcepts(conceptDirectory(mode), mode), func(m videoConcept) bool { return m.file == files.model && m.Concept == sel.Phrase }) {
+	if sel == nil || saved.JobID == "" || sel.Label != label || (!conceptBusy(saved) && !slices.ContainsFunc(loadConcepts(conceptDirectory(mode), mode), func(m videoConcept) bool {
+		return m.file == files.model && m.Concept == sel.Phrase
+	})) {
 		if mode == "video" {
 			source, err := findScriptConcept(ctx, q, label)
 			if err != nil {

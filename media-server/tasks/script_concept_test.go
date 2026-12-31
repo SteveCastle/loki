@@ -97,6 +97,13 @@ func TestScriptConceptPalette(t *testing.T) {
 	if err != nil || queued.JobID == "" || !list()[0].Busy {
 		t.Fatal(queued, err)
 	}
+	for _, positive := range []bool{true, false} {
+		edit, err := AddConceptExamples(ctx, q, "video", phrase, positive, []ConceptSample{sample})
+		if err != nil || !edit.Batched || edit.JobID != queued.JobID || (len(edit.Selection.Positives) == 1) != positive {
+			t.Fatal("script edits should share one pending job", edit, err)
+		}
+		queued = edit
+	}
 	j, err := q.ClaimJob()
 	if err != nil || j == nil || j.ID != queued.JobID {
 		t.Fatal(j, err)

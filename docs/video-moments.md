@@ -54,7 +54,9 @@ The server recognizes whole words regardless of capitalization and prefers the l
 
 When a concept has positive and negative training examples, the server uses the trainer's zero decision boundary. A clip must pass each requested positive classifier. Other words, frames and speech can change the ranking among those matches. Whole-file thumbnails cannot substitute for a missing motion match. The badge shows the deciding classifier’s score on a 0–100 scale with a cutoff of 50. The tooltip identifies temporal decisions and shows the original linear score. It is an uncalibrated model score. A prototype trained on positives alone has no learned boundary and only provides a ranking.
 
-Use the context palette to mark a result as a positive or negative example. A compatible Photo frame contributes its indexed image vector, including at time zero. A motion result contributes its original clip interval. Refinement and speech can change where playback starts without changing the sample. If the original sample has disappeared, refresh the search and choose a current example. Successful feedback retrains the concept and refreshes the active search.
+Use the context palette to mark a result as a positive or negative example. A compatible Photo frame contributes its indexed image vector, including at time zero. A motion result contributes its original clip interval. Refinement and speech can change where playback starts without changing the sample. If the original sample has disappeared, refresh the search and choose a current example.
+
+You can keep labeling while a concept trains. The current run keeps its original examples. The server combines new labels into one pending job per concept, including corrections made before that job starts. Your latest choice for each example wins. You can close the app after the server accepts the feedback. If you leave the same search open, it refreshes when the latest batch succeeds.
 
 Publication takes effect on the next search. The base encoder stays frozen. Models belong to the server account and are available across its libraries. Remove a published JSON file to disable that concept.
 

@@ -203,6 +203,27 @@ it('can use an unclassified frame for ordinary video feedback', async () => {
   update('completed');
 });
 
+it('accepts feedback during training and refreshes once for the latest batch', async () => {
+  setup();
+  const concept = await screen.findByLabelText('Concept');
+  fireEvent.change(concept, { target: { value: 'Head' } });
+  screen.getByText(/Keep labeling/);
+  for (const [i, name] of [/Positive/, /Negative/, /Positive/].entries()) {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ jobId: i ? 'next' : 'running', batched: !!i }),
+    });
+    fireEvent.click(screen.getByRole('button', { name }));
+    await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(i + 1));
+  }
+  expect(mockOff).toHaveBeenCalledTimes(1);
+  update('completed', 'running');
+  expect(searches()).toHaveLength(0);
+  update('completed', 'next');
+  expect(searches()).toHaveLength(1);
+  expect(mockOff).toHaveBeenCalledTimes(2);
+});
+
 it.each(['cancelled', 'error', 'changed search'])(
   'leaves existing results alone after %s',
   async (reason) => {
@@ -214,7 +235,7 @@ it.each(['cancelled', 'error', 'changed search'])(
     expect(
       (screen.getByRole('button', { name: /Positive/ }) as HTMLButtonElement)
         .disabled
-    ).toBe(true);
+    ).toBe(false);
     fireEvent.change(input, { target: { value: 'Wave' } });
     fireEvent.click(screen.getByRole('button', { name: /Positive/ }));
     await waitFor(() => expect(mockClose).toHaveBeenCalled());

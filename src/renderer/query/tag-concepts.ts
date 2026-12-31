@@ -41,6 +41,9 @@ export type TagConcept = {
   baseExamples?: boolean;
   trainedAt?: string;
   jobId?: string;
+  /** Feedback joined a pending batch, possibly behind a running fit. */
+  batched?: boolean;
+  runningJobId?: string;
   state?: string;
   error?: string;
   logs?: string[];

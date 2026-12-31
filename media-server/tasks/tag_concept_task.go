@@ -27,7 +27,11 @@ const tagConceptCommand = "train-tag-concept"
 var conceptWrites sync.Mutex
 
 type TagConcept struct {
-	Selection    *ConceptSelection  `json:"selection,omitempty"`
+	Selection    *ConceptSelection `json:"selection,omitempty"`
+	Batched      bool              `json:"batched,omitempty"`
+	RunningJobID string            `json:"runningJobId,omitempty"`
+	running      *conceptRevision
+	hasPrevious  bool
 	BaseExamples bool               `json:"baseExamples,omitempty"`
 	TrainedAt    string             `json:"trainedAt,omitempty"`
 	JobID        string             `json:"jobId,omitempty"`
@@ -36,6 +40,19 @@ type TagConcept struct {
 	Logs         []string           `json:"logs,omitempty"`
 	Done         int                `json:"done,omitempty"`
 	Total        int                `json:"total,omitempty"`
+}
+
+// Keep the latest editable selection at the original location. When a
+// follow-up is reserved, also retain the claimed worker's immutable input
+// until the next worker starts. Both revisions survive a server restart.
+type conceptRevision struct {
+	Selection *ConceptSelection `json:"selection"`
+	JobID     string            `json:"jobId"`
+}
+
+type conceptRecord struct {
+	conceptRevision
+	Running *conceptRevision `json:"running,omitempty"`
 }
 
 type conceptFiles struct{ selection, model string }
@@ -72,8 +89,16 @@ func (files conceptFiles) read(q *jobqueue.Queue) (TagConcept, error) {
 	if err != nil {
 		return status, err
 	}
-	if err = json.Unmarshal(b, &status); err != nil {
+	var record conceptRecord
+	if err = json.Unmarshal(b, &record); err != nil {
 		return status, err
+	}
+	status.JobID, status.Selection = record.JobID, record.Selection
+	if prev := record.Running; prev != nil && prev.Selection != nil {
+		status.hasPrevious = true
+		if j, _, ok := q.JobSnapshot(prev.JobID, 0); ok && !j.State.IsTerminal() {
+			status.running, status.RunningJobID = prev, prev.JobID
+		}
 	}
 	if status.Selection == nil {
 		return status, errors.New("missing saved selection")
@@ -159,7 +184,7 @@ func QueueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel Co
 			if err != nil {
 				return TagConcept{}, err
 			}
-			return source.queueLinked(ctx, q, sel, status.JobID)
+			return source.queueLinked(ctx, q, sel, status.JobID, false)
 		}
 	}
 	return queueTagConcept(ctx, q, mode, sel, "")
@@ -200,10 +225,27 @@ func queueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel Co
 	if len(sel.Negatives) == 0 {
 		return empty, errors.New(needNewNegatives)
 	}
-	return files.enqueue(q, mode, sel, expectedID, before-len(sel.Negatives), false)
+	return files.enqueue(q, mode, sel, expectedID, before-len(sel.Negatives), false, expectedID != "")
 }
 
-func (files conceptFiles) enqueue(q *jobqueue.Queue, mode string, sel ConceptSelection, expectedID string, skipped int, script bool) (TagConcept, error) {
+func (files conceptFiles) store(rev conceptRevision, running *conceptRevision) error {
+	b, err := json.Marshal(rev)
+	if err != nil {
+		return err
+	}
+	if len(b) > 16<<20 {
+		return errors.New("selection exceeds 16 MiB")
+	}
+	if running != nil {
+		b, err = json.Marshal(conceptRecord{rev, running})
+		if err != nil {
+			return err
+		}
+	}
+	return saveConceptFile(files.selection, b)
+}
+
+func (files conceptFiles) enqueue(q *jobqueue.Queue, mode string, sel ConceptSelection, expectedID string, skipped int, script, feedback bool) (TagConcept, error) {
 	var empty TagConcept
 	conceptWrites.Lock()
 	defer conceptWrites.Unlock()
@@ -211,7 +253,7 @@ func (files conceptFiles) enqueue(q *jobqueue.Queue, mode string, sel ConceptSel
 	if err != nil {
 		return empty, err
 	}
-	if conceptBusy(old) {
+	if conceptBusy(old) && !feedback {
 		return empty, errors.New("this concept is already queued or training")
 	}
 	if (script || expectedID != "") && old.JobID != expectedID {
@@ -223,35 +265,44 @@ func (files conceptFiles) enqueue(q *jobqueue.Queue, mode string, sel ConceptSel
 	if err = files.checkPhrase(mode, sel.Phrase); err != nil {
 		return empty, err
 	}
-	id := uuid.NewString()
-	next := TagConcept{Selection: &sel, JobID: id}
-	b, err := json.Marshal(next)
-	if err != nil {
-		return empty, err
-	}
-	if len(b) > 16<<20 {
-		return empty, errors.New("selection exceeds 16 MiB")
-	}
-	if err = saveConceptFile(files.selection, b); err != nil {
-		return empty, err
-	}
-	args := []string{mode, id}
-	if script {
-		args = append(args, "script")
-	}
-	if _, err = q.AddJob(id, tagConceptCommand, args, sel.Label, nil); err != nil {
-		if old.Selection == nil {
-			_ = os.Remove(files.selection)
-		} else {
-			previous, _ := json.Marshal(TagConcept{Selection: old.Selection, JobID: old.JobID})
-			err = errors.Join(err, saveConceptFile(files.selection, previous))
+	// The embedding bucket runs one job at a time. Queue a normal job
+	// without a success dependency so a failed fit cannot strand feedback.
+	prior := conceptRevision{old.Selection, old.JobID}
+	running := old.running
+	reuse := old.State != nil && (*old.State == jobqueue.StatePending || *old.State == jobqueue.StatePaused)
+	id := old.JobID
+	if !reuse {
+		id = uuid.NewString()
+		if old.State != nil && *old.State == jobqueue.StateInProgress {
+			running = &prior
 		}
+	}
+	if err = files.store(conceptRevision{&sel, id}, running); err != nil {
 		return empty, err
+	}
+	if !reuse {
+		args := []string{mode, id}
+		if script {
+			args = append(args, "script")
+		}
+		if _, err = q.AddJob(id, tagConceptCommand, args, sel.Label, nil); err != nil {
+			if old.Selection == nil {
+				_ = os.Remove(files.selection)
+			} else {
+				err = errors.Join(err, files.store(prior, old.running))
+			}
+			return empty, err
+		}
+	}
+	if reuse || running != nil {
+		_ = q.PushJobStdout(id, "Feedback saved. This run will include all edits received before training starts.")
 	}
 	if skipped > 0 {
 		_ = q.PushJobStdout(id, fmt.Sprintf("Skipped %d non-matches whose source now has the target tag.", skipped))
 	}
-	return files.read(q)
+	result, err := files.read(q)
+	result.Batched = reuse || running != nil
+	return result, err
 }
 
 func trainTagConceptTask(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mutex) error {
@@ -274,6 +325,29 @@ func trainTagConceptTask(j *jobqueue.Job, q *jobqueue.Queue, _ *sync.Mutex) erro
 	return q.CompleteJob(j.ID)
 }
 
+// ClaimJob can race a pending edit. Take the input under the same lock as
+// enqueue, then release it before doing any decoding or fitting.
+func (files conceptFiles) trainingSelection(q *jobqueue.Queue, revision string) (*ConceptSelection, error) {
+	conceptWrites.Lock()
+	defer conceptWrites.Unlock()
+	status, err := files.read(q)
+	if err != nil {
+		return nil, err
+	}
+	if prev := status.running; prev != nil && prev.JobID == revision {
+		return prev.Selection, nil
+	}
+	if status.Selection == nil || status.JobID != revision {
+		return nil, errors.New("this selection was replaced. Retrain from Edit Tag")
+	}
+	if status.hasPrevious {
+		if err := files.store(conceptRevision{status.Selection, revision}, nil); err != nil {
+			return nil, err
+		}
+	}
+	return status.Selection, nil
+}
+
 func runTagConcept(ctx context.Context, j *jobqueue.Job, q *jobqueue.Queue, log func(string)) error {
 	script := len(j.Arguments) == 3 && j.Arguments[0] == "video" && j.Arguments[2] == "script"
 	if len(j.Arguments) != 2 && !script {
@@ -292,14 +366,10 @@ func runTagConcept(ctx context.Context, j *jobqueue.Job, q *jobqueue.Queue, log 
 	if err != nil {
 		return err
 	}
-	status, err := files.read(q)
+	sel, err := files.trainingSelection(q, revision)
 	if err != nil {
 		return err
 	}
-	if status.Selection == nil || status.JobID != revision {
-		return errors.New("this selection was replaced. Retrain from Edit Tag")
-	}
-	sel := status.Selection
 	var base []conceptExample
 	var origin, previous string
 	if script {
@@ -362,7 +432,7 @@ func runTagConcept(ctx context.Context, j *jobqueue.Job, q *jobqueue.Queue, log 
 	if err != nil {
 		return err
 	}
-	if current.JobID != revision {
+	if current.JobID != revision && current.RunningJobID != revision {
 		return errors.New("selection changed during training")
 	}
 	if err = files.checkPhrase(mode, sel.Phrase); err != nil {

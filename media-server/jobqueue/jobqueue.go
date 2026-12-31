@@ -1382,6 +1382,22 @@ func (q *Queue) CompleteJob(id string) error {
 	return nil
 }
 
+// ActiveJobsForCommand avoids copying the entire job history on each
+// refresh of a picker that only needs outstanding jobs for one task.
+func (q *Queue) ActiveJobsForCommand(command string) []Job {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var jobs []Job
+	for _, job := range q.Jobs {
+		if job.Command == command && !job.State.IsTerminal() {
+			snap := *job
+			snap.Arguments = append([]string(nil), job.Arguments...)
+			jobs = append(jobs, snap)
+		}
+	}
+	return jobs
+}
+
 // GetJobs returns a slice of all jobs in the queue sorted by CreatedAt time in descending order.
 
 func (q *Queue) GetJobs() []Job {
