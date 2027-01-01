@@ -12,17 +12,15 @@ const modes = {
 export default function SearchModeSwitch({
   mode,
   onChange,
-  index = false,
 }: {
   mode: SearchMode;
   onChange: (mode: SearchMode) => void;
-  index?: boolean;
 }) {
   return (
     <div
       className="search-mode-switch"
       role="group"
-      aria-label={index ? 'Index mode' : 'Search mode'}
+      aria-label="Search mode"
     >
       {(Object.keys(modes) as SearchMode[]).map((key) => (
         <button

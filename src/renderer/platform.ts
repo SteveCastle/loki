@@ -137,7 +137,7 @@ type ThumbnailCache =
   | 'thumbnail_path_1200';
 type ImageCache = 'thumbnail_path_1200' | 'thumbnail_path_600' | false;
 
-interface ThumbnailInfo {
+export interface ThumbnailInfo {
   cache: ThumbnailCache;
   path: string;
   exists: boolean;
@@ -600,7 +600,7 @@ export let fetchMediaPreview: (
 // coalescing rapid remounts into bounded best-effort batches.
 const displayed = new Map<string, {path: string; cache: string; timeStamp: number; searchPreview: boolean}>();
 let touchTimer: ReturnType<typeof setTimeout> | undefined;
-export function reportThumbnailAccess(path: string, cache: ImageCache, timeStamp = 0, searchPreview = false) {
+export function reportThumbnailAccess(path: string, cache: ThumbnailCache | false, timeStamp = 0, searchPreview = false) {
   if (!cache) return;
   const item = { path, cache, timeStamp, searchPreview };
   displayed.set(JSON.stringify(item), item);

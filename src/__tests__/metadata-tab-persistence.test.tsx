@@ -2,7 +2,7 @@ import { render, fireEvent, screen } from '@testing-library/react';
 
 // The right-hand panel remembers the tab the user picked, across closing the
 // panel and restarting the app. A tab that doesn't apply right now (Jobs while
-// the job-server check is still pending, Transcript on an image, anything
+// the job-server check is still pending, Duplicates on audio, anything
 // before the first item loads) falls back to the first available tab for
 // display only — it must never overwrite the remembered choice, or the choice
 // is lost on every mount.
@@ -56,7 +56,6 @@ jest.mock('../renderer/hooks/useJobServerAvailable', () => ({
 
 jest.mock('../renderer/components/metadata/file-metadata', () => ({ __esModule: true, default: function Stub() { return <div>file-info-body</div>; } }));
 jest.mock('../renderer/components/metadata/duplicates', () => ({ __esModule: true, default: function Stub() { return <div>duplicates-body</div>; } }));
-jest.mock('../renderer/components/metadata/thumbnails', () => ({ __esModule: true, default: function Stub() { return <div>thumbnails-body</div>; } }));
 jest.mock('../renderer/components/metadata/transcript', () => ({ __esModule: true, default: function Stub() { return <div>transcript-body</div>; } }));
 jest.mock('../renderer/components/metadata/image-transcript', () => ({ __esModule: true, default: function Stub() { return <div>image-transcript-body</div>; } }));
 jest.mock('../renderer/components/metadata/transformations', () => ({ __esModule: true, default: function Stub() { return <div>transformations-body</div>; } }));
@@ -107,27 +106,39 @@ test('Jobs survives a remount while the job-server check is still pending', () =
   expect(screen.getByText('jobs-body')).toBeTruthy();
 });
 
-test('a tab that does not fit the item comes back on the next item it fits', () => {
-  const { rerender } = render(<Metadata />);
-  fireEvent.click(screen.getByText('Thumbnails'));
+test('the retired thumbnails preference falls back to File Info', () => {
+  mockStore['metadata.activeTabKey'] = 'thumbnails';
+  render(<Metadata />);
+  expect(screen.queryByText('Thumbnails')).toBeNull();
+  expect(screen.getByText('file-info-body')).toBeTruthy();
+});
 
+test('the old numeric Duplicates preference still applies after removing Thumbnails', () => {
+  mockStore['metadata.activeTab'] = 4;
+  mockJobServer = true;
+  render(<Metadata />);
+  expect(screen.getByText('duplicates-body')).toBeTruthy();
+});
+
+test('a tab that does not fit the item comes back on the next item it fits', () => {
+  mockJobServer = true;
+  const { rerender } = render(<Metadata />);
+  fireEvent.click(screen.getByText('Duplicates'));
   setItem(AUDIO);
   rerender(<Metadata />);
-  expect(screen.queryByText('Thumbnails')).toBeNull();
-  expect(mockStore['metadata.activeTabKey']).toBe('thumbnails');
-
+  expect(screen.queryByText('Duplicates')).toBeNull();
+  expect(mockStore['metadata.activeTabKey']).toBe('duplicates');
   setItem(VIDEO);
   rerender(<Metadata />);
-  expect(screen.getByText('thumbnails-body')).toBeTruthy();
+  expect(screen.getByText('duplicates-body')).toBeTruthy();
 });
 
 test('no item loaded yet does not reset the choice', () => {
-  mockStore['metadata.activeTabKey'] = 'thumbnails';
+  mockStore['metadata.activeTabKey'] = 'transcript';
   setItem(null);
   const { rerender } = render(<Metadata />);
-  expect(mockStore['metadata.activeTabKey']).toBe('thumbnails');
-
+  expect(mockStore['metadata.activeTabKey']).toBe('transcript');
   setItem(IMAGE);
   rerender(<Metadata />);
-  expect(screen.getByText('thumbnails-body')).toBeTruthy();
+  expect(screen.getByText('image-transcript-body')).toBeTruthy();
 });

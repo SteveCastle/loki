@@ -11,17 +11,11 @@ export const isIndexableVideo = (path: string) =>
 export const isIndexableImage = (path: string) =>
   /\.(jpg|jpeg|jfif|pjpeg|pjp|png|webp|avif|gif|bmp|tif|tiff|heic|heif)$/i.test(path);
 
-export function indexJobInput(paths: string[], videoOnly: boolean): string {
-  const files = Array.from(new Set(paths.filter((path) =>
-    isIndexableVideo(path) || (!videoOnly && isIndexableImage(path))
-  )));
-  if (!files.length) return '';
-  // ParseCommand uses a quoted, newline-separated path list with no escape
-  // syntax. Do not let an unusual filename change which items get indexed.
-  if (files.some((p) => /["\r\n]/.test(p))) {
-    throw new Error('This selection includes a filename with quotes or a line break. Use a folder or tag query.');
+export function jobPaths(paths: string[]): string {
+  if (paths.some((p) => /["\r\n]/.test(p))) {
+    throw new Error('A filename contains quotes or a line break. Use a folder or tag query.');
   }
-  return `"${files.join('\n')}"`;
+  return Array.from(new Set(paths)).join('\n');
 }
 
 // Wrap a value in double quotes so multi-word values (e.g. "Exchange Student")

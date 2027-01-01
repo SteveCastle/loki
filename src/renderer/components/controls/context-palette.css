@@ -301,9 +301,9 @@
 }
 
 @media (min-width: 446px) {
-  .context-panel:has(.generate-block + .context-palette-merge) .generate-block .type-chip {
+  .context-panel:has(.generate-block + .context-palette-merge) .generate-block :is(.type-chip, .index-chip) {
     flex-basis: calc((100% - 12px) / 3);
-    padding-inline: 2px;
+    padding-inline: 0;
     font-size: 11px;
     white-space: normal;
   }
@@ -396,57 +396,98 @@
   background: #1a1a1f;
 }
 
-.video-moments {
+.index-chip {
+  display: flex;
+  flex: 1 1 calc(50% - 3px);
+  min-width: 0;
+}
+
+.index-chip .type-chip {
+  border-radius: 5px 0 0 5px;
+}
+
+.index-options {
+  display: flex;
+}
+
+.index-trigger {
   display: grid;
-  gap: 8px;
-  padding: 8px 0;
-  border-block: 1px solid var(--ctx-hairline);
-}
-
-.video-transcript-mode .capture-language {
-  margin-top: 0;
-}
-
-.video-transcript-hint {
-  margin: 3px 0 0 22px;
-  font-size: 12px;
-  line-height: 1.35;
-  color: var(--ctx-muted, #adbab8);
-}
-
-.video-moments-options:hover {
-  background: var(--ctx-accent-soft);
-  color: white;
-}
-
-.video-moments-options {
-  font: inherit;
-  color: #b1c1c0;
-  font-size: 11px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  padding: 4px;
+  place-items: center;
+  width: 26px;
+  background: #ffffff0d;
+  color: #ddd;
+  border: 1px solid var(--ctx-hairline);
+  border-left: 0;
+  border-radius: 0 5px 5px 0;
   cursor: pointer;
 }
 
+.selected + .index-options .index-trigger,
+.index-trigger:is(:hover, [aria-expanded="true"]) {
+  background: var(--ctx-accent-soft);
+  border-color: var(--ctx-accent);
+  color: var(--ctx-accent);
+}
+
 .video-index-fields {
-  border-top: 1px solid var(--ctx-hairline);
-  font-size: 11px;
-  color: #b1c1c0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.video-index-fields summary {
+  color: var(--ctx-accent);
+  cursor: pointer;
 }
 
 .video-index-fields p {
   margin: 8px 0;
-  line-height: 1.4;
 }
 
-.video-index-fields .video-moments-options {
-  margin-top: 4px;
+.video-index-fields label:has(input) {
+  justify-content: flex-start;
+  gap: 5px;
+  cursor: pointer;
+  white-space: normal;
+}
+
+.video-index-fields input {
+  accent-color: var(--ctx-accent);
+  margin: 0;
+}
+
+.index-tracks {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.index-presets {
+  display: flex;
+  gap: 6px;
+}
+
+.index-presets button,
+.index-clear {
+  padding: 4px 8px;
+  background: #ffffff0d;
+  border: 1px solid var(--ctx-hairline);
+  border-radius: 5px;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.index-presets button:hover,
+.index-clear:hover {
+  background: #ffffff17;
+}
+
+.index-clear {
   color: var(--ctx-caution);
+  margin-top: 6px;
 }
 
-.video-moments [role="alert"] {
+.generate-block [role="alert"] {
   color: #ffb4ae;
   font-size: 12px;
   overflow-wrap: anywhere;
@@ -513,8 +554,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  /* Fixed-height row: neither the button nor the hint may ever wrap, so
-     toggling chips can't shift the layout below. */
+  position: sticky;
+  bottom: 0;
+  background: var(--controls-background-color);
   min-height: 28px;
 }
 
@@ -571,9 +613,8 @@
   font-size: 11px;
   flex: 1;
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.25;
+  text-wrap: balance;
 }
 
 /* â”€â”€ Dependency requirements under the Generate chips â”€â”€ */
@@ -1055,6 +1096,55 @@
 
 .context-preview-pins button {
   flex: 1 0 auto;
+}
+
+.file-thumbnails {
+  padding-top: 8px;
+  border-top: 1px solid var(--ctx-hairline);
+  color: #ffffffab;
+  font-size: 11px;
+}
+
+.file-thumbnail-grid {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.file-thumbnail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  text-align: center;
+}
+
+.file-thumbnail-media {
+  display: grid;
+  place-items: center;
+  height: 56px;
+  margin-bottom: 2px;
+  border-radius: 4px;
+  background: #ffffff0a;
+  overflow: hidden;
+}
+
+.file-thumbnail-media :is(img, video) {
+  width: 100%;
+  height: 56px;
+  object-fit: contain;
+}
+
+.file-thumbnail .merge-selection-btn {
+  text-align: center;
+  font-size: 11px;
+  padding: 4px 0;
+  margin-top: 2px;
+}
+
+.file-thumbnails [role="alert"] {
+  color: #ffb4ae;
 }
 
 .merge-selection-btn {

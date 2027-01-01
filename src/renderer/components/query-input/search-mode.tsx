@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import usePalettePopover from '../../hooks/usePalettePopover';
 import {
   DINO,
   SIGLIP,
@@ -99,11 +99,7 @@ export default function SearchMode({
   refine,
   onChange,
 }: Props) {
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  const id = useId();
+  const { open, setOpen, root, trigger, panel, id } = usePalettePopover();
   const mode =
     scope === 'everything' ? 'everything' : scope ? 'video' : 'photo';
   const defaultScope = videoDefault(source);
@@ -115,54 +111,6 @@ export default function SearchMode({
   const allowsSpeech = defaultScope === 'all';
   const restored =
     !allowsSpeech && includesSpeech(videoScope) ? 'both' : videoScope;
-
-  // The taxonomy panel clips its children and can be docked at the very
-  // bottom of the window. Keep the popup in the palette's DOM for outside
-  // click handling, but use the browser's top layer to escape that clipping.
-  useLayoutEffect(() => {
-    const button = trigger.current;
-    const menu = panel.current;
-    if (!open || !button || !menu) return undefined;
-    if ('showPopover' in menu && typeof menu.showPopover === 'function') {
-      menu.setAttribute('popover', 'manual');
-      menu.showPopover();
-    }
-    const position = () => {
-      const anchor = button.getBoundingClientRect();
-      const below = window.innerHeight - anchor.bottom - 14;
-      const above = anchor.top - 14;
-      const up = below < menu.scrollHeight && above > below;
-      menu.style.maxHeight = `${Math.max(0, up ? above : below)}px`;
-      menu.style.left = `${Math.max(
-        8,
-        Math.min(anchor.left, window.innerWidth - menu.offsetWidth - 8)
-      )}px`;
-      menu.style.top = `${
-        up ? anchor.top - 6 - menu.offsetHeight : anchor.bottom + 6
-      }px`;
-    };
-    position();
-    const observer =
-      typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(position)
-        : null;
-    observer?.observe(button);
-    observer?.observe(menu);
-    window.addEventListener('resize', position);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', position);
-    };
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', outside, true);
-    return () => document.removeEventListener('pointerdown', outside, true);
-  }, [open]);
 
   return (
     <div

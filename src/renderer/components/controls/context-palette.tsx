@@ -42,7 +42,7 @@ import {
   buildLegacyQuery,
   isIndexableVideo,
   isIndexableImage,
-  indexJobInput,
+  jobPaths,
   quoteValue,
   LEGACY_PREFIX,
 } from './context-query';
@@ -54,14 +54,26 @@ import {
   changeMomentScope,
   isMomentSource,
   referenceQuery,
+  readIndexOptions,
 } from '../../query/moments';
 import { referenceOptions } from '../../query/search-preferences';
 import { ReferenceSearchMode } from '../query-input/search-mode';
-import VideoMoments from './video-moments';
+import VideoIndexOptions from './video-moments';
+import {
+  allTracks,
+  generationRequest,
+  planGeneration,
+  savedTracks,
+  TRACKS_KEY,
+  videoJobs,
+  type TargetKind,
+  type VideoTracks,
+} from './index-plan';
 import ConceptActions from './concept-actions';
 import ContextTabs, { type ContextTab } from './context-tabs';
 import { FileTypes, getFileType } from '../../../file-types';
 import CopyThumbnails from './copy-thumbnails';
+import FileThumbnails from './file-thumbnails';
 import { updateCache } from './thumbnail-cache';
 import {
   fetchStatus,
@@ -121,10 +133,7 @@ type MetadataType = {
   label: string;
   // Keep persisted chip names stable when changing a user-facing label.
   displayLabel?: string;
-  // The per-item operation(s) this chip contributes. Chips multi-select:
-  // every selected op joins ONE `process` job — a single pass that applies
-  // all of them to each file together, with unified overwrite (`all` mode
-  // adds `--overwrite`), live progress, and pause/resume.
+  // The index chip is resolved per media type when Generate is pressed.
   ops: string[];
   // When true and the current context is a folder (pathdir query), the `missing`
   // mode appends `tagcount:<3` to the query before base64 encoding so already-
@@ -142,7 +151,7 @@ const METADATA_TYPES: MetadataType[] = [
   // only touches the files it applies to).
   { label: 'Transcripts', ops: ['transcribe', 'capture-text'] },
   { label: 'File info', ops: ['hash', 'dimensions'] },
-  { label: 'Embeddings', displayLabel: 'Photo index', ops: ['embed'] },
+  { label: 'Embeddings', displayLabel: 'Index', ops: [] },
   { label: 'Faces', ops: ['faces'] },
 ];
 
@@ -574,6 +583,10 @@ export default function ContextPalette() {
   // renderer when the leveldb couldn't be opened cleanly. Nothing may touch
   // localStorage before the user's media is on screen.
   const [selectedTypes, setSelectedTypes] = useState<string[]>(EMPTY_SELECTION);
+  const [tracks, setTracks] = useState<VideoTracks>(allTracks);
+  const [generateSpeech, setGenerateSpeech] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [generationError, setGenerationError] = useState('');
   const [chosenTab, setChosenTab] = useState<string>();
   const selectTab = (tab: ContextTab) => {
     setChosenTab(tab);
@@ -612,6 +625,9 @@ export default function ContextPalette() {
     if (display) {
       setGenMode('missing');
       setScope('selection');
+      setTracks(savedTracks());
+      setGenerateSpeech(false);
+      setGenerationError('');
     }
   }, [display]);
   useEffect(() => {
@@ -1397,13 +1413,25 @@ export default function ContextPalette() {
     store.set('textCapture.language', v);
   };
 
-  const toggleType = (meta: MetadataType) => {
+  function requirementFor(meta: MetadataType, video = tracks) {
+    // Motion and speech alone don't require the image encoder.
+    if (
+      meta.label === 'Embeddings' &&
+      !video.midpoint &&
+      !video.frames &&
+      indexFiles?.every(isIndexableVideo)
+    )
+      return undefined;
+    return TASK_REQUIREMENTS[meta.label];
+  }
+
+  const toggleType = (meta: MetadataType, video = tracks) => {
     // Point-of-use gate: a job whose model/tool isn't installed would only
     // fail later inside its log where casual users never look. Downloadable
     // deps show a Download button right under the chip instead.
     const alreadySelected = selectedTypes.includes(meta.label);
     if (!alreadySelected) {
-      const req = TASK_REQUIREMENTS[meta.label];
+      const req = requirementFor(meta, video);
       const dep = req ? deps.get(req.depId) : undefined;
       if (
         // Transcripts still captures image text without the speech tool.
@@ -1447,73 +1475,24 @@ export default function ContextPalette() {
   const [queueingThumbnails, setQueueingThumbnails] = useState(false);
   const [pinning, setPinning] = useState<'pin' | 'unpin' | null>(null);
 
-  // Launches the selected chips in the current mode. `missing` fills gaps;
-  // `all` replaces (adds `--overwrite`). Everything becomes ONE job: a
-  // single op runs as its own task, several run as a `process` job — one
-  // pass applying each op per file.
-  const handleRunSelected = async () => {
-    const selected = METADATA_TYPES.filter((m) =>
-      selectedTypes.includes(m.label)
-    );
-    if (selected.length === 0) return;
-    const mode = genMode;
-    const overwrite = mode === 'all' ? ' --overwrite' : '';
+  async function postJob(endpoint: string, body: object) {
+    const headers: HeadersInit = { 'Content-Type': 'application/json' };
+    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+    const res = await fetch(mediaServerBase + endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+      redirect: 'error',
+    });
+    if (!res.ok)
+      throw new Error((await res.text()).slice(0, 180) || `HTTP ${res.status}`);
+    libraryService.send('HIDE_CONTEXT_PALETTE');
+  }
 
-    // tagcount:<3 only makes sense when filling tag gaps over a folder, and
-    // only when Tags runs alone — a combined job's query targets every op.
-    const tagsAlone = selected.length === 1 && selected[0].skipTaggedInFolder;
-    const effectiveQuery =
-      tagsAlone && isFolderContext && mode === 'missing'
-        ? `${queryString} tagcount:<3`
-        : queryString;
-    const effectiveQuery64 =
-      effectiveQuery === queryString ? query64 : encode64(effectiveQuery);
-
-    // The job target must be the LAST token (the server takes the final
-    // ParseCommand token as the job input). An explicit selection is passed
-    // as one quoted newline-joined path list; otherwise the query context.
-    const targetTail = hasSelection
-      ? `"${selection.join('\n')}"`
-      : `--query64=${effectiveQuery64}`;
-
-    // Without the speech tool, Transcripts captures image text only.
-    const whisperDep = deps.get(TASK_REQUIREMENTS.Transcripts.depId);
-    const whisperMissing =
-      !!whisperDep &&
-      (isDownloadableState(whisperDep.state) ||
-        isDownloadingState(whisperDep.state));
-    const ops = selected
-      .flatMap((m) => m.ops)
-      .filter((op) => op !== 'transcribe' || !whisperMissing);
-    // Image text capture's language rides as an op option (prefixed with
-    // the op id inside a combined job).
-    const fields: Record<string, string> = {};
-    if (ops.includes('capture-text') && captureLanguage) {
-      fields[ops.length === 1 ? 'language' : 'capture-text-language'] =
-        captureLanguage;
-    }
-    const input =
-      ops.length === 1
-        ? `${ops[0]}${overwrite} ${targetTail}`
-        : `process --ops=${ops.join(',')}${overwrite} ${targetTail}`;
-
-    await submitJob(input, fields);
-  };
-
-  async function submitJob(input: string, fields?: Record<string, string>) {
+  async function submitJob(input: string) {
     try {
-      const headers: HeadersInit = { 'Content-Type': 'application/json' };
-      if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-      const res = await fetch(`${mediaServerBase}/create`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ input, fields }),
-        signal: AbortSignal.timeout(10000),
-        redirect: 'error',
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      // Job toast appears automatically via SSE stream in ToastSystem
-      libraryService.send('HIDE_CONTEXT_PALETTE');
+      await postJob('/create', { input });
     } catch {
       libraryService.send({
         type: 'ADD_TOAST',
@@ -1732,25 +1711,6 @@ export default function ContextPalette() {
 
   if (!display || !canWrite) return null;
 
-  const indexTarget = (videoOnly: boolean) => {
-    if (indexFiles) return indexJobInput(indexFiles, videoOnly);
-    // Legacy queries cannot represent a visual predicate. Passing just the
-    // SQL part would silently index unrelated files or clear their vectors.
-    if (
-      effectiveTarget.type === 'library' &&
-      (predicates.some((p) => !LEGACY_PREFIX[p.type]) ||
-        !!textFilter ||
-        filters === 'static' ||
-        (filters === 'video' && !videoOnly))
-    ) {
-      return indexJobInput(
-        items.map((i) => i.path),
-        videoOnly
-      );
-    }
-    return queryString ? `--query64=${query64}` : '';
-  };
-
   const style: React.CSSProperties = positionReady
     ? {
         left: computedPosition.left,
@@ -1764,6 +1724,121 @@ export default function ContextPalette() {
   const canIndex = indexFiles
     ? indexFiles.some((p) => isIndexableImage(p) || isIndexableVideo(p))
     : effectiveTarget.type !== 'library' || filters !== 'audio';
+  const canVideo = indexFiles
+    ? indexFiles.some(isIndexableVideo)
+    : effectiveTarget.type !== 'library' ||
+      (filters !== 'static' && filters !== 'audio');
+  const availableTypes = METADATA_TYPES.filter(
+    (m) => canIndex || m.label !== 'Embeddings'
+  );
+  const selected = availableTypes.filter((m) =>
+    selectedTypes.includes(m.label)
+  );
+  const indexing = canIndex && selectedTypes.includes('Embeddings');
+  const indexSummary = Object.values(tracks).every(Boolean)
+    ? 'All video indexes'
+    : [
+        tracks.midpoint && 'Midpoint',
+        tracks.frames && 'Frames',
+        tracks.motion && 'Motion',
+        tracks.speech && 'Speech',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+  const whisper = deps.get(TASK_REQUIREMENTS.Transcripts?.depId);
+  const speechAvailable =
+    !whisper ||
+    !(isDownloadableState(whisper.state) || isDownloadingState(whisper.state));
+  const ops = selected
+    .flatMap((m) => m.ops)
+    .filter((op) => op !== 'transcribe' || speechAvailable);
+
+  // Resolve the same view for every task. Visual predicates and local filters
+  // cannot be represented by the server's legacy query syntax.
+  const generationTarget = (kind: TargetKind) => {
+    const exactView =
+      effectiveTarget.type === 'library' &&
+      (predicates.some((p) => !LEGACY_PREFIX[p.type]) ||
+        !!textFilter ||
+        filters === 'static' ||
+        filters === 'video' ||
+        filters === 'audio');
+    if (indexFiles || exactView) {
+      const paths = indexFiles ?? items.map((item) => item.path);
+      switch (kind) {
+        case 'metadata':
+          return jobPaths(paths);
+        case 'visual':
+          return jobPaths(
+            paths.filter((p) => isIndexableImage(p) || isIndexableVideo(p))
+          );
+        case 'videos':
+          return jobPaths(paths.filter(isIndexableVideo));
+        case 'images':
+          return jobPaths(paths.filter(isIndexableImage));
+      }
+    }
+    if (!queryString) return '';
+    let query = queryString;
+    if (kind === 'images') query = `(${query}) AND filetype:image`;
+    if (
+      kind === 'metadata' &&
+      selected.length === 1 &&
+      selected[0].skipTaggedInFolder &&
+      isFolderContext &&
+      genMode === 'missing'
+    )
+      query += ' tagcount:<3';
+    return '--query64=' + encode64(query);
+  };
+
+  const runGeneration = async (clear = false) => {
+    if (generating || (!clear && !selected.length)) return;
+    if (clear) {
+      const names = [
+        tracks.frames && 'frames',
+        tracks.motion && 'motion',
+        tracks.speech && 'speech',
+      ].filter(Boolean);
+      if (
+        !names.length ||
+        !window.confirm(
+          `Clear video indexes for ${names.join(
+            ', '
+          )}? Photos, midpoints, transcripts and tags will be kept.`
+        )
+      )
+        return;
+    }
+    setGenerating(true);
+    setGenerationError('');
+    try {
+      const jobs = clear
+        ? videoJobs(tracks, generationTarget('videos'), readIndexOptions(), {
+            clear: true,
+          })
+        : planGeneration({
+            ops,
+            index: indexing,
+            video: canVideo ? tracks : undefined,
+            generate: generateSpeech,
+            overwrite: genMode === 'all',
+            language: captureLanguage,
+            target: generationTarget,
+          });
+      const { endpoint, body } = generationRequest(jobs);
+      await postJob(endpoint, body);
+    } catch (error) {
+      setGenerationError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to queue the selected operations.'
+      );
+    } finally {
+      setGenerating(false);
+    }
+  };
+
   const canManageSelection = multiItemActions && (isElectron || online);
   const canCopy =
     isElectron &&
@@ -1771,7 +1846,12 @@ export default function ContextPalette() {
     selection.some((path) => getFileType(path, true) === FileTypes.Video);
   const tabs: ContextTab[] = [];
   if (online || canManageSelection) tabs.push('Search');
-  if (canCopy || previewTargets.length || canSetWallpaper)
+  const showFileThumbnails =
+    (isElectron || online) &&
+    (isIndexableImage(referencePath) ||
+      isIndexableVideo(referencePath) ||
+      /\.ogg$/i.test(referencePath));
+  if (canCopy || previewTargets.length || canSetWallpaper || showFileThumbnails)
     tabs.push('Previews');
   if (canGenerate) tabs.push('Create');
   if (canTrainLora || canContinueLora || samples.length) tabs.push('Train');
@@ -1929,20 +2009,6 @@ export default function ContextPalette() {
           </div>
         </div>
       )}
-      {serverAvailable && authToken && canIndex && (
-        <VideoMoments
-          key={effectiveTarget.type}
-          authToken={authToken}
-          canVideo={
-            indexFiles
-              ? indexFiles.some(isIndexableVideo)
-              : effectiveTarget.type !== 'library' ||
-                (filters !== 'static' && filters !== 'audio')
-          }
-          target={indexTarget}
-          onQueued={() => libraryService.send('HIDE_CONTEXT_PALETTE')}
-        />
-      )}
       {serverAvailable && authToken && (
         <div className={`generate-block${genMode === 'all' ? ' caution' : ''}`}>
           <div className="generate-mode-row">
@@ -1973,9 +2039,9 @@ export default function ContextPalette() {
             </div>
           </div>
           <div className="type-chips">
-            {METADATA_TYPES.map((meta) => {
+            {availableTypes.map((meta) => {
               const chipLabel = meta.displayLabel ?? meta.label;
-              const req = TASK_REQUIREMENTS[meta.label];
+              const req = requirementFor(meta);
               const dep = req ? deps.get(req.depId) : undefined;
               const needsDownload =
                 !!req &&
@@ -1985,9 +2051,11 @@ export default function ContextPalette() {
               const downloading =
                 !!req && !!dep && isDownloadingState(dep.state);
               const isSelected = selectedTypes.includes(meta.label);
-              return (
+              const chip = (
                 <button
                   key={meta.label}
+                  type="button"
+                  aria-label={chipLabel}
                   role="checkbox"
                   aria-checked={isSelected}
                   className={`type-chip${needsDownload ? ' needs-dep' : ''}${
@@ -2010,56 +2078,79 @@ export default function ContextPalette() {
                   )}
                 </button>
               );
+              if (meta.label !== 'Embeddings' || !canVideo) return chip;
+              return (
+                <div key={meta.label} className="index-chip">
+                  {chip}
+                  <VideoIndexOptions
+                    authToken={authToken}
+                    tracks={tracks}
+                    generate={generateSpeech}
+                    setGenerate={(enabled) => {
+                      setGenerateSpeech(enabled);
+                      if (!isSelected) toggleType(meta);
+                    }}
+                    transcribing={ops.includes('transcribe')}
+                    busy={generating}
+                    onClear={() => runGeneration(true)}
+                    change={(next) => {
+                      setTracks(next);
+                      if (!next.speech) setGenerateSpeech(false);
+                      if (!isSelected) toggleType(meta, next);
+                      try {
+                        localStorage.setItem(TRACKS_KEY, JSON.stringify(next));
+                      } catch {
+                        /* Session only. */
+                      }
+                    }}
+                  />
+                </div>
+              );
             })}
           </div>
-          {selectedTypes.includes('Transcripts') && (
-            <label className="capture-language">
-              <span>Text in images</span>
-              <select
-                value={captureLanguage}
-                onChange={(e) => pickCaptureLanguage(e.target.value)}
-                onKeyDown={(e) => e.stopPropagation()}
-                title="Image text is translated into this language, whatever it is written in"
-              >
-                <option value="">Server default language</option>
-                <option value="Original">As written</option>
-                {TEXT_CAPTURE_LANGUAGES.map((l) => (
-                  <option key={l} value={l}>
-                    Translate to {l}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
+          {selectedTypes.includes('Transcripts') &&
+            (!indexFiles || indexFiles.some(isIndexableImage)) && (
+              <label className="capture-language">
+                <span>Text in images</span>
+                <select
+                  value={captureLanguage}
+                  onChange={(e) => pickCaptureLanguage(e.target.value)}
+                  onKeyDown={(e) => e.stopPropagation()}
+                  title="Image text is translated into this language, whatever it is written in"
+                >
+                  <option value="">Server default language</option>
+                  <option value="Original">As written</option>
+                  {TEXT_CAPTURE_LANGUAGES.map((l) => (
+                    <option key={l} value={l}>
+                      Translate to {l}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           <div className="generate-run-row">
             <button
               type="button"
               className="generate-run-btn"
-              disabled={selectedTypes.length === 0}
-              onClick={handleRunSelected}
-              title={
-                selectedTypes.length > 1
-                  ? `Run ${selectedTypes.length} operations together — one pass per file`
-                  : undefined
-              }
+              disabled={generating || selected.length === 0}
+              onClick={() => runGeneration()}
             >
-              Generate
-              {selectedTypes.length > 1 && (
-                <span className="generate-run-count">
-                  {selectedTypes.length}
-                </span>
+              {generating ? 'Queuing…' : 'Generate'}
+              {selected.length > 1 && (
+                <span className="generate-run-count">{selected.length}</span>
               )}
             </button>
             <span className="generate-run-hint">
-              {selectedTypes.length === 0
+              {selected.length === 0
                 ? 'Pick one or more operations'
                 : genMode === 'all'
                 ? 'Replaces existing output'
-                : selectedTypes.length > 1
-                ? 'One pass per file'
+                : indexing && canVideo
+                ? indexSummary
                 : 'Fills what’s missing'}
             </span>
           </div>
+          {generationError && <span role="alert">{generationError}</span>}
           <DepRequirementRows deps={deps} onChange={refreshDeps} />
         </div>
       )}
@@ -2192,6 +2283,9 @@ export default function ContextPalette() {
             )}
           </div>
         </div>
+      )}
+      {showFileThumbnails && activeTab === 'Previews' && (
+        <FileThumbnails key={referencePath} path={referencePath} />
       )}
     </>
   );

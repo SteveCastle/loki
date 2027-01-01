@@ -80,6 +80,10 @@ jest.mock('../renderer/platform', () => ({
   __esModule: true,
   capabilities: {},
   mediaServerBase: 'http://server',
+  mediaUrl: (path: string, version: number) => path + '?v=' + version,
+  listThumbnails: jest.fn(() => new Promise(() => {})),
+  regenerateThumbnail: jest.fn(),
+  reportThumbnailAccess: jest.fn(),
   isElectron: false,
   invoke: jest.fn(),
   send: jest.fn(),
@@ -177,6 +181,7 @@ describe('context palette scope toggle', () => {
     resetContext();
     localStorage.removeItem('loki.contextPalette.tab');
     localStorage.removeItem(SEARCH_OPTIONS_KEY);
+    localStorage.removeItem('loki.contextPalette.videoTracks');
     localStorage.removeItem('loki.video.indexOptions');
     mockSend.mockClear();
     // One chip pre-selected so Run is enabled without extra clicks.
@@ -184,7 +189,7 @@ describe('context palette scope toggle', () => {
     // Only the job POST is under test; the palette's background polls (jobs
     // list, workflows) fail silently so they can't setState mid-assertion.
     global.fetch = jest.fn((url: string) =>
-      String(url).endsWith('/create')
+      (String(url).endsWith('/create') || String(url).endsWith('/workflow'))
         ? Promise.resolve({ ok: true, json: () => Promise.resolve({}) })
         : Promise.reject(new Error('offline'))
     ) as any;
@@ -194,7 +199,10 @@ describe('context palette scope toggle', () => {
     localStorage.setItem('loki.contextPalette.tab', 'Metadata');
     renderPalette();
     const search = screen.getByRole('tabpanel', { name: 'Search' });
-    expect(within(search).getByText('Index photos')).toBeTruthy();
+    expect(within(search).getByRole('checkbox', { name: 'Index' })).toBeTruthy();
+    expect(screen.queryByText('Photo index')).toBeNull();
+    expect(screen.queryByText('Start indexing')).toBeNull();
+    expect(screen.queryByLabelText('Video indexing options')).toBeNull();
     expect(within(search).getByRole('checkbox', { name: /Descriptions/ })).toBeTruthy();
     expect(screen.queryByRole('tab', { name: 'Metadata' })).toBeNull();
     expect(screen.queryByText('Match')).toBeNull();
@@ -320,18 +328,18 @@ describe('context palette scope toggle', () => {
     renderPalette();
     const search = screen.getByRole('tab', { name: 'Search', selected: true });
     expect(screen.queryByRole('tab', { name: 'Cleanup' })).toBeNull();
-    fireEvent.click(screen.getByTitle('Search index options and coverage'));
-    fireEvent.click(screen.getByLabelText('Rebuild existing embeddings'));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Index' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Replace all' }));
     fireEvent.keyDown(search, { key: 'ArrowDown' });
     const previews = screen.getByRole('tab', { name: 'Previews', selected: true });
     expect(document.activeElement).toBe(previews);
     expect(screen.getByRole('tabpanel', { name: 'Previews' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Rebuild index' })).toBeNull();
+    expect(screen.queryByRole('radio', { name: 'Replace all', checked: true })).toBeNull();
     fireEvent.keyDown(previews, { key: 'End' });
     const jobs = screen.getByRole('tab', { name: 'Jobs', selected: true });
     fireEvent.keyDown(jobs, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(search);
-    expect(screen.getByRole('button', { name: 'Rebuild index' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: 'Replace all', checked: true })).toBeTruthy();
   });
 
   it('passes a single photo to Train without requiring an explicit selection', () => {
@@ -375,6 +383,43 @@ describe('context palette scope toggle', () => {
       { path, timeStamp: 0, searchPreview: true, conceptMatch: frame, momentConcept: 'wave' },
       { path, timeStamp: 12.5, searchPreview: true, conceptMatch: clip },
     ]);
+  });
+
+  it('only inspects cached sizes on Previews and refreshes the regenerated size', async () => {
+    const platform = jest.requireMock('../renderer/platform');
+    const small = { cache: 'thumbnail_path_100', path: 'small.webp', exists: true, size: 2048 };
+    const medium = { cache: 'thumbnail_path_600', path: 'medium.webp', exists: false, size: 0 };
+    platform.listThumbnails.mockClear().mockResolvedValueOnce([small, medium])
+      .mockResolvedValueOnce([small, { ...medium, exists: true, size: 4096 }]);
+    platform.regenerateThumbnail.mockResolvedValueOnce('medium.webp');
+    renderPalette();
+    expect(platform.listThumbnails).not.toHaveBeenCalled();
+    choose('Previews');
+    expect(await screen.findByText('2 KB')).toBeTruthy();
+    expect(screen.getAllByRole('img')).toHaveLength(1);
+    expect(platform.regenerateThumbnail).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText('Generate 600 px thumbnail'));
+    expect(await screen.findByText('4 KB')).toBeTruthy();
+    expect(platform.regenerateThumbnail).toHaveBeenCalledWith(FILE, 'thumbnail_path_600');
+    expect(screen.getAllByRole('img')).toHaveLength(2);
+    choose('Search');
+    expect(screen.queryByLabelText('File thumbnails')).toBeNull();
+  });
+
+  it('shows one copy of a shared clip and never loads the whole multi-selection', async () => {
+    const platform = jest.requireMock('../renderer/platform');
+    platform.listThumbnails.mockClear().mockResolvedValueOnce(['600', '1200'].map(size => ({
+      cache: 'thumbnail_path_' + size, exists: true, size: 5120, path: 'shared.mp4',
+    })));
+    const { unmount } = renderIndex([video]);
+    choose('Previews');
+    expect(await screen.findByText('5 KB')).toBeTruthy();
+    expect(document.querySelectorAll('video')).toHaveLength(1);
+    unmount();
+    renderIndex([video, FILE]);
+    choose('Previews');
+    expect(screen.queryByLabelText('File thumbnails')).toBeNull();
+    expect(platform.listThumbnails).toHaveBeenCalledTimes(1);
   });
 
   it('regenerates only selected video previews, preserving every distinct moment', async () => {
@@ -523,33 +568,78 @@ describe('context palette scope toggle', () => {
     expect(screen.queryByText('Current view')).toBeNull();
   });
 
-  it('submits video embeddings for the video selection or the filtered library', async () => {
-    const path = 'C:/media/foo, bar.mp4';
-    mockContext.contextPalette.selection = [FILE, path, path];
-    renderPalette();
-    await act(async () => {
-      fireEvent.click(screen.getByText('Start indexing'));
-    });
-    const input = lastJobInput();
-    expect(input).toMatch(/^video-embed --mode=everything /);
-    expect(input.split('"')).toEqual([expect.any(String), `${FILE}\n${path}`, '']);
-    expect(input).not.toContain('--generate-missing');
-    fireEvent.click(screen.getByRole('button', { name: 'Photo' }));
-    await act(async () => {
-      fireEvent.click(screen.getByText('Start indexing'));
-    });
-    expect(lastJobInput()).toBe(`embed "${FILE}\n${path}"`);
-    fireEvent.click(screen.getByRole('button', { name: 'Video' }));
-    await act(async () => {
-      fireEvent.click(screen.getByText('Start indexing'));
-    });
-    expect(lastJobInput()).toMatch(/^video-embed --mode=all /);
-    expect(lastJobInput().split('"')).toEqual([expect.any(String), path, '']);
-    fireEvent.click(screen.getByText('Current view'));
-    await act(async () => {
-      fireEvent.click(screen.getByText('Start indexing'));
-    });
-    expect(decodeQuery64(lastJobInput())).toBe('tag:"cats"');
+  const video = 'C:/media/foo, bar.mp4';
+  function renderIndex(paths: string[]) {
+    mockContext.contextPalette.selection = paths;
+    mockContext.contextPalette.target = { type: 'file', path: paths[0] };
+    localStorage.setItem('loki.contextPalette.selectedTypes', '["Embeddings"]');
+    return renderPalette();
+  }
+
+  const generate = async () => act(async () => {
+    fireEvent.click(screen.getByText('Generate'));
+  });
+  const optionsMenu = () => {
+    fireEvent.click(screen.getByLabelText('Video indexing options'));
+    return within(screen.getByRole('dialog', { name: 'Video indexing' }));
+  };
+  function lastWorkflow() {
+    const calls = (global.fetch as jest.Mock).mock.calls.filter(([url]) => String(url).endsWith('/workflow'));
+    expect(calls.length).toBeGreaterThan(0);
+    return JSON.parse(calls[calls.length - 1][1].body).tasks;
+  }
+
+  it('folds photo indexing into the normal metadata job', async () => {
+    renderIndex([FILE]);
+    await generate();
+    expect(lastJobInput()).toBe(`embed "${FILE}"`);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Tags' }));
+    await generate();
+    expect(lastJobInput()).toBe(`process --ops=autotag,embed "${FILE}"`);
+  });
+
+  it('indexes photos and videos once and remembers midpoint only across opens', async () => {
+    const { unmount } = renderIndex([FILE, video, video]);
+    await generate();
+    expect(lastJobInput()).toMatch(/^video-embed --mode=everything /);
+    expect(lastJobInput().split('"')).toEqual([expect.any(String), `${FILE}\n${video}`, '']);
+    expect(lastJobInput()).not.toContain('--generate-missing');
+    const options = optionsMenu();
+    fireEvent.click(options.getByText('Midpoint only'));
+    fireEvent.keyDown(options.getByText('Done'), { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    unmount();
+    renderIndex([FILE, video]);
+    await generate();
+    expect(lastJobInput()).toBe(`embed "${FILE}\n${video}"`);
+  });
+
+  it('routes the same mixed selection to photo and motion indexing and metadata in one submission', async () => {
+    renderIndex([FILE, video, video]);
+    const options = optionsMenu();
+    for (const name of ['Midpoint', 'Frames', 'Speech']) fireEvent.click(options.getByLabelText(name));
+    fireEvent.click(options.getByText('Done'));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Tags' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Replace all' }));
+    await generate();
+    expect(lastWorkflow()).toEqual([
+      { command: 'autotag', arguments: ['--overwrite'], input: FILE + '\n' + video },
+      { command: 'embed', arguments: ['--overwrite'], input: FILE },
+      { command: 'video-embed', arguments: ['--mode=motion', '--window=4', '--overwrite'], input: video },
+    ]);
+  });
+
+  it('indexes new transcripts after transcription with the original video as input', async () => {
+    renderIndex([video]);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Transcripts' }));
+    await generate();
+    const [transcribe, index] = lastWorkflow();
+    expect(transcribe.arguments).toContain('--ops=transcribe,capture-text');
+    expect(transcribe.id).toBeTruthy();
+    expect(index.dependencies).toEqual([transcribe.id]);
+    expect(index.final).toBe('keep');
+    expect(index.input).toBe(video);
+    expect(index.arguments).not.toContain('--generate-missing');
   });
 
   it('uses the exact files for a visual view and preserves a zero-second reference', async () => {
@@ -558,7 +648,7 @@ describe('context palette scope toggle', () => {
     mockContext.contextPalette.target = { type: 'file', path };
     mockContext.query.predicates.push({ type: 'visual', value: 'sunset', exclude: false });
     mockContext.library = [{ path, timeStamp: 0, momentStart: 0 }, { path, timeStamp: 5 }];
-    renderPalette();
+    renderIndex([path]);
     const options = screen.getByRole('button', { name: 'Search options, Everything' });
     fireEvent.click(options);
     const menu = screen.getByRole('dialog', { name: 'Media search' });
@@ -575,59 +665,56 @@ describe('context palette scope toggle', () => {
       data: { predicate: expect.objectContaining({ value: path, scope: 'motion', momentTime: 0 }) },
     });
     fireEvent.click(screen.getByText('Current view'));
-    await act(async () => {
-      fireEvent.click(screen.getByText('Start indexing'));
-    });
+    await generate();
     expect(lastJobInput().split('"')).toEqual([expect.any(String), path, '']);
     expect(lastJobInput()).not.toContain('--query64');
   });
 
-  it('passes the chosen frame model and sample rate to a targeted rebuild', async () => {
+  it('rebuilds only requested video frames with the chosen model and sample rate', async () => {
+    renderIndex([video]);
+    const options = optionsMenu();
+    for (const name of ['Midpoint', 'Motion', 'Speech']) fireEvent.click(options.getByLabelText(name));
+    fireEvent.click(options.getByText('Advanced settings and coverage'));
+    fireEvent.change(options.getByLabelText('Frame model'), { target: { value: 'dinov2-base' } });
+    fireEvent.change(options.getByLabelText('Sample rate'), { target: { value: '2' } });
+    fireEvent.click(options.getByText('Done'));
+    fireEvent.click(screen.getByRole('radio', { name: 'Replace all' }));
+    await generate();
+    expect(lastJobInput()).toBe(`video-embed --mode=frames --model=dinov2-base --fps=2 --overwrite "${video}"`);
+  });
+
+  it('keeps photos in a tag query when only video motion is requested', async () => {
     mockContext.contextPalette.target = { type: 'tag', tag: 'cats' };
     mockContext.contextPalette.selection = [];
+    localStorage.setItem('loki.contextPalette.selectedTypes', '[]');
     renderPalette();
-    fireEvent.click(screen.getByRole('button', { name: 'Video' }));
-    await act(async () => {
-      fireEvent.click(screen.getByTitle('Search index options and coverage'));
-    });
-    fireEvent.change(screen.getByLabelText('Include'), { target: { value: 'frames' } });
-    fireEvent.change(screen.getByLabelText('Frame model'), { target: { value: 'dinov2-base' } });
-    fireEvent.change(screen.getByLabelText('Sample rate'), { target: { value: '2' } });
-    fireEvent.click(screen.getByLabelText('Rebuild existing embeddings'));
-    await act(async () => {
-      fireEvent.click(screen.getByText('Rebuild index'));
-    });
-    expect(lastJobInput()).toContain('--mode=frames --model=dinov2-base --fps=2');
-    expect(lastJobInput()).toContain('--overwrite --query64=');
-    expect(decodeQuery64(lastJobInput())).toBe('tag:"cats"');
+    const options = optionsMenu();
+    for (const name of ['Midpoint', 'Frames', 'Speech']) fireEvent.click(options.getByLabelText(name));
+    fireEvent.click(options.getByText('Done'));
+    await generate();
+    const [photos, motion] = lastWorkflow();
+    expect(decodeQuery64(photos.input)).toBe('(tag:"cats") AND filetype:image');
+    expect(decodeQuery64(motion.input)).toBe('tag:"cats"');
+    expect(motion.arguments).toContain('--mode=motion');
   });
 
   it.each(['transcript', 'all', 'everything'])('only generates missing transcripts by request in %s mode', async (mode) => {
-    mockContext.contextPalette.target = { type: 'tag', tag: 'cats' };
-    mockContext.contextPalette.selection = [];
-    renderPalette();
-    if (mode !== 'everything') fireEvent.click(screen.getByRole('button', { name: 'Video' }));
-    await act(async () => {
-      fireEvent.click(screen.getByTitle('Search index options and coverage'));
-    });
-    if (mode !== 'everything') {
-      fireEvent.change(screen.getByLabelText('Include'), { target: { value: mode } });
-    } else {
-      expect(screen.queryByText(/Clear video index/)).toBeNull();
+    renderIndex([video]);
+    const options = optionsMenu();
+    if (mode !== 'everything') fireEvent.click(options.getByLabelText('Midpoint'));
+    if (mode === 'transcript') {
+      fireEvent.click(options.getByLabelText('Motion'));
+      fireEvent.click(options.getByLabelText('Frames'));
     }
-    const index = async () => act(async () => {
-      fireEvent.click(screen.getByText('Start indexing'));
-    });
-    await index();
+    await generate();
     expect(lastJobInput()).toContain(`--mode=${mode} `);
     expect(lastJobInput()).not.toContain('--generate-missing');
-    expect(decodeQuery64(lastJobInput())).toBe('tag:"cats"');
-    fireEvent.click(screen.getByLabelText('Generate missing transcripts'));
-    await index();
+    fireEvent.click(options.getByLabelText('Generate missing transcripts'));
+    await generate();
     expect(lastJobInput()).toContain('--generate-missing');
-    fireEvent.click(screen.getByRole('button', { name: 'Photo' }));
-    await index();
-    expect(lastJobInput()).not.toContain('--generate-missing');
+    fireEvent.click(options.getByText('Midpoint only'));
+    await generate();
+    expect(lastJobInput()).toBe(`embed "${video}"`);
   });
 
   it('is not offered when no job can be launched (signed out)', () => {

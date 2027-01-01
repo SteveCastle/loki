@@ -8,7 +8,6 @@ import eyeOpen from '../../../../assets/eye-open.svg';
 import eyeClosed from '../../../../assets/eye-closed.svg';
 import FileMetadata from './file-metadata';
 import Duplicates from './duplicates';
-import Thumbnails from './thumbnails';
 import Transcript from './transcript';
 import ImageTranscript from './image-transcript';
 import Transformations from './transformations';
@@ -35,13 +34,6 @@ const tabs = [
     label: 'Transcript',
     fileTypes: [FileTypes.Image, FileTypes.Audio, FileTypes.Video],
     actions: ['followMetadata'],
-    active: true,
-  },
-  {
-    key: 'thumbnails',
-    label: 'Thumbnails',
-    actions: [],
-    fileTypes: [FileTypes.Image, FileTypes.Video],
     active: true,
   },
   {
@@ -82,8 +74,8 @@ export default function Metadata() {
       'metadata.activeTab',
       0
     ) as number;
-    const legacyTab = tabs[legacyIndex]?.key || 'tags';
-    return legacyTab;
+    // Preserve old numeric tab positions after moving thumbnails to Previews.
+    return ['tags', 'transcript', 'tags', 'transformations', 'duplicates', 'jobs'][legacyIndex] ?? 'tags';
   });
   const { libraryService } = useContext(GlobalStateContext);
   const followTranscript = useSelector(
@@ -118,7 +110,7 @@ export default function Metadata() {
   const itemType = getFileType(item?.path || '');
 
   // The tab the user last picked is remembered as-is; when it doesn't apply
-  // (no thumbnails for audio, Jobs or Duplicates while the server check is pending or
+  // (Jobs or Duplicates while the server check is pending or
   // before an item has loaded) the first available tab shows instead, without
   // overwriting the choice, so it comes back as soon as it applies again.
   const handleTabChange = (key: string) => {
@@ -176,11 +168,6 @@ export default function Metadata() {
       </div>
       <div className={`tab-content`}>
         {shownTabKey === 'tags' && item && <FileMetadata item={item} />}
-        {shownTabKey === 'thumbnails' && item && (
-          <div className="thumbnails-container">
-            <Thumbnails path={item.path} />
-          </div>
-        )}
         {shownTabKey === 'transcript' &&
           (itemType === FileTypes.Image ? (
             item && <ImageTranscript path={item.path} key={item.path} />

@@ -1,19 +1,15 @@
 import { useEffect, useState } from 'react';
 import { mediaServerBase } from '../../platform';
 import { fmtSize } from '../../onboarding/requirements';
-import SearchModeSwitch from '../search-mode-switch';
+import usePalettePopover from '../../hooks/usePalettePopover';
 import {
   DINO,
   INDEX_OPTIONS_KEY,
   readIndexOptions,
   type IndexOptions,
-  includesSpeech,
-  momentNames,
-  momentScopes,
   SIGLIP,
-  type SearchMode,
-  type VideoScope,
 } from '../../query/moments';
+import { allTracks, type VideoTracks } from './index-plan';
 
 interface IndexStatus {
   frames: number;
@@ -24,43 +20,44 @@ interface IndexStatus {
   motionReady: boolean;
 }
 
+const choices = [
+  ['midpoint', 'Midpoint', 'One image from the middle of each video'],
+  ['frames', 'Frames', 'Sample still frames throughout each video'],
+  ['motion', 'Motion', 'Index short video clips for motion search'],
+  ['speech', 'Speech', 'Index timestamped transcript text'],
+] as const;
+
 type Props = {
   authToken: string;
-  canVideo: boolean;
-  // May need to materialize the exact current search results. Only compute
-  // this after the user starts the job, never while opening the palette.
-  target: (videoOnly: boolean) => string;
-  onQueued: () => void;
+  tracks: VideoTracks;
+  change: (tracks: VideoTracks) => void;
+  generate: boolean;
+  setGenerate: (value: boolean) => void;
+  transcribing: boolean;
+  onClear: () => void;
+  busy: boolean;
 };
 
-export default function VideoMoments({
+export default function VideoIndexOptions({
   authToken,
-  canVideo,
-  target,
-  onQueued,
+  tracks,
+  change,
+  generate,
+  setGenerate,
+  transcribing,
+  onClear,
+  busy,
 }: Props) {
+  const { open, setOpen, root, trigger, panel, id } = usePalettePopover();
   const [options, setOptions] = useState(readIndexOptions);
-  const [expanded, setExpanded] = useState(false);
   const [status, setStatus] = useState<IndexStatus>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [overwrite, setOverwrite] = useState(false);
-  const [generate, setGenerate] = useState(false);
   const { model, fps, window: seconds } = options;
-  const [requested, setRequested] = useState<SearchMode>('everything');
-  const [custom, setCustom] = useState<VideoScope>('all');
-  const choice = canVideo ? requested : 'photo';
-  const mode = choice === 'video' ? custom : 'all';
-  const speech = choice !== 'photo' && includesSpeech(mode);
-  const frames =
-    choice !== 'photo' &&
-    (mode === 'frames' || mode === 'both' || mode === 'all');
-  const motion =
-    choice !== 'photo' &&
-    (mode === 'motion' || mode === 'both' || mode === 'all');
-  // Combined search uses the same text prompt for speech and visuals.
-  // DINOv2 is image-only and cannot encode that prompt.
-  const frameModel = mode === 'all' ? SIGLIP : model;
+  const { frames, motion, speech } = tracks;
+  const selected = choices.filter(([key]) => tracks[key]);
+  const close = () => {
+    setOpen(false);
+    trigger.current?.focus();
+  };
   const edit = (patch: Partial<IndexOptions>) => {
     const next = { ...options, ...patch };
     setOptions(next);
@@ -72,7 +69,7 @@ export default function VideoMoments({
   };
 
   useEffect(() => {
-    if (!expanded || choice === 'photo') return undefined;
+    if (!open) return undefined;
     const controller = new AbortController();
     fetch(`${mediaServerBase}/api/media/moments/status`, {
       headers: { Authorization: `Bearer ${authToken}` },
@@ -86,238 +83,182 @@ export default function VideoMoments({
       })
       .catch(() => {}); // Status is informational. Job creation reports errors.
     return () => controller.abort();
-  }, [expanded, authToken, choice]);
-
-  const submit = async (clear: boolean) => {
-    if (busy || (clear && choice !== 'video')) return;
-    setError('');
-    try {
-      const tail = target(choice === 'video');
-      if (!tail) throw new Error('No matching files to index.');
-      if (
-        clear &&
-        !window.confirm(
-          `Clear the ${momentNames[
-            mode
-          ].toLowerCase()} index for matching videos? The videos, transcripts and tags will be kept.`
-        )
-      )
-        return;
-      setBusy(true);
-      const input = [
-        ...(choice === 'photo'
-          ? ['embed']
-          : [
-              'video-embed',
-              `--mode=${choice === 'everything' ? choice : mode}`,
-            ]),
-        ...(frames ? [`--model=${frameModel}`, `--fps=${fps}`] : []),
-        ...(motion ? [`--window=${seconds}`] : []),
-        ...(speech && generate && !clear ? ['--generate-missing'] : []),
-        ...(clear ? ['--clear'] : overwrite ? ['--overwrite'] : []),
-        tail,
-      ].join(' ');
-      const res = await fetch(`${mediaServerBase}/create`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ input }),
-        signal: AbortSignal.timeout(15000),
-        redirect: 'error',
-      });
-      if (!res.ok)
-        throw new Error(
-          (await res.text()).slice(0, 180) || `HTTP ${res.status}`
-        );
-      onQueued();
-    } catch (e) {
-      setError(
-        e instanceof Error ? e.message : 'Unable to queue video embedding.'
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
+  }, [open, authToken]);
 
   return (
-    <section className="video-moments" aria-label="Search indexing">
-      {canVideo && (
-        <div className="generate-mode-row">
-          <span className="generate-label">Index</span>
-          <SearchModeSwitch
-            index
-            mode={choice}
-            onChange={(next) => {
-              setRequested(next);
-              setCustom('all');
-              setGenerate(false);
-              setOverwrite(false);
-              setExpanded(false);
-              setError('');
-            }}
+    <div
+      className="index-options"
+      ref={root}
+      onBlur={(event) => {
+        if (
+          event.relatedTarget &&
+          !event.currentTarget.contains(event.relatedTarget as Node)
+        )
+          setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && open) {
+          event.stopPropagation();
+          event.preventDefault();
+          close();
+        }
+      }}
+    >
+      <button
+        type="button"
+        className="index-trigger"
+        ref={trigger}
+        title={
+          'Video indexing · ' + selected.map(([, name]) => name).join(', ')
+        }
+        aria-label="Video indexing options"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => setOpen(!open)}
+      >
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <path
+            d="m2 4 4 4 4-4"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            fill="none"
           />
-        </div>
-      )}
-      {speech && (
-        <div className="video-transcript-mode">
-          <label
-            className="capture-language"
-            title="Leave unchecked to use existing transcripts only. New transcripts are saved to the library and beside the video as .vtt files."
-          >
-            <input
-              type="checkbox"
-              checked={generate}
-              onChange={(e) => setGenerate(e.target.checked)}
-            />
-            Generate missing transcripts
-          </label>
-          {generate && (
-            <div className="video-transcript-hint">
-              Saves to the library and .vtt files.
-            </div>
-          )}
-        </div>
-      )}
-      <div className="generate-mode-row">
-        <button
-          type="button"
-          className="generate-run-btn"
-          disabled={busy}
-          onClick={() => submit(false)}
-          title={
-            !canVideo
-              ? 'Build the photo index for this selection'
-              : choice === 'photo'
-              ? 'Index photos and one thumbnail per video'
-              : choice === 'video'
-              ? 'Index matching video moments'
-              : 'Index photos, video thumbnails, frames, motion and speech'
-          }
-        >
-          {busy
-            ? 'Queuing…'
-            : overwrite
-            ? 'Rebuild index'
-            : canVideo
-            ? 'Start indexing'
-            : 'Index photos'}
-        </button>
-        <button
-          type="button"
-          className="video-moments-options"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-          title="Search index options and coverage"
-        >
-          {expanded ? '▴' : '▾'}{' '}
-          {mode === 'all' ? 'Options' : momentNames[mode]}
-        </button>
-      </div>
-      {expanded && (
+        </svg>
+      </button>
+      {open && (
         <div
-          className="video-index-fields"
-          onKeyDown={(e) => e.stopPropagation()}
+          className="query-mode-options video-index-fields"
+          role="dialog"
+          aria-label="Video indexing"
+          id={id}
+          ref={panel}
         >
-          {choice === 'video' && (
-            <label className="capture-language">
-              <span>Include</span>
-              <select
-                value={mode}
-                onChange={(e) => {
-                  const next = e.target.value as VideoScope;
-                  if (!includesSpeech(next)) setGenerate(false);
-                  setCustom(next);
-                }}
-              >
-                {momentScopes.map((s) => (
-                  <option key={s} value={s}>
-                    {momentNames[s]}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {frames && (
-            <>
-              <label className="capture-language">
-                <span>Frame model</span>
-                <select
-                  value={frameModel}
-                  disabled={mode === 'all'}
-                  onChange={(e) => edit({ model: e.target.value })}
-                >
-                  <option value={SIGLIP}>SigLIP 2</option>
-                  <option value={DINO}>DINOv2 · image only</option>
-                </select>
-              </label>
-              <label className="capture-language">
-                <span>Sample rate</span>
-                <select
-                  value={fps}
-                  onChange={(e) => edit({ fps: Number(e.target.value) })}
-                >
-                  <option value="0.5">Every 2 seconds</option>
-                  <option value="1">Every second</option>
-                  <option value="2">2 frames per second</option>
-                  <option value="4">4 frames per second</option>
-                </select>
-              </label>
-            </>
-          )}
-          {motion && (
-            <label className="capture-language">
-              <span>Clipstral</span>
-              <select
-                value={seconds}
-                onChange={(e) => edit({ window: Number(e.target.value) })}
-              >
-                {[2, 4, 8].map((n) => (
-                  <option key={n} value={n}>
-                    {n} second clips
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <label className="capture-language">
-            <input
-              type="checkbox"
-              checked={overwrite}
-              onChange={(e) => setOverwrite(e.target.checked)}
-            />
-            Rebuild existing embeddings
-          </label>
-          {status && choice !== 'photo' && (
-            <p>
-              {status.videos.toLocaleString()} videos ·{' '}
-              {status.frames.toLocaleString()} frames ·{' '}
-              {status.clips.toLocaleString()} clips
-              {' · '}
-              {(status.transcripts ?? 0).toLocaleString()} transcript cues
-              {status.bytes > 0 && ` · ${fmtSize(status.bytes)}`}
-            </p>
-          )}
-          {status?.motionReady === false && (motion || speech) && (
-            <p>
-              Motion and transcript search require Clipstral on the server.
-              Choose Frames only to use the image model.
-            </p>
-          )}
-          {choice === 'video' && (
+          <div className="generate-mode-row">
+            <strong>Video indexing</strong>
+            <button type="button" className="person-rename-btn" onClick={close}>
+              Done
+            </button>
+          </div>
+          <div className="index-presets">
+            <button type="button" onClick={() => change(allTracks)}>
+              All
+            </button>
             <button
               type="button"
-              className="video-moments-options"
-              disabled={busy}
-              onClick={() => submit(true)}
+              onClick={() =>
+                change({
+                  midpoint: true,
+                  frames: false,
+                  motion: false,
+                  speech: false,
+                })
+              }
             >
-              Clear video index · {momentNames[mode]}…
+              Midpoint only
             </button>
+          </div>
+          <div className="index-tracks">
+            {choices.map(([key, name, description]) => (
+              <label key={key} title={description}>
+                <input
+                  type="checkbox"
+                  checked={tracks[key]}
+                  disabled={selected.length === 1 && tracks[key]}
+                  onChange={() => change({ ...tracks, [key]: !tracks[key] })}
+                />
+                {name}
+              </label>
+            ))}
+          </div>
+          {speech &&
+            (transcribing ? (
+              <span>
+                Speech will use the transcripts generated in this run.
+              </span>
+            ) : (
+              <label title="Off uses existing transcripts only. New transcripts are saved to the library and .vtt files.">
+                <input
+                  type="checkbox"
+                  checked={generate}
+                  onChange={(e) => setGenerate(e.target.checked)}
+                />
+                Generate missing transcripts
+              </label>
+            ))}
+          {(frames || motion || speech) && (
+            <details>
+              <summary>Advanced settings and coverage</summary>
+              {frames && (
+                <>
+                  <label className="capture-language">
+                    <span>Frame model</span>
+                    <select
+                      value={model}
+                      onChange={(e) => edit({ model: e.target.value })}
+                    >
+                      <option value={SIGLIP}>SigLIP 2</option>
+                      <option value={DINO}>DINOv2 · image only</option>
+                    </select>
+                  </label>
+                  <label className="capture-language">
+                    <span>Sample rate</span>
+                    <select
+                      value={fps}
+                      onChange={(e) => edit({ fps: Number(e.target.value) })}
+                    >
+                      <option value="0.5">Every 2 seconds</option>
+                      <option value="1">Every second</option>
+                      <option value="2">2 frames per second</option>
+                      <option value="4">4 frames per second</option>
+                    </select>
+                  </label>
+                </>
+              )}
+              {motion && (
+                <label className="capture-language">
+                  <span>Motion window</span>
+                  <select
+                    value={seconds}
+                    onChange={(e) => edit({ window: Number(e.target.value) })}
+                  >
+                    {[2, 4, 8].map((n) => (
+                      <option key={n} value={n}>
+                        {n} second clips
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {status && (
+                <p>
+                  {status.videos.toLocaleString()} videos ·{' '}
+                  {status.frames.toLocaleString()} frames ·{' '}
+                  {status.clips.toLocaleString()} clips
+                  {' · '}
+                  {(status.transcripts ?? 0).toLocaleString()} transcript cues
+                  {status.bytes > 0 && ` · ${fmtSize(status.bytes)}`}
+                </p>
+              )}
+              {status?.motionReady === false && (motion || speech) && (
+                <p>
+                  Motion and transcript search require Clipstral on the server.
+                  Use Midpoint or Frames to index without it.
+                </p>
+              )}
+
+              <button
+                type="button"
+                className="index-clear"
+                disabled={busy}
+                onClick={onClear}
+              >
+                Clear selected video tracks…
+              </button>
+            </details>
           )}
         </div>
       )}
-      {error && <span role="alert">{error}</span>}
-    </section>
+    </div>
   );
 }
