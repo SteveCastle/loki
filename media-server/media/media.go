@@ -1356,6 +1356,14 @@ func RemoveItemsFromDBStream(ctx context.Context, db *sql.DB, paths []string, on
 				`DELETE FROM media_tag_by_category WHERE media_path IN (%s)`, &batchTagsRemoved},
 			{"embeddings", []string{"media_embedding"},
 				`DELETE FROM media_embedding WHERE media_path IN (%s)`, &result.EmbeddingsRemoved},
+			{"pending embedding repairs", []string{"embedding_repairs"},
+				`DELETE FROM embedding_repairs WHERE media_path IN (%s)`, nil},
+			// Cleanup can be erasing an orphan whose media row is already gone.
+			// State triggers remove the vectors by source ID in either case.
+			{"video frame and motion indexes", []string{"video_index_state"},
+				`DELETE FROM video_index_state WHERE media_path IN (%s)`, nil},
+			{"video transcript indexes", []string{"video_transcript_state"},
+				`DELETE FROM video_transcript_state WHERE media_path IN (%s)`, nil},
 			{"person covers", []string{"person", "face"},
 				`UPDATE person SET cover_face_id = NULL WHERE cover_face_id IN (SELECT id FROM face WHERE media_path IN (%s))`, nil},
 			{"face vetoes", []string{"face_veto", "face"},

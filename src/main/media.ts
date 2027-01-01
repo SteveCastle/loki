@@ -707,10 +707,17 @@ const MOVABLE_PATH_COLUMNS: Array<{ table: string; column: string }> = [
   { table: 'media', column: 'path' },
   { table: 'media_tag_by_category', column: 'media_path' },
   { table: 'media_embedding', column: 'media_path' },
+  { table: 'embedding_repairs', column: 'media_path' },
+  // All frame and motion vectors reference video_index_state.id. Cue
+  // vectors use video_transcript_state.id. Keep these IDs stable on moves.
+  { table: 'video_index_state', column: 'media_path' },
+  { table: 'video_transcript_state', column: 'media_path' },
   { table: 'face', column: 'media_path' },
   { table: 'face_scan', column: 'media_path' },
   { table: 'battle', column: 'winner_path' },
   { table: 'battle', column: 'loser_path' },
+  { table: 'duplicate_member', column: 'media_path' },
+  { table: 'duplicate_group', column: 'anchor_path' },
 ];
 
 /** Thrown when the destination already belongs to another media row. */
@@ -812,34 +819,46 @@ const moveMedia =
 
     if (pairs.length > 0) {
       const moving = new Set(pairs.map((p) => p.from));
-      const placeholders = pairs.map(() => '?').join(',');
-      const taken: Array<{ path: string }> = await db.all(
-        `SELECT "path" FROM media WHERE "path" IN (${placeholders})`,
-        pairs.map((p) => p.to),
-        'moveMedia:conflicts'
-      );
-      // A destination that is itself moving out of the way is not a conflict.
-      const conflicts = taken.map((r) => r.path).filter((p) => !moving.has(p));
+      // Bound bind variables for moves of entire library folders.
+      const conflicts: string[] = [];
+      for (let i = 0; i < pairs.length; i += 500) {
+        const destinations = pairs.slice(i, i + 500).map((p) => p.to);
+        const placeholders = destinations.map(() => '?').join(',');
+        const taken: Array<{ path: string }> = await db.all(
+          `SELECT "path" FROM media WHERE "path" IN (${placeholders})`,
+          destinations,
+          'moveMedia:conflicts'
+        );
+        for (const row of taken) {
+          if (!moving.has(row.path)) conflicts.push(row.path);
+        }
+      }
       if (conflicts.length > 0) throw new MoveConflictError(conflicts);
     }
 
-    const present = new Map<string, boolean>();
-    for (const { table } of MOVABLE_PATH_COLUMNS) {
-      if (!present.has(table)) {
-        // eslint-disable-next-line no-await-in-loop
-        present.set(table, await tableExists(db, table));
-      }
-    }
+    const present = await libraryTables(db);
 
     try {
       await db.withTransaction(async () => {
+        // Legacy libraries declare path references without ON UPDATE CASCADE.
+        await db.run('PRAGMA defer_foreign_keys = ON');
         for (const { table, column } of MOVABLE_PATH_COLUMNS) {
           // A viewer-only library has no face/embedding tables; skipping is
           // correct, and the absent key tells the caller it was skipped.
-          if (!present.get(table)) continue;
+          if (!present.has(table)) continue;
           const quoted = column === 'path' ? '"path"' : column;
           const where = matchClause(quoted, from, prefix);
           const set = rewriteExpr(quoted, from, to, prefix);
+          if (table === 'media_embedding' && present.has('embedding_changes')) {
+            // The server caches whole-file embeddings. Publish both ends
+            // inside this transaction, including for folder rewrites.
+            await db.run(
+              `INSERT INTO embedding_changes(media_path)
+               SELECT media_path FROM media_embedding WHERE ${where.where}
+               UNION SELECT ${set.expr} FROM media_embedding WHERE ${where.where}`,
+              [...where.args, ...set.args, ...where.args]
+            );
+          }
           // eslint-disable-next-line no-await-in-loop
           const res = await db.run(
             `UPDATE ${table} SET ${quoted} = ${set.expr} WHERE ${where.where}`,
@@ -877,13 +896,9 @@ export interface ForgetMediaResult {
   battles: number;
 }
 
-async function tableExists(db: Database, name: string): Promise<boolean> {
-  const row = await db.get(
-    `SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?`,
-    [name],
-    'forgetMedia:tableExists'
-  );
-  return !!row;
+async function libraryTables(db: Database): Promise<Set<string>> {
+  const rows = await db.all("SELECT name FROM sqlite_master WHERE type = 'table'");
+  return new Set(rows.map((row) => row.name));
 }
 
 // eraseMediaReferences: the one routine that removes EVERY database reference
@@ -902,11 +917,7 @@ export async function eraseMediaReferences(
     faces: 0,
     battles: 0,
   };
-  const [hasEmbeddings, hasFaces, hasFaceScan, hasPerson] = await Promise.all(
-    ['media_embedding', 'face', 'face_scan', 'person'].map((t) =>
-      tableExists(db, t)
-    )
-  );
+  const tables = await libraryTables(db);
 
   await db.withTransaction(async () => {
     const tags = await db.run(
@@ -916,25 +927,36 @@ export async function eraseMediaReferences(
     );
     result.tags = tags.changes;
 
-    if (hasEmbeddings) {
+    // Erase even when a prior operation already removed the media row.
+    // The state-delete triggers remove samples by indexed source ID.
+    for (const table of [
+      'video_index_state',
+      'video_transcript_state',
+      'embedding_repairs',
+    ]) {
+      if (tables.has(table)) {
+        await db.run(`DELETE FROM ${table} WHERE media_path = ?`, [filePath]);
+      }
+    }
+    if (tables.has('media_embedding')) {
       const embeddings = await db.run(
         'DELETE FROM media_embedding WHERE media_path = ?',
         [filePath],
         'forgetMedia:embeddings'
       );
       result.embeddings = embeddings.changes;
-      if (embeddings.changes && (await tableExists(db, 'embedding_changes'))) {
+      if (embeddings.changes && tables.has('embedding_changes')) {
         await db.run('INSERT INTO embedding_changes(media_path) VALUES(?)', [
           filePath,
         ]);
       }
     }
 
-    if (hasFaces) {
+    if (tables.has('face')) {
       // Curation assertions and cover pointers reference face ids, so they
       // have to go before the face rows they point at — otherwise the
       // subqueries below match nothing and the rows are orphaned forever.
-      if (hasPerson) {
+      if (tables.has('person')) {
         await db.run(
           `UPDATE person SET cover_face_id = NULL
              WHERE cover_face_id IN (SELECT id FROM face WHERE media_path = ?)`,
@@ -970,7 +992,7 @@ export async function eraseMediaReferences(
       for (const del of constraintDeletes) {
         // Each constraint table is itself optional on older libraries.
         // eslint-disable-next-line no-await-in-loop
-        if (!(await tableExists(db, del.table))) continue;
+        if (!tables.has(del.table)) continue;
         // eslint-disable-next-line no-await-in-loop
         await db.run(del.sql, del.params, `forgetMedia:${del.table}`);
       }
@@ -981,12 +1003,38 @@ export async function eraseMediaReferences(
       );
       result.faces = faces.changes;
     }
-    if (hasFaceScan) {
+    if (tables.has('face_scan')) {
       await db.run(
         'DELETE FROM face_scan WHERE media_path = ?',
         [filePath],
         'forgetMedia:faceScan'
       );
+    }
+
+    if (tables.has('duplicate_member') && tables.has('duplicate_group')) {
+      // A media path belongs to at most one group. Keep the same group
+      // pruning and replacement-anchor rules as the server's batch erase.
+      const group = await db.get(
+        'SELECT group_id FROM duplicate_member WHERE media_path = ?',
+        [filePath]
+      );
+      if (group) {
+        await db.run('DELETE FROM duplicate_member WHERE media_path = ?', [filePath]);
+        const members = await db.all(
+          `SELECT media_path FROM duplicate_member WHERE group_id = ?
+           ORDER BY excluded, score DESC, media_path LIMIT 2`,
+          [group.group_id]
+        );
+        if (members.length < 2) {
+          await db.run('DELETE FROM duplicate_member WHERE group_id = ?', [group.group_id]);
+          await db.run('DELETE FROM duplicate_group WHERE id = ?', [group.group_id]);
+        } else {
+          await db.run(
+            'UPDATE duplicate_group SET anchor_path = ? WHERE id = ? AND anchor_path = ?',
+            [members[0].media_path, group.group_id, filePath]
+          );
+        }
+      }
     }
 
     // Battle-log rows name the path directly; leaving them would keep a
@@ -1086,7 +1134,7 @@ const mergeItemMetadata =
 
     // Embedding table belongs to the Go server's schema — a viewer-only
     // library may not have it (same guard as eraseMediaReferences above).
-    const hasEmbeddings = await tableExists(db, 'media_embedding');
+    const hasEmbeddings = (await libraryTables(db)).has('media_embedding');
     const mergeVectors = hasEmbeddings
       ? await prepareMergedEmbeddings(db, target, sources)
       : null;
@@ -1268,7 +1316,8 @@ async function insertMedia(db: Database, filePath: string): Promise<void> {
       stats = await fs.promises.stat(filePath);
     } catch {
       console.error('File does not exist:', filePath);
-      db.run('DELETE FROM media WHERE path = ?', [filePath]);
+      // A transient stat failure (for example, an offline drive) is not
+      // a request to forget this path or discard its indexes.
       return;
     }
 

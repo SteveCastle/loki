@@ -1,6 +1,7 @@
 import path from 'path';
 import * as fs from 'fs';
 import { Database } from './database';
+import { moveMedia } from './media';
 import { runCount } from './count-lane';
 import { retryAsync, isDatabaseLockedError } from './db-retry';
 import { IpcMainInvokeEvent, dialog, BrowserWindow } from 'electron';
@@ -841,10 +842,21 @@ const applyEloOrdering =
     return { count: mediaItems.length };
   };
 
+// Keep the file revision used by the video indexes across a copy.
+async function copyForConsolidation(source: string, destination: string) {
+  const stat = await fs.promises.stat(source);
+  await fs.promises.copyFile(source, destination, fs.constants.COPYFILE_EXCL);
+  // Avoid rounding nanoseconds on systems where copyFile preserves mtime.
+  const copy = await fs.promises.stat(destination);
+  if (copy.mtimeMs !== stat.mtimeMs) {
+    await fs.promises.utimes(destination, stat.atimeMs / 1000, stat.mtimeMs / 1000);
+  }
+}
+
 type ConsolidateTagFilesInput = [string, string];
 const consolidateTagFiles =
   (db: Database) =>
-  async (_: IpcMainInvokeEvent, args: ConsolidateTagFilesInput) => {
+  async (event: IpcMainInvokeEvent, args: ConsolidateTagFilesInput) => {
     const [tagLabel, targetDir] = args;
 
     // Create a subfolder named after the tag inside the target directory
@@ -885,20 +897,8 @@ const consolidateTagFiles =
       }
 
       try {
-        fs.copyFileSync(sourcePath, destPath);
-
-        // Update media path
-        await db.run(`UPDATE media SET path = $1 WHERE path = $2`, [
-          destPath,
-          sourcePath,
-        ]);
-
-        // Update all media_tag_by_category references
-        await db.run(
-          `UPDATE media_tag_by_category SET media_path = $1 WHERE media_path = $2`,
-          [destPath, sourcePath]
-        );
-
+        await copyForConsolidation(sourcePath, destPath);
+        await moveMedia(db)(event, [sourcePath, destPath]);
         copied++;
       } catch (e) {
         console.error(`Failed to copy ${sourcePath} to ${destPath}:`, e);
@@ -912,7 +912,7 @@ const consolidateTagFiles =
 type ConsolidateCategoryFilesInput = [string, string];
 const consolidateCategoryFiles =
   (db: Database) =>
-  async (_: IpcMainInvokeEvent, args: ConsolidateCategoryFilesInput) => {
+  async (event: IpcMainInvokeEvent, args: ConsolidateCategoryFilesInput) => {
     const [categoryLabel, targetDir] = args;
 
     // Create a subfolder named after the category inside the target directory
@@ -964,20 +964,11 @@ const consolidateCategoryFiles =
       }
 
       try {
-        fs.copyFileSync(effectiveSource, destPath);
+        await copyForConsolidation(effectiveSource, destPath);
 
         // Only update DB path on first copy (avoid double-updating)
         if (!alreadyCopied.has(sourcePath)) {
-          await db.run(`UPDATE media SET path = $1 WHERE path = $2`, [
-            destPath,
-            sourcePath,
-          ]);
-
-          await db.run(
-            `UPDATE media_tag_by_category SET media_path = $1 WHERE media_path = $2`,
-            [destPath, sourcePath]
-          );
-
+          await moveMedia(db)(event, [sourcePath, destPath]);
           alreadyCopied.set(sourcePath, destPath);
         }
 
