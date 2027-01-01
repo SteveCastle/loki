@@ -58,6 +58,7 @@ it('shows raw similarity instead of a fused rank and reserves 100% for exact mat
   expect(similarityBadge({ score: 0.8, similarityScore: 1 })).toBe('100%');
   expect(similarityBadge({ score: 0.998 })).toBe('99%');
   expect(similarityBadge({ score: 1, similarityScore: NaN })).toBeUndefined();
+  expect(similarityBadge({ score: 0.2, similarityScore: 0.98, supplemental: true })).toBeUndefined();
 });
 
 it('defaults to Everything and submits an unscoped Photo search only when selected', () => {

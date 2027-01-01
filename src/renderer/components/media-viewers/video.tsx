@@ -31,6 +31,7 @@ type Props = {
   initialTimestamp?: number;
   startTime?: number;
   isMoment?: boolean;
+  frameMatch?: boolean;
   orientation: 'portrait' | 'landscape' | 'unknown';
   onTimestampChange?: (timestamp: number) => void;
   cache?: 'thumbnail_path_1200' | 'thumbnail_path_600' | false;
@@ -80,6 +81,7 @@ export function Video({
   initialTimestamp = 0,
   startTime: requestedTime,
   isMoment = false,
+  frameMatch = false,
   coverSize = { width: 0, height: 0 },
   orientation = 'unknown',
   onTimestampChange = () => {
@@ -881,7 +883,7 @@ export function Video({
 
   return (
     <video
-      key={`${path}-${initialTimestamp}-${startTime}`}
+      key={`${path}-${initialTimestamp}-${startTime}-${frameMatch}`}
       style={
         scaleMode === 'cover' && coverSize.height && coverSize.width
           ? { height: coverSize.height, width: coverSize.width }
@@ -891,6 +893,15 @@ export function Video({
       }
       ref={mediaRef}
       className={`Video ${scaleMode} ${orientation}`}
+      onLoadedMetadata={(e) => {
+        // The cached four-second loop starts up to two seconds before
+        // the match. Begin near the scored frame, then loop as usual.
+        if (!frameMatch || !startTime) return;
+        const video = e.currentTarget;
+        if (Number.isFinite(video.duration) && video.duration > 0) {
+          video.currentTime = Math.min(startTime, 2, Math.max(0, video.duration - 0.04));
+        }
+      }}
       onLoadedData={(e) => {
         retrying.current = false;
         reportThumbnailAccess?.(path, cache, previewTime, isMoment);

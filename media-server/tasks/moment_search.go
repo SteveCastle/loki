@@ -24,6 +24,8 @@ type MomentQuery struct {
 	Limit             int
 	Allowed           func(string) bool
 	frameQuery        []float32
+	frameScore        *frameSimilarity
+	indexedTime       *int64 // exact stored frame used as the query, in milliseconds
 	motionHits        []MomentHit
 	learned           *learnedMotion
 	photo             *learnedMotion
@@ -46,6 +48,7 @@ type MomentHit struct {
 	// When rank fusion replaces Score, keep the original measurement for display.
 	SimilarityScore *float32
 	step            int64
+	reference       bool // break exact ties in favor of the selected frame
 }
 
 func (h *MomentHit) copyEvidence(src MomentHit) {
@@ -63,14 +66,56 @@ func (h *MomentHit) setRank(rank float32) {
 	h.Score = rank
 }
 
-// A single still reference should return nearest neighbors, including the
-// source and duplicates. Text blends and timed clips use separate rankers.
+// Only an image may use its whole-file embedding as the query frame.
 func (q MomentQuery) stillReference() bool {
 	if len(q.Terms) != 1 || q.Terms[0].Weight <= 0 {
 		return false
 	}
 	t := q.Terms[0]
 	return t.Kind == "image" || (t.Kind == "path" && mediaext.IsImage(t.Value))
+}
+
+// A single visual reference asks for nearest neighbors by appearance. A
+// video contributes its selected frame (or midpoint), never its whole-file
+// embedding in place of a specific timestamp. Motion-only stays clip-based.
+func (q MomentQuery) videoReference() bool {
+	return len(q.Terms) == 1 && q.Terms[0].Weight > 0 &&
+		q.Terms[0].Kind == "path" && mediaext.IsVideo(q.Terms[0].Value)
+}
+
+func (q MomentQuery) appearanceReference() bool {
+	return q.stillReference() || q.videoReference()
+}
+
+// Reuse the exact, current sample when searching from a previous result.
+// Never round to the nearest indexed second across a possible scene cut.
+func (q *MomentQuery) indexedFrame(ctx context.Context, db *sql.DB) ([]float32, error) {
+	if q.Time == nil || !q.videoReference() {
+		return nil, nil
+	}
+	if !(*q.Time >= 0 && *q.Time <= 1e9) {
+		return nil, errors.New("invalid reference time")
+	}
+	ms := int64(math.Round(*q.Time * 1000))
+	var b []byte
+	err := db.QueryRowContext(ctx, "SELECT f.vector "+currentFrameSQL+" AND f.start_ms=?",
+		q.Terms[0].Value, q.FrameModel, ms).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	v := make([]float32, len(b))
+	for i, x := range b {
+		v[i] = float32(int8(x))
+	}
+	v, err = checkedMomentVector(v, media.EmbeddingDimension(q.FrameModel))
+	if err != nil {
+		return nil, nil // corrupt or obsolete sample: decode the actual frame
+	}
+	q.indexedTime = &ms
+	return v, nil
 }
 
 func (q MomentQuery) classifier(motion bool) *learnedMotion {
@@ -210,6 +255,9 @@ func betterMoment(a, b MomentHit) bool {
 	if a.Score != b.Score {
 		return a.Score > b.Score
 	}
+	if a.reference != b.reference {
+		return a.reference
+	}
 	if a.Path != b.Path {
 		return a.Path < b.Path
 	}
@@ -236,6 +284,7 @@ func topMoments(ctx context.Context, db *sql.DB, model string, motion bool, quer
 	// The exact single-concept query and its classifier point in the same direction.
 	// Use the unscaled weights once so the learned bias stays meaningful.
 	singleHead := classifier != nil && classifier.singleClassifier()
+	centered := !motion && classifier == nil && q.frameScore != nil && q.frameScore.model == model
 	if singleHead {
 		query = classifier.required[0].Weights
 	}
@@ -262,6 +311,8 @@ func topMoments(ctx context.Context, db *sql.DB, model string, motion bool, quer
 		var norm int64
 		if singleHead {
 			raw, norm = momentDotAndNorm[float64](query, b)
+		} else if centered {
+			dot, norm = q.frameScore.quantized(b)
 		} else {
 			dot, norm = momentDotAndNorm[float32](query, b)
 		}
@@ -274,8 +325,17 @@ func topMoments(ctx context.Context, db *sql.DB, model string, motion bool, quer
 		if !motion && src.FPS > 0 {
 			step = int64(1000 / src.FPS)
 		}
-		length := math.Sqrt(float64(norm))
-		hit := MomentHit{Path: src.Path, TimeMS: (start + end) / 2, StartMS: start, EndMS: end, Score: min(1, dot/float32(length)), step: step}
+		var length float64
+		if !centered {
+			length = math.Sqrt(float64(norm))
+			dot /= float32(length)
+		}
+		hit := MomentHit{Path: src.Path, TimeMS: (start + end) / 2, StartMS: start, EndMS: end, Score: min(1, dot), step: step}
+		if !motion && q.indexedTime != nil && start == *q.indexedTime && src.Path == q.Terms[0].Value && hit.Score >= .99999 {
+			// The same int8 sample can lose a few ULPs during normalization.
+			// Let it win even inside a run of identical adjacent frames.
+			hit.Score, hit.reference = 1, true
+		}
 		if model != media.TranscriptModel {
 			hit.HasMatch, hit.MatchModel = true, model
 			hit.MatchStartMS, hit.MatchEndMS = start, end
@@ -319,7 +379,7 @@ func topMoments(ctx context.Context, db *sql.DB, model string, motion bool, quer
 			prev = MomentHit{}
 			return nil
 		}
-		if prev.Path != src.Path || hit.TimeMS-prev.TimeMS > max(2000, step*2) {
+		if prev.Path != src.Path || hit.reference || hit.TimeMS-prev.TimeMS > max(2000, step*2) {
 			push()
 			left = -2
 		} else {
@@ -466,7 +526,8 @@ func acceptedMatches(hits []MomentHit, required bool) []MomentHit {
 
 // Only re-decode the leading candidates, and only for local sources. A
 // missing/offline file does not make the rest of the search unusable.
-func refineMoments(ctx context.Context, hits []MomentHit, enc MomentEncoder, query []float32, motion bool, photo *learnedMotion) {
+func (q MomentQuery) refineMoments(ctx context.Context, hits []MomentHit, enc MomentEncoder, query []float32, motion bool) {
+	photo := q.photo
 	for i := range hits[:min(5, len(hits))] {
 		h := &hits[i]
 		if strings.HasPrefix(h.Path, "s3://") || ctx.Err() != nil {
@@ -495,6 +556,9 @@ func refineMoments(ctx context.Context, hits []MomentHit, enc MomentEncoder, que
 				return err
 			}
 			s := embedvec.CosineSim(query, v)
+			if !motion && q.frameScore != nil {
+				s = q.frameScore.unit(embedvec.Normalize(v))
+			}
 			var confidence float32
 			if !motion && photo != nil {
 				var ok bool
@@ -620,12 +684,17 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery, every
 					return nil, err
 				}
 			}
+		} else if !motion {
+			v, err = q.indexedFrame(ctx, db)
+			if err != nil {
+				return nil, err
+			}
 		}
 		// Exact frame concepts require only the stored head and int8 index.
 		// Optional refinement can use an installed encoder but must not
 		// trigger a download or prevent searching an offline library.
 		var enc MomentEncoder
-		optionalMotion := motion && everything && q.stillReference()
+		optionalMotion := motion && (everything || len(frames) > 0) && q.appearanceReference()
 		if v == nil && (motion || q.photo == nil || len(q.photo.remaining) != 0) {
 			enc, err = NewMomentEncoder(ctx, model, false)
 			if err != nil {
@@ -654,6 +723,13 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery, every
 		}
 		if !motion {
 			q.frameQuery = v
+			if q.appearanceReference() {
+				mean, err := frameCenter(ctx, db, model, len(v))
+				if err != nil {
+					return nil, err
+				}
+				q.frameScore = newFrameSimilarity(model, v, mean)
+			}
 		}
 		hits, err := topMoments(ctx, db, model, motion, v, *q)
 		if err != nil {
@@ -663,7 +739,7 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery, every
 			if motion {
 				restoreMotionScores(hits)
 			}
-			refineMoments(ctx, hits, enc, v, motion, q.photo)
+			q.refineMoments(ctx, hits, enc, v, motion)
 			hits = q.falloff.rankMoments(hits, q.Limit)
 		}
 		if err := ctx.Err(); err != nil {
@@ -710,9 +786,14 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery, every
 	if !available && q.Scope != "all" && q.Scope != "both" {
 		return nil, errors.New("no indexed video moments for this model yet. Choose Index videos in the context palette first")
 	}
-	if everything && q.stillReference() {
-		q.motionHits = clips
-		return frames, nil
+	if q.appearanceReference() {
+		if everything {
+			q.motionHits = clips
+			return frames, nil
+		}
+		if len(frames) > 0 && len(clips) > 0 {
+			return q.mergeImageMatches(ctx, db, q.FrameModel, q.frameQuery, nil, frames, clips, q.Limit)
+		}
 	}
 	required := q.learned != nil && len(q.learned.required) > 0 || q.photo != nil && len(q.photo.required) > 0
 	visual := q.falloff.fuseMatches(frames, clips, q.Limit, required)

@@ -126,6 +126,25 @@ it('uses midpoint for zero and omitted tags, keeping first-frame tags and search
   ]);
 });
 
+it.each([
+  [0, true, 0],
+  [1.25, true, 1.25],
+  [27.5, true, 2],
+  [27.5, false, 0],
+] as const)('starts the cached preview for %s seconds (frame match %s) at %s', async (time, frameMatch, offset) => {
+  mockPreview.mockResolvedValue('frame.mp4');
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Video path="hit.mp4" orientation="landscape" cache="thumbnail_path_600"
+        isMoment startTime={time} frameMatch={frameMatch} />
+    </QueryClientProvider>
+  );
+  await waitFor(() => expect(video()?.getAttribute('src')).toBe('media:frame.mp4'));
+  Object.defineProperty(video(), 'duration', { value: 4 });
+  fireEvent.loadedMetadata(video());
+  expect(video().currentTime).toBe(offset);
+});
+
 it('can cancel without accepting a late response', async () => {
   let ready: (r: unknown) => void = () => undefined;
   mockOpen.mockReturnValue(new Promise((r) => (ready = r)));

@@ -4,8 +4,11 @@ import type { Item } from '../state';
 // Rank fusion changes the sort key. Prefer the underlying match score when
 // available, and never interpret a rank as a learned classifier's strength.
 export function similarityBadge(
-  item: Pick<Item, 'score' | 'similarityScore' | 'momentConcept' | 'momentConceptScore'>
+  item: Pick<Item, 'score' | 'similarityScore' | 'momentConcept' | 'momentConceptScore' | 'supplemental'>
 ): string | undefined {
+  // A motion or alternate-model fallback has its own label in the tile.
+  // Its cosine cannot be compared with the surrounding frame percentages.
+  if (item.supplemental) return undefined;
   const score = item.momentConcept
     ? item.momentConceptScore
     : item.similarityScore ?? item.score;

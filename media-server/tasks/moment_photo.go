@@ -41,15 +41,18 @@ func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit,
 	if !everything && (q.photo != nil || len(moments) > 0 || (q.Scope != "all" && q.Scope != "both")) {
 		return moments, nil
 	}
-	skip := make(map[string]bool, len(moments)+len(q.motionHits))
+	skip := make(map[string]bool, len(moments))
 	for _, hit := range moments {
-		skip[hit.Path] = true
-	}
-	for _, hit := range q.motionHits {
 		skip[hit.Path] = true
 	}
 	keep := func(path string) bool {
 		return !skip[path] && (everything || mediaext.IsVideo(path)) && (q.Allowed == nil || q.Allowed(path))
+	}
+	// When the selected frame model differs from the Photo default, a
+	// video query should retain its own embedding space. Switching here
+	// would demote even an exact frame to an alternate-model fallback.
+	if len(moments) > 0 && q.videoReference() && q.FrameModel != ActiveEmbedModel().ID {
+		return q.videoWithAlternatePhotos(ctx, db, moments, keep)
 	}
 	var photos []MomentHit
 	if q.photo != nil {
@@ -60,14 +63,14 @@ func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit,
 	if err != nil {
 		return nil, err
 	}
-	if q.stillReference() {
+	if q.appearanceReference() {
 		model := ActiveEmbedModel().ID
 		candidates := q.motionHits
 		if q.FrameModel != model {
 			candidates = append(moments, candidates...)
 			moments = nil
 		}
-		return mergeImageMatches(ctx, db, model, q.frameQuery, photos, moments, candidates, q.Limit)
+		return q.mergeImageMatches(ctx, db, model, q.frameQuery, photos, moments, candidates, q.Limit)
 	}
 	if q.photo != nil && q.learned == nil && q.photo.singleClassifier() {
 		// Both use the same decision function. Keep the timestamp first on ties.
@@ -96,12 +99,62 @@ func SearchMoments(ctx context.Context, db *sql.DB, q MomentQuery) ([]MomentHit,
 	return out, nil
 }
 
+func (q MomentQuery) videoWithAlternatePhotos(ctx context.Context, db *sql.DB, moments []MomentHit, keep func(string) bool) ([]MomentHit, error) {
+	model, _ := EmbedModelByID(q.FrameModel)
+	photos, err := q.rankPhotos(ctx, db, model, q.frameQuery, false, keep, nil)
+	if err != nil {
+		return nil, err
+	}
+	primary, err := q.mergeImageMatches(ctx, db, model.ID, q.frameQuery, photos, moments, q.motionHits, q.Limit)
+	if err != nil || len(primary) == q.Limit {
+		return primary, err
+	}
+	// Everything may also include photos indexed only by another
+	// model. Use that model's own reference and label these separately.
+	skip := make(map[string]bool, len(primary))
+	for _, h := range primary {
+		skip[h.Path] = true
+	}
+	q.FrameModel = ActiveEmbedModel().ID
+	q.frameQuery, err = q.indexedFrame(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if q.frameQuery == nil && !modelInstalled(q.FrameModel) {
+		return primary, nil
+	}
+	q.Limit -= len(primary)
+	extra, err := q.photoMatches(ctx, db, func(p string) bool { return !skip[p] && keep(p) })
+	if err != nil {
+		// An offline original must not lose usable indexed frame hits.
+		if len(primary) > 0 && q.frameQuery == nil {
+			return primary, ctx.Err()
+		}
+		return nil, err
+	}
+	for _, h := range extra {
+		h.Supplemental = true
+		primary = append(primary, h)
+	}
+	return rankWithFallbacks(primary), nil
+}
+
+// Preserve comparable measurements for display, with other models last.
+func rankWithFallbacks(out []MomentHit) []MomentHit {
+	if len(out) > 0 && out[len(out)-1].Supplemental {
+		for i := range out {
+			out[i].setRank(61 / float32(61+i))
+		}
+	}
+	return out
+}
+
 // Merge only measurements in the same embedding space with the same
-// normalization. The first list wins ties. Both inputs are already sorted.
+// normalization. The selected frame wins ties, then the first list.
 func mergeByScore(a, b []MomentHit, limit int) []MomentHit {
 	out := make([]MomentHit, 0, min(limit, len(a)+len(b)))
 	for len(out) < limit && (len(a) > 0 || len(b) > 0) {
-		if len(b) == 0 || len(a) > 0 && a[0].Score >= b[0].Score {
+		if len(b) == 0 || len(a) > 0 && (a[0].Score > b[0].Score || a[0].Score == b[0].Score && !b[0].reference) {
 			out = append(out, a[0])
 			a = a[1:]
 		} else {
@@ -114,18 +167,20 @@ func mergeByScore(a, b []MomentHit, limit int) []MomentHit {
 
 const exactSimilarity = 1 - 1e-6
 
+const currentFrameSQL = `FROM video_index_state s
+	JOIN media m ON m.path=s.media_path
+	JOIN video_frame_embedding f ON f.source=s.id
+	WHERE s.media_path=? AND s.model=? AND s.window_ms=0 AND s.samples>0
+	AND s.mtime=coalesce(m.mtime,0) AND s.size=coalesce(m.size,0)`
+
 // Motion finds additional windows. Only the best current, compatible frame
 // in each window can compete with photos by appearance. No source file I/O.
-func mergeImageMatches(ctx context.Context, db *sql.DB, model string, query []float32, photos, frames, candidates []MomentHit, limit int) ([]MomentHit, error) {
+func (q MomentQuery) mergeImageMatches(ctx context.Context, db *sql.DB, model string, query []float32, photos, frames, candidates []MomentHit, limit int) ([]MomentHit, error) {
 	if len(candidates) == 0 {
 		return mergeByScore(photos, frames, limit), nil
 	}
-	stmt, err := db.PrepareContext(ctx, `SELECT f.start_ms, f.vector FROM video_index_state s
-		JOIN media m ON m.path=s.media_path
-		JOIN video_frame_embedding f ON f.source=s.id
-		WHERE s.media_path=? AND s.model=? AND s.window_ms=0 AND s.samples>0
-		AND s.mtime=coalesce(m.mtime,0) AND s.size=coalesce(m.size,0)
-		AND f.start_ms>=? AND f.start_ms<? ORDER BY f.start_ms`)
+	stmt, err := db.PrepareContext(ctx, "SELECT f.start_ms, f.vector "+currentFrameSQL+
+		" AND f.start_ms>=? AND f.start_ms<? ORDER BY f.start_ms")
 	if err != nil {
 		return nil, err
 	}
@@ -147,11 +202,20 @@ func mergeImageMatches(ctx context.Context, db *sql.DB, model string, query []fl
 			if len(b) != len(query) {
 				continue
 			}
-			dot, norm := momentDotAndNorm[float64](query, b)
-			if norm == 0 {
-				continue
+			var score float32
+			if q.frameScore != nil && q.frameScore.model == model {
+				var norm int64
+				score, norm = q.frameScore.quantized(b)
+				if norm == 0 {
+					continue
+				}
+			} else {
+				dot, norm := momentDotAndNorm[float64](query, b)
+				if norm == 0 {
+					continue
+				}
+				score = min(1, float32(dot/math.Sqrt(float64(norm))))
 			}
-			score := min(1, float32(dot/math.Sqrt(float64(norm))))
 			if best.HasMatch && best.Score >= score {
 				continue
 			}
@@ -171,13 +235,30 @@ func mergeImageMatches(ctx context.Context, db *sql.DB, model string, query []fl
 		}
 		frames = append(frames, best)
 	}
-	out := mergeByScore(photos, distinctMoments(frames, limit), limit)
-	if len(out) > 0 && out[len(out)-1].Supplemental {
-		for i := range out {
-			out[i].setRank(61 / float32(61+i))
+	// A motion-only candidate must not hide a better midpoint embedding
+	// for the same file. Keep a timestamp when we have a comparable frame,
+	// otherwise prefer the measured midpoint to a different model's score.
+	comparable := make(map[string]bool, len(frames))
+	for _, h := range frames {
+		if !h.Supplemental {
+			comparable[h.Path] = true
 		}
 	}
-	return out, ctx.Err()
+	kept := photos[:0]
+	for _, h := range photos {
+		if !comparable[h.Path] {
+			kept = append(kept, h)
+			comparable[h.Path] = true
+		}
+	}
+	filtered := frames[:0]
+	for _, h := range frames {
+		if !h.Supplemental || !comparable[h.Path] {
+			filtered = append(filtered, h)
+		}
+	}
+	out := mergeByScore(kept, distinctMoments(filtered, limit), limit)
+	return rankWithFallbacks(out), ctx.Err()
 }
 
 func (q *MomentQuery) photoMatches(ctx context.Context, db *sql.DB, keep func(string) bool) ([]MomentHit, error) {
@@ -245,6 +326,13 @@ func (q MomentQuery) rankPhotos(ctx context.Context, db *sql.DB, model EmbedMode
 		return nil, err
 	}
 	media.SyncEmbeddingChanges(db, model.ID)
+	if rank == nil && !text && q.frameScore != nil && q.frameScore.model == model.ID {
+		rank = func() func([]float32) (float32, bool) {
+			return func(unit []float32) (float32, bool) {
+				return q.frameScore.unit(unit), true
+			}
+		}
+	}
 	vectorIndexMu.Lock()
 	if indexMatchesDB(db, model.ID) {
 		var raw []embedindex.SearchHit
@@ -252,7 +340,7 @@ func (q MomentQuery) rankPhotos(ctx context.Context, db *sql.DB, model EmbedMode
 			raw = vectorIndex.SearchRanked(q.Limit, keep, rank)
 		} else {
 			scoring := scoringFor(text)
-			if q.stillReference() {
+			if q.appearanceReference() {
 				scoring = embedindex.ScorePlain
 			}
 			raw = vectorIndex.SearchWhere(v, q.Limit, keep, scoring)

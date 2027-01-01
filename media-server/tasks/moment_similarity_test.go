@@ -33,7 +33,7 @@ func TestImageSimilarityMixedModels(t *testing.T) {
 		photos := []MomentHit{{Photo: true, Path: "ref.jpg", Score: 1}, {Photo: true, Path: "copy.jpg", Score: 1}, {Photo: true, Path: "near.jpg", Score: .999876}}
 		frames := []MomentHit{{Path: "frame.mp4", Score: .386}}
 		motion := []MomentHit{{Path: "a.mp4", TimeMS: 2000, EndMS: 4000, Score: 1}, {Path: "frame.mp4", TimeMS: 1000, EndMS: 3000, Score: .98}, {Path: "missing.mp4", EndMS: 4000, Score: .96}}
-		hits, err := mergeImageMatches(ctx, db, model, []float32{1, 0}, photos, frames, motion, 8)
+		hits, err := (MomentQuery{}).mergeImageMatches(ctx, db, model, []float32{1, 0}, photos, frames, motion, 8)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,6 +54,143 @@ func TestImageSimilarityMixedModels(t *testing.T) {
 	}
 	if hits := search(); !hits[4].Supplemental || hits[4].Path != "a.mp4" {
 		t.Fatal(hits)
+	}
+	// A weak motion match cannot displace a better midpoint embedding,
+	// while an unrelated motion-only video remains available at the end.
+	withFallback, err := (MomentQuery{}).mergeImageMatches(ctx, db, model, []float32{1, 0},
+		[]MomentHit{{Path: "a.mp4", Photo: true, Score: .9}},
+		[]MomentHit{{Path: "other.mp4", Score: .7}},
+		[]MomentHit{{Path: "a.mp4", Score: .45}, {Path: "unscored.mp4", Score: .99}}, 5)
+	if err != nil || len(withFallback) != 3 || !withFallback[0].Photo || withFallback[1].Path != "other.mp4" || !withFallback[2].Supplemental {
+		t.Fatal(withFallback, err)
+	}
+}
+
+func TestVideoFrameReferenceSimilarity(t *testing.T) {
+	t.Setenv("LOWKEY_CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	ctx, db := t.Context(), newMomentTestDB(t)
+	const ref = "z.mp4"
+	for _, path := range []string{ref, "a.mp4", "b.mp4", "mid.jpg", "copy.jpg"} {
+		if _, err := db.Exec("INSERT INTO media(path) VALUES(?)", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Neither the original files nor a model are needed for a saved frame.
+	// The midpoint is deliberately unrelated to the frame at one second.
+	for _, model := range []string{DefaultEmbedModelID, "dinov2-base"} {
+		v := func(x, y float32) []float32 { return photoFixture([]float32{x, y}) }
+		for path, vector := range map[string][]float32{
+			ref: v(0, 1), "copy.jpg": v(1, 0), "mid.jpg": v(.6, .8),
+		} {
+			if err := media.UpsertEmbedding(db, path, model, vector, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for path, vector := range map[string][]float32{
+			ref: v(1, 0), "a.mp4": v(1, 0), "b.mp4": v(.8, .6),
+		} {
+			id, _, _, err := media.BeginMomentIndex(ctx, db, path, model, 1, 0, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := media.SaveMoments(ctx, db, id, []media.Moment{
+				{StartMS: 0, EndMS: 0, Vector: vector},
+				{StartMS: 1000, EndMS: 1000, Vector: vector},
+			}, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pos := 1.0
+		q := MomentQuery{Time: &pos, FrameModel: model, Limit: 10, Terms: []QueryTerm{{Kind: "path", Value: ref, Weight: 1}}}
+		for _, scope := range []string{"frames", "both", "everything"} {
+			q.Scope = scope
+			hits, err := SearchMoments(ctx, db, q)
+			want := 3
+			if scope == "everything" {
+				want = 5
+			}
+			if err != nil || len(hits) != want || hits[0].Path != ref || hits[0].TimeMS != 1000 || hits[0].Score != 1 || hits[0].Photo {
+				t.Fatalf("%s %s: %+v %v", model, scope, hits, err)
+			}
+			for i, hit := range hits {
+				if hit.Supplemental || hit.SimilarityScore != nil || i > 0 && hit.Score > hits[i-1].Score {
+					t.Fatalf("out of order: %+v", hits)
+				}
+			}
+			if scope == "everything" && (hits[3].Path != "b.mp4" || hits[4].Path != "mid.jpg") {
+				t.Fatalf("expected .8 frame ahead of .6 photo: %+v", hits)
+			}
+		}
+		q.Limit = 1
+		q.Allowed = func(p string) bool { return p == "b.mp4" }
+		hits, err := SearchMoments(ctx, db, q)
+		if err != nil || len(hits) != 1 || hits[0].Path != "b.mp4" {
+			t.Fatalf("reference bypassed filters: %+v %v", hits, err)
+		}
+		pos = 0
+		if v, err := q.indexedFrame(ctx, db); err != nil || v == nil {
+			t.Fatal("lost timestamp zero", err)
+		}
+		pos = 0.999
+		if v, err := q.indexedFrame(ctx, db); err != nil || v != nil {
+			t.Fatal("snapped to a different frame", err)
+		}
+	}
+	if _, err := db.Exec("DELETE FROM media_embedding WHERE media_path='mid.jpg' AND model='dinov2-base'"); err != nil {
+		t.Fatal(err)
+	}
+	pos := 1.0
+	q := MomentQuery{Scope: "everything", Limit: 10, Time: &pos, FrameModel: "dinov2-base", Terms: []QueryTerm{{Kind: "path", Value: ref, Weight: 1}}}
+	hits, err := SearchMoments(ctx, db, q)
+	if err != nil || len(hits) != 5 || hits[0].Path != ref || hits[4].Path != "mid.jpg" || !hits[4].Supplemental {
+		t.Fatal("default-model photo should be separate", hits, err)
+	}
+	if _, err := db.Exec("UPDATE media SET size=42 WHERE path=?", ref); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := q.indexedFrame(ctx, db); err != nil || v != nil {
+		t.Fatal("accepted stale sample", err)
+	}
+}
+
+func TestFrameCenterRemovesSharedFeatures(t *testing.T) {
+	ctx, db := t.Context(), newMomentTestDB(t)
+	model := DefaultEmbedModelID
+	// All frames share a large component. The selected frame and the
+	// distractor have orthogonal details despite a raw cosine of 0.8.
+	pattern := [][]float32{{2, 1, 0}, {2, 0, 1}, {2, -1, 0}, {2, 0, -1}}
+	for i := 0; i < embedindex.MinCenterCount; i++ {
+		path := fmt.Sprintf("%d.mp4", i)
+		if _, err := db.Exec("INSERT INTO media(path) VALUES(?)", path); err != nil {
+			t.Fatal(err)
+		}
+		id, _, _, err := media.BeginMomentIndex(ctx, db, path, model, 1, 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := media.SaveMoments(ctx, db, id, []media.Moment{{Vector: photoFixture(pattern[i%4])}}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := media.UpsertEmbedding(db, "related.jpg", model, photoFixture([]float32{2, .6, .8}), 0); err != nil {
+		t.Fatal(err)
+	}
+	pos := 0.0
+	q := MomentQuery{FrameModel: model, Time: &pos, Limit: 5, Terms: []QueryTerm{{Kind: "path", Value: "0.mp4", Weight: 1}},
+		Allowed: func(p string) bool { return p == "0.mp4" || p == "1.mp4" || p == "related.jpg" }}
+	for _, scope := range []string{"frames", "both", "everything"} {
+		q.Scope = scope
+		hits, err := SearchMoments(ctx, db, q)
+		if err != nil || len(hits) < 2 || hits[0].Path != "0.mp4" || hits[0].Score != 1 {
+			t.Fatal(scope, hits, err)
+		}
+		last := hits[len(hits)-1]
+		if last.Path != "1.mp4" || math.Abs(float64(last.Score)) > .01 {
+			t.Fatal("common component dominated scoring", hits)
+		}
+		if scope == "everything" && (len(hits) != 3 || hits[1].Path != "related.jpg" || math.Abs(float64(hits[1].Score)-.6) > .01) {
+			t.Fatal("photo and frame scales differ", hits)
+		}
 	}
 }
 

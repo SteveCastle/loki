@@ -42,6 +42,7 @@ const GetPlayer = React.memo(
     imageCache: 'thumbnail_path_1200' | 'thumbnail_path_600' | false;
     startTime?: number;
     isMoment?: boolean;
+    frameMatch?: boolean;
     onMediaLoad?: React.ReactEventHandler<HTMLImageElement | HTMLVideoElement>;
   }) => {
     const {
@@ -59,6 +60,7 @@ const GetPlayer = React.memo(
           path={path}
           initialTimestamp={props.isMoment ? 0 : 0.5}
           isMoment={props.isMoment}
+          frameMatch={props.frameMatch}
           scaleMode="cover"
           mediaRef={mediaRef as React.RefObject<HTMLVideoElement>}
           orientation={orientation}
@@ -118,6 +120,10 @@ function selectionSet(selection: string[] | null | undefined): Set<string> {
 
 function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
   const momentTime = previewSeconds(item.timeStamp, item.momentStart != null);
+  const frameMatch =
+    item.momentStart != null &&
+    item.momentStart === item.momentEnd &&
+    item.conceptMatch?.mode === 'photo';
   const mediaRef = useRef<
     HTMLImageElement | HTMLVideoElement | HTMLAudioElement
   >(null);
@@ -359,7 +365,9 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
       }}
       className={classNames}
       title={
-        item.photoFallback
+        item.supplemental && item.momentStart == null
+          ? 'Photo match from a different model. Scores are not comparable.'
+          : item.photoFallback
           ? 'Matched the video thumbnail using Photo search. No timestamp is available.'
           : item.momentConcept
           ? [
@@ -374,6 +382,8 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
               .join('\n')
           : item.supplemental
           ? 'Different model · No comparable indexed frame was available.'
+          : frameMatch && badge
+          ? 'Similarity to the frame at the displayed timestamp. The percentage is a similarity score, not a probability.'
           : item.momentTranscript || undefined
       }
       onClick={handleClick}
@@ -406,6 +416,7 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
           imageCache={imageCache}
           startTime={item.timeStamp}
           isMoment={item.momentStart != null}
+          frameMatch={frameMatch}
           onMediaLoad={onDimensionsLoaded ? handleMediaLoad : undefined}
         />
       </div>
@@ -417,7 +428,9 @@ function ListItemComponent({ item, idx, height, onDimensionsLoaded }: Props) {
       {showFileInfo === 'all' || showFileInfo === 'list' ? (
         <FilePathInfo path={item.path} onNavigate={handleFilePathClick} />
       ) : null}
-      {item.photoFallback ? (
+      {item.supplemental && item.momentStart == null ? (
+        <div className="moment-badge">Alternate photo</div>
+      ) : item.photoFallback ? (
         <div className="moment-badge">Photo match</div>
       ) : item.momentStart != null && item.timeStamp != null && (
         <div className={item.momentConcept || item.supplemental ? 'moment-badge has-concept' : 'moment-badge'}>
@@ -448,6 +461,7 @@ export const ListItem = React.memo(
       prevProps.height === nextProps.height &&
       prevProps.item.timeStamp === nextProps.item.timeStamp &&
       prevProps.item.momentStart === nextProps.item.momentStart &&
+      prevProps.item.momentEnd === nextProps.item.momentEnd &&
       prevProps.item.momentTranscript === nextProps.item.momentTranscript &&
       prevProps.item.momentConcept === nextProps.item.momentConcept &&
       prevProps.item.momentConceptScore === nextProps.item.momentConceptScore &&
