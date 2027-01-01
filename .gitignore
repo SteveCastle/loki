@@ -34,7 +34,20 @@ npm-debug.log.*
 media-server/loki-static
 debug_screenshots
 media-server/bin/
-/video-concepts/
+
+# Private training media, saved selections, models and cached embeddings
+video-concepts/
+photo-concepts/
+
+# Local media libraries and SQLite sidecars can contain personal embeddings
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
 
 # User-supplied native-extractor definitions — never committed
 extractors.json
