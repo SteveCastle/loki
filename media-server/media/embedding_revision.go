@@ -153,6 +153,10 @@ func CaptureEmbeddingSource(db *sql.DB, path string) (EmbeddingSource, error) {
 
 var ErrEmbeddingChanged = errors.New("source changed while embedding, retry with the current file")
 
+// A local query can come from the filesystem browser before the file has
+// a media row. A stable vector can still be used for this request only.
+var ErrEmbeddingUntracked = errors.New("embedding source is not in the library")
+
 func invalidateEmbeddingSource(db *sql.DB, path string, current EmbeddingSource) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -205,7 +209,19 @@ func UpsertEmbeddingForSource(db *sql.DB, path, model string, v []float32, sourc
 	if err != nil {
 		return err
 	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		// The INSERT SELECT requires an existing media row. For local files
+		// the only other condition is the filesystem revision, checked again
+		// here while holding the writer lock. Never resurrect a moved item.
+		if n == 0 && !strings.HasPrefix(path, "s3://") {
+			if latest, statErr := LocalEmbeddingSource(path); statErr == nil && latest == source {
+				return ErrEmbeddingUntracked
+			}
+		}
 		return ErrEmbeddingChanged
 	}
 	if _, err = tx.Exec("DELETE FROM embedding_repairs WHERE media_path=? AND model=?", path, model); err != nil {

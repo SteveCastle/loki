@@ -328,8 +328,11 @@ func prepareManualPhotos(ctx context.Context, db *sql.DB, samples []ConceptSampl
 		if err != nil {
 			return err
 		}
-		_, err = embedAndPersistAt(ctx, db, model, s.Path, local)
+		_, saved, err := embedForQueryAt(ctx, db, model, s.Path, local)
 		cleanup()
+		if err == nil && !saved {
+			err = media.ErrEmbeddingUntracked
+		}
 		if err != nil {
 			return fmt.Errorf("could not index photo %q: %w", filepath.Base(s.Path), err)
 		}

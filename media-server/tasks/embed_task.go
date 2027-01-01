@@ -411,9 +411,13 @@ func SimilarByPathOrEmbed(ctx context.Context, db *sql.DB, modelID, path string,
 			m = ActiveEmbedModel()
 		}
 		modelID = m.ID
-		vec, err = embedAndPersist(ctx, db, m, path)
+		vec, ok, err = embedForQueryAt(ctx, db, m, path, path)
 		if err != nil {
 			return nil, err
+		}
+		if !ok {
+			// An external reference must not replace a real result in an exact tie.
+			return searchByVectorWithin(db, modelID, vec, limit, allow)
 		}
 	}
 	hits, err := searchByVectorWithin(db, modelID, vec, limit, allow)
@@ -438,29 +442,30 @@ func SimilarByPathOrEmbed(ctx context.Context, db *sql.DB, modelID, path string,
 	return hits, nil
 }
 
-// embedAndPersist embeds path under m, then persists + indexes the vector so
-// future searches over this item are instant.
-func embedAndPersist(ctx context.Context, db *sql.DB, m EmbedModel, path string) ([]float32, error) {
-	return embedAndPersistAt(ctx, db, m, path, path)
-}
-
-// embedAndPersistAt embeds the readable file at filePath but persists (and
-// indexes) the vector under dbPath — the two differ for s3:// media, where
-// the item is downloaded to a temp file first.
-func embedAndPersistAt(ctx context.Context, db *sql.DB, m EmbedModel, dbPath, filePath string) ([]float32, error) {
+// embedForQueryAt returns the vector and whether it belongs to the library.
+// For S3 the readable temporary file differs from the library path.
+func embedForQueryAt(ctx context.Context, db *sql.DB, m EmbedModel, dbPath, filePath string) ([]float32, bool, error) {
 	source, err := media.CaptureEmbeddingSource(db, dbPath)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	fresh, err := embedFileWithModel(ctx, filePath, m)
 	if err != nil {
-		return nil, fmt.Errorf("embed query item %q: %w", dbPath, err)
+		return nil, false, fmt.Errorf("embed query item %q: %w", dbPath, err)
 	}
-	if err := media.UpsertEmbeddingForSource(db, dbPath, m.ID, fresh, source); err != nil {
-		return nil, err
+	return publishQueryEmbedding(db, m, dbPath, fresh, source)
+}
+
+func publishQueryEmbedding(db *sql.DB, m EmbedModel, dbPath string, fresh []float32, source media.EmbeddingSource) ([]float32, bool, error) {
+	err := media.UpsertEmbeddingForSource(db, dbPath, m.ID, fresh, source)
+	if errors.Is(err, media.ErrEmbeddingUntracked) {
+		return fresh, false, nil
+	}
+	if err != nil {
+		return nil, false, err
 	}
 	indexAddForDB(db, m.ID, dbPath, fresh)
-	return fresh, nil
+	return fresh, true, nil
 }
 
 // ImageQueryVectorForPath returns path's image embedding under m: the stored
@@ -482,7 +487,8 @@ func ImageQueryVectorForPathAt(ctx context.Context, db *sql.DB, m EmbedModel, db
 	if ok {
 		return vec, nil
 	}
-	return embedAndPersistAt(ctx, db, m, dbPath, filePath)
+	vec, _, err = embedForQueryAt(ctx, db, m, dbPath, filePath)
+	return vec, err
 }
 
 // embedSubprocessError wraps a failed embed-subprocess run, surfacing the

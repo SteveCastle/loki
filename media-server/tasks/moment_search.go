@@ -615,7 +615,7 @@ func searchIndexedMoments(ctx context.Context, db *sql.DB, q *MomentQuery, every
 					return nil, err
 				}
 				defer clean()
-				v, err = embedAndPersistAt(ctx, db, ActiveEmbedModel(), path, local)
+				v, _, err = embedForQueryAt(ctx, db, ActiveEmbedModel(), path, local)
 				if err != nil {
 					return nil, err
 				}
