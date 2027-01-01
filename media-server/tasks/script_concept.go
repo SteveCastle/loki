@@ -117,7 +117,7 @@ func (s scriptConcept) queueLinked(ctx context.Context, q *jobqueue.Queue, sel C
 		return TagConcept{}, errors.New("keep the linked concept's original phrase and motion setting")
 	}
 	before := len(sel.Negatives)
-	neg, err := currentConceptNegatives(ctx, q.Db, sel.Label, sel.Negatives)
+	neg, err := currentConceptNegatives(ctx, q.Db, "video", sel.Label, sel.Negatives)
 	if err != nil {
 		return TagConcept{}, err
 	}

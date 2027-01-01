@@ -143,7 +143,7 @@ func TagConceptStatus(ctx context.Context, q *jobqueue.Queue, mode, label string
 		}
 	}
 	if err == nil && status.Selection != nil && !conceptBusy(status) {
-		status.Selection.Negatives, err = currentConceptNegatives(ctx, q.Db, label, status.Selection.Negatives)
+		status.Selection.Negatives, err = currentConceptNegatives(ctx, q.Db, mode, label, status.Selection.Negatives)
 	}
 	if err == nil && status.Selection != nil && status.Selection.All {
 		err = projectAllChoices(ctx, q.Db, mode, status.Selection)
@@ -231,7 +231,7 @@ func queueTagConcept(ctx context.Context, q *jobqueue.Queue, mode string, sel Co
 		return empty, errors.New("tag no longer exists in this library")
 	}
 	before := len(sel.Negatives)
-	sel.Negatives, err = currentConceptNegatives(ctx, q.Db, sel.Label, sel.Negatives)
+	sel.Negatives, err = currentConceptNegatives(ctx, q.Db, mode, sel.Label, sel.Negatives)
 	if err != nil {
 		return empty, err
 	}
@@ -256,6 +256,10 @@ func (files conceptFiles) store(rev conceptRevision, running *conceptRevision) e
 		}
 	}
 	return saveConceptFile(files.selection, b)
+}
+
+func skippedConceptNegatives(n int) string {
+	return fmt.Sprintf("Skipped %d outdated negative example(s) after media or tag changes.", n)
 }
 
 func (files conceptFiles) enqueue(q *jobqueue.Queue, mode string, sel ConceptSelection, expectedID string, skipped int, script, feedback bool) (TagConcept, error) {
@@ -311,7 +315,7 @@ func (files conceptFiles) enqueue(q *jobqueue.Queue, mode string, sel ConceptSel
 		_ = q.PushJobStdout(id, "Feedback saved. This run will include all edits received before training starts.")
 	}
 	if skipped > 0 {
-		_ = q.PushJobStdout(id, fmt.Sprintf("Skipped %d non-matches whose source now has the target tag.", skipped))
+		_ = q.PushJobStdout(id, skippedConceptNegatives(skipped))
 	}
 	result, err := files.read(q)
 	result.Batched = reuse || running != nil
@@ -397,7 +401,7 @@ func runTagConcept(ctx context.Context, j *jobqueue.Job, q *jobqueue.Queue, log 
 	} else {
 		log(fmt.Sprintf("Training %s concept %q from tag %q", mode, sel.Phrase, sel.Label))
 	}
-	samples, err := resolveConceptSamples(ctx, q.Db, mode, sel.Label, sel.All, sel.Positives, sel.Negatives, script)
+	samples, err := resolveTrainingSamples(ctx, q.Db, mode, sel.Label, sel.All, sel.Positives, sel.Negatives, script, log)
 	if err != nil {
 		return err
 	}

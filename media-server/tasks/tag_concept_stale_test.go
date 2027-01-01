@@ -116,3 +116,84 @@ func TestConceptPaletteStaleSibling(t *testing.T) {
 		})
 	}
 }
+
+func TestConceptStaleNegativeAssignments(t *testing.T) {
+	ctx, db := t.Context(), candidateDB(t)
+	if _, err := db.Exec(`INSERT INTO media_tag_by_category VALUES
+		('mouse.webm','a','pets',-1), ('cat.mkv','b','pets',12.375);
+		DELETE FROM media_tag_by_category WHERE media_path='cat.mkv' AND tag_label='a';
+		DELETE FROM media WHERE path='bird.mov'`); err != nil {
+		t.Fatal(err)
+	}
+	auto := func(path, tag string, sec float64) ConceptSample {
+		return conceptSample(path, tag, sec, false)
+	}
+	manual := auto("cat.mkv", "", 19)
+	manual.Manual = true
+	pinned := auto("cat.mkv", "b", 12.375)
+	pinned.Pinned = true
+	samples := []ConceptSample{
+		auto("bird.mov", "outside", 1), // stale even if the assignment survived
+		auto("cat.mkv", "a", 1),        // a different tag still owns the same instant
+		auto("mouse.webm", "a", 0),     // first frame
+		auto("cat.mkv", "b", 1.01),     // edited timestamp
+		manual, pinned,
+		auto("mouse.webm", "a", -1), // midpoint
+		auto("cat.mkv", "b", 1),
+	}
+	want := []ConceptSample{samples[2], manual, pinned, samples[6], samples[7]}
+	got, err := currentConceptNegatives(ctx, db, "video", "p", samples)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("valid timestamps or curation flags lost: %+v, %v", got, err)
+	}
+	var logs []string
+	rows, err := resolveTrainingSamples(ctx, db, "video", "p", true, nil, samples, false,
+		func(line string) { logs = append(logs, line) })
+	if err != nil || len(logs) != 1 || !strings.Contains(logs[0], "Skipped 3 ") {
+		t.Fatal(rows, logs, err)
+	}
+	var negatives int
+	for _, row := range rows {
+		if !row.Positive {
+			negatives++
+		}
+	}
+	if negatives != len(want) {
+		t.Fatal(rows)
+	}
+}
+
+func TestConceptDeletedSuggestionDoesNotBlockFeedback(t *testing.T) {
+	ctx, db := t.Context(), candidateDB(t)
+	t.Setenv("LOWKEY_CONFIG_PATH", filepath.Join(t.TempDir(), "config.json"))
+	q := jobqueue.NewQueueWithDB(db)
+	t.Cleanup(q.Close)
+	deleted := conceptSample("mouse.webm", "a", -1, false)
+	kept := conceptSample("cat.mkv", "b", 2, false)
+	sel := ConceptSelection{Label: "p", Phrase: "running animal", All: true, Negatives: []ConceptSample{deleted, kept}}
+	files, err := tagConceptFiles(ctx, db, "video", sel.Label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := files.store(conceptRevision{&sel, "previous"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	publishTestConcept(t, filepath.Dir(files.model), strings.TrimSuffix(filepath.Base(files.model), ".json"), sel.Phrase, 0)
+	if _, err := db.Exec(`DELETE FROM media_tag_by_category WHERE media_path='mouse.webm';
+		DELETE FROM media WHERE path='mouse.webm'`); err != nil {
+		t.Fatal(err)
+	}
+	status, err := TagConceptStatus(ctx, q, "video", sel.Label)
+	if err != nil || !reflect.DeepEqual(status.Selection.Negatives, []ConceptSample{kept}) {
+		t.Fatal(status, err)
+	}
+	add := conceptSample("bird.mov", "", 7, true)
+	queued, err := AddConceptExamples(ctx, q, "video", sel.Label, true, []ConceptSample{add})
+	if err != nil || queued.JobID == "" || !reflect.DeepEqual(queued.Selection.Negatives, []ConceptSample{kept}) {
+		t.Fatal(queued, err)
+	}
+	stored, err := files.read(q)
+	if err != nil || !reflect.DeepEqual(stored.Selection.Negatives, []ConceptSample{kept}) {
+		t.Fatal(stored, err)
+	}
+}

@@ -72,52 +72,80 @@ const noTargetMedia = `NOT EXISTS (
 	SELECT 1 FROM media_tag_by_category target
 	WHERE target.media_path=a.media_path AND target.tag_label=?)`
 
-// A tagged non-match stops being eligible when *any* moment on the source
-// acquires the target tag. Explicit palette choices are per moment instead.
-// Probe just the selected paths in one call, including for large selections.
+// Reconcile saved suggestions against the live library. A move, deletion,
+// retag or timestamp edit can invalidate one pick without invalidating the
+// other moments on that source. Only acquiring the target tag blocks the
+// whole file. Manual feedback is independent of tag membership.
 func currentConceptNegatives(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, label string, samples []ConceptSample) ([]ConceptSample, error) {
-	var paths []string
-	for _, sample := range samples {
-		if !sample.Manual {
-			paths = append(paths, sample.Path)
-		}
+}, mode, label string, samples []ConceptSample) ([]ConceptSample, error) {
+	type pick struct {
+		Index     int
+		Path, Tag string
+		Time      float64
 	}
-	if len(paths) == 0 {
+	var picks []pick
+	for i, s := range samples {
+		if s.Manual || s.Match != nil {
+			continue
+		}
+		k, err := checkedMoment(mode, s)
+		if err != nil {
+			return nil, err
+		}
+		picks = append(picks, pick{i, k.path, s.Tag, k.time})
+	}
+	if len(picks) == 0 {
 		return samples, nil
 	}
-	data, err := json.Marshal(paths)
+	data, err := json.Marshal(picks)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT p.value FROM json_each(?) p
-		WHERE EXISTS (SELECT 1 FROM media_tag_by_category a
-		WHERE a.media_path=p.value AND a.tag_label=?)`, string(data), label)
+	// Probe the indexed keys in one statement even for large saved sets.
+	// Preserve the distinction between midpoint (-1) and first frame (0).
+	rows, err := db.QueryContext(ctx, `WITH picks AS MATERIALIZED (
+		SELECT value->>'Index' AS idx, value->>'Path' AS path,
+			value->>'Tag' AS tag, value->>'Time' AS moment FROM json_each(?)
+	)
+	SELECT p.idx FROM picks p WHERE
+		NOT EXISTS (SELECT 1 FROM media m WHERE m.path=p.path)
+		OR EXISTS (SELECT 1 FROM media_tag_by_category target
+			WHERE target.media_path=p.path AND target.tag_label=?)
+		OR NOT EXISTS (SELECT 1 FROM media_tag_by_category a JOIN tag t ON t.label=a.tag_label
+			WHERE a.media_path=p.path AND (p.tag='' OR a.tag_label=p.tag)
+			AND (p.tag<>'' OR t.category_label IS (SELECT category_label FROM tag WHERE label=?))
+			AND (? OR (`+conceptTime+`)=p.moment))`, string(data), label, label, mode == "photo")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	blocked := make(map[string]bool)
+	removed := make([]bool, len(samples))
+	stale := 0
 	for rows.Next() {
-		var path string
-		if err := rows.Scan(&path); err != nil {
+		var index int
+		if err := rows.Scan(&index); err != nil {
 			return nil, err
 		}
-		blocked[path] = true
+		removed[index] = true
+		stale++
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(blocked) == 0 {
+	if stale == 0 {
 		return samples, nil
 	}
-	return slices.DeleteFunc(slices.Clone(samples), func(s ConceptSample) bool {
-		return !s.Manual && blocked[s.Path]
-	}), nil
+	out := make([]ConceptSample, 0, len(samples)-stale)
+	for i, s := range samples {
+		if !removed[i] {
+			out = append(out, s)
+		}
+	}
+	return out, nil
 }
 
-const needNewNegatives = "the remaining non-matches now have the target tag. Choose new non-matches in Edit Tag or add a negative example"
+const needNewNegatives = "no eligible non-matches remain. Choose new non-matches in Edit Tag or add a negative example"
 
 // Start with indexed tag lookups, then probe the media PK and the
 // (media_path,tag_label,...) assignment PK. Keep long paths out of the
@@ -303,6 +331,10 @@ func ResolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, 
 }
 
 func resolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, all bool, positives, negatives []ConceptSample, script bool) ([]ConceptSample, error) {
+	return resolveTrainingSamples(ctx, db, mode, label, all, positives, negatives, script, nil)
+}
+
+func resolveTrainingSamples(ctx context.Context, db *sql.DB, mode, label string, all bool, positives, negatives []ConceptSample, script bool, log func(string)) ([]ConceptSample, error) {
 	if !script && ((!all && len(positives) == 0) || len(negatives) == 0) {
 		return nil, errors.New("select at least one positive and one negative example")
 	}
@@ -400,9 +432,13 @@ func resolveConceptSamples(ctx context.Context, db *sql.DB, mode, label string, 
 	}
 	// Recheck inside the worker's snapshot in case tagging continued while
 	// the task was waiting in the queue.
-	negatives, err = currentConceptNegatives(ctx, tx, label, negatives)
+	before := len(negatives)
+	negatives, err = currentConceptNegatives(ctx, tx, mode, label, negatives)
 	if err != nil {
 		return nil, err
+	}
+	if log != nil && before > len(negatives) {
+		log(skippedConceptNegatives(before - len(negatives)))
 	}
 	neg, err := checkConceptSelections(ctx, tx, mode, label, category, false, negatives)
 	if err != nil {
@@ -511,7 +547,10 @@ func checkConceptSelections(ctx context.Context, tx *sql.Tx, mode, label string,
 		var path, tag string
 		err = stmt.QueryRowContext(ctx, args...).Scan(&path, &tag)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, errors.New("selected examples changed or are invalid, refresh the selection")
+			if positive {
+				return nil, errors.New("a selected match no longer belongs to the target tag or is missing its embedding. Refresh Matches in Edit Tag")
+			}
+			return nil, errors.New("a selected non-match is no longer eligible or is missing its embedding. Refresh Non-matches in Edit Tag")
 		}
 		if err != nil {
 			return nil, err
