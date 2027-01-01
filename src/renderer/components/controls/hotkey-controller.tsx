@@ -6,6 +6,7 @@ import filter from '../../filter';
 import { keyCombo } from '../../key-combo';
 import { GlobalStateContext, Item } from '../../state';
 import { invoke, send } from '../../platform';
+import { resultTagTime } from '../../tag-assignment';
 import { createDescriptionJob } from '../metadata/create-description-job';
 import { getLastCustomPrompt } from '../metadata/customPromptStore';
 
@@ -162,7 +163,7 @@ export default function HotKeyController() {
           [itemPath],
           tag,
           mostRecentCategory,
-          null,
+          resultTagTime(item),
           false,
         ]);
       } catch (err) {
@@ -237,7 +238,7 @@ export default function HotKeyController() {
             [item.path],
             mostRecentTag,
             mostRecentCategory,
-            null,
+            resultTagTime(item),
             false,
           ]);
           queryClient.invalidateQueries({ queryKey: ['metadata'] });

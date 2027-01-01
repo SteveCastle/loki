@@ -14,6 +14,7 @@ import GenerationInfo from './generation-info';
 import { useCanWrite } from '../../hooks/useCanWrite';
 import { useContext } from 'react';
 import { GlobalStateContext } from '../../state';
+import { resultTagTime } from '../../tag-assignment';
 import { useSelector } from '@xstate/react';
 
 const loadFileMetadata = (path: string) => async (): Promise<Metadata> => {
@@ -120,7 +121,7 @@ export default function FileMetadata({ item }: { item: any }) {
                         async function createAssignment() {
                           await invoke(
                             'create-assignment',
-                            [[item.path], tag, category, 0, false]
+                            [[item.path], tag, category, resultTagTime(item) ?? 0, false]
                           );
                           queryClient.invalidateQueries({
                             queryKey: ['metadata'],

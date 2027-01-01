@@ -3180,17 +3180,16 @@ export const libraryMachine = createMachine(
               },
               ...setQueryTagOn,
               DELETED_ASSIGNMENT: {
-                // Removing a tag from an image refreshes the current view; it
-                // doesn't navigate. Capture the current libraryLoadId so the
-                // list can recognize the upcoming setLibrary as an in-place
-                // refresh and preserve scroll instead of jumping to top.
+                // Tag chips refresh via the tags-by-path cache. Keep a ranked
+                // result set (including its filters and scroll) intact until
+                // the user asks to run it again. A tag-only view still needs
+                // a reload because removing an assignment changes membership.
+                cond: (context: LibraryState) =>
+                  !queryHasVisual(context.query.predicates),
                 target: 'runningQuery',
-                actions: [
-                  assign<LibraryState, AnyEventObject>({
-                    preserveScrollFromLoadId: (context) => context.libraryLoadId,
-                  }),
-                  () => console.log('deleted assignment'),
-                ],
+                actions: assign<LibraryState, AnyEventObject>({
+                  preserveScrollFromLoadId: (context) => context.libraryLoadId,
+                }),
               },
               SORTED_WEIGHTS: {
                 target: 'runningQuery',

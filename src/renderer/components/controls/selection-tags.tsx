@@ -22,6 +22,7 @@ import {
   mediaServerConfigured,
 } from '../../platform';
 import { displayTagLabel } from '../../tag-display';
+import { listTagArgs, resultTagTime, type TagTarget } from '../../tag-assignment';
 import { useTagSearch, type TagConcept } from '../../hooks/useTagSearch';
 
 interface AssignedTag {
@@ -32,6 +33,7 @@ interface AssignedTag {
 
 interface SelectionTagsProps {
   selection: string[];
+  moments?: TagTarget[];
   // Palette open + multi-selection + the same server/Electron gate as the
   // surrounding Selection block.
   active: boolean;
@@ -81,14 +83,15 @@ async function rejectPersonFaces(
 // large selection until the user actually wants to edit its shared tags.
 export default function SelectionTags(props: SelectionTagsProps) {
   const [requested, setRequested] = useState(false);
-  if (!requested && props.selection.length > 20) {
+  const count = (props.moments ?? props.selection).length;
+  if (!requested && count > 20) {
     return (
       <button
         type="button"
         className="merge-selection-btn"
         onClick={() => setRequested(true)}
       >
-        Edit shared tags ({props.selection.length})
+        Edit shared tags ({count})
       </button>
     );
   }
@@ -97,12 +100,17 @@ export default function SelectionTags(props: SelectionTagsProps) {
 
 function SharedTagEditor({
   selection,
+  moments,
   active,
   applyTagPreview,
   authToken,
   libraryService,
 }: SelectionTagsProps) {
   const queryClient = useQueryClient();
+  const targets = useMemo<TagTarget[]>(
+    () => moments ?? selection.map((path) => ({ path })),
+    [selection, moments]
+  );
 
   const [text, setText] = useState('');
   const [highlightIdx, setHighlightIdx] = useState(0);
@@ -118,7 +126,7 @@ function SharedTagEditor({
   useEffect(() => {
     setArmedLabel(null);
     setText('');
-  }, [active, selection]);
+  }, [active, targets]);
   // Auto-disarm, like the merge button.
   useEffect(() => {
     if (!armedLabel) return;
@@ -143,7 +151,7 @@ function SharedTagEditor({
       );
       return metas.map((m) => m?.tags ?? []);
     },
-    { enabled: active && selection.length > 1 }
+    { enabled: active && targets.length > 1 }
   );
 
   // Tags shared by ALL selected items: label-set intersection, categories
@@ -152,10 +160,14 @@ function SharedTagEditor({
     if (!perItemTags || perItemTags.length === 0) return [];
     const category = new Map<string, string | undefined>();
     let shared: Set<string> | null = null;
-    for (const tags of perItemTags) {
+    const byPath = new Map(selection.map((path, i) => [path, perItemTags[i]]));
+    for (const target of targets) {
+      const tags = byPath.get(target.path) ?? [];
+      const time = resultTagTime(target);
       const labels = new Set<string>();
       for (const t of tags) {
         if (!t?.tag_label) continue;
+        if (moments && (t.time_stamp ?? 0) !== (time ?? 0)) continue;
         labels.add(t.tag_label);
         if (!category.has(t.tag_label)) {
           category.set(t.tag_label, t.category_label);
@@ -172,7 +184,7 @@ function SharedTagEditor({
     return [...(shared ?? [])]
       .sort((a, b) => displayTagLabel(a).localeCompare(displayTagLabel(b)))
       .map((label) => ({ label, category: category.get(label) }));
-  }, [perItemTags]);
+  }, [perItemTags, selection, targets, moments]);
   const sharedLabels = useMemo(
     () => new Set(sharedTags.map((t) => t.label)),
     [sharedTags]
@@ -214,19 +226,16 @@ function SharedTagEditor({
     setBusyLabel(t.label);
     try {
       // One call — the create-assignment contract takes the path array.
-      await invoke('create-assignment', [
-        selection,
-        t.label,
-        t.category,
-        null,
-        applyTagPreview,
-      ]);
+      await invoke(
+        'create-assignment',
+        listTagArgs(targets, t.label, t.category, applyTagPreview)
+      );
       invalidateTagCaches();
       setText('');
       toast(
         'success',
         `Applied "${displayTagLabel(t.label)}"`,
-        `Tagged ${selection.length} items`
+        `Tagged ${targets.length} items`
       );
     } catch (err) {
       toast(
@@ -251,13 +260,19 @@ function SharedTagEditor({
     try {
       // Sequential: delete-assignment has no lock-retry wrapper, and the Go
       // server writes to the same SQLite file — don't pile writes up.
-      for (const path of selection) {
-        // time_stamp 0 → every occurrence of the label on the path.
-        await invoke('delete-assignment', [
+      for (const target of targets) {
+        const { path } = target;
+        // Only moment selections target individual occurrences. Ordinary
+        // bulk removal still removes the label everywhere on each path.
+        const result = await invoke('delete-assignment', [
           path,
-          { tag_label: tag.label, time_stamp: 0 },
-        ]);
+          moments
+            ? { tag_label: tag.label, category_label: tag.category,
+                time_stamp: resultTagTime(target) ?? 0, exactTimestamp: true }
+            : { tag_label: tag.label, time_stamp: 0 },
+        ]) as { hasRemaining?: boolean } | undefined;
         if (
+          !result?.hasRemaining &&
           isElectron &&
           mediaServerConfigured &&
           tag.category === 'People'
@@ -274,7 +289,7 @@ function SharedTagEditor({
       toast(
         'success',
         `Removed "${displayTagLabel(tag.label)}"`,
-        `From ${selection.length} items`
+        `From ${targets.length} items`
       );
       if (faceFailures.length > 0) {
         toast(
@@ -317,7 +332,7 @@ function SharedTagEditor({
   return (
     <div className="selection-tags">
       <span className="selection-tags-label">
-        Tags on all {selection.length} items
+        Tags on all {targets.length} items
       </span>
       <div className="selection-tags-shared">
         {sharedTags.length === 0 && (
@@ -346,9 +361,9 @@ function SharedTagEditor({
                 onClick={() => handleRemove(tag)}
                 title={
                   armed
-                    ? `Click again to remove from all ${selection.length} items`
+                    ? `Click again to remove from all ${targets.length} items`
                     : `Remove "${displayTagLabel(tag.label)}" from all ${
-                        selection.length
+                        targets.length
                       } items (asks to confirm)`
                 }
                 aria-label={
@@ -370,7 +385,7 @@ function SharedTagEditor({
         onChange={(e) => setText(e.target.value)}
         onKeyDown={handleKeyDown}
         onKeyUp={(e) => e.stopPropagation()}
-        placeholder={`Add tag to all ${selection.length} items…`}
+        placeholder={`Add tag to all ${targets.length} items…`}
         aria-label="Add tag to all selected items"
         disabled={!!busyLabel}
       />
@@ -387,7 +402,7 @@ function SharedTagEditor({
               onMouseEnter={() => setHighlightIdx(i)}
               onClick={() => handleAdd(t)}
               title={`Apply "${displayTagLabel(t.label)}" to all ${
-                selection.length
+                targets.length
               } selected items`}
             >
               <span className="selection-tag-row-prefix">#</span>

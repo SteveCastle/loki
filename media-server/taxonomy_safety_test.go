@@ -48,7 +48,6 @@ func countWhere(t *testing.T, db *sql.DB, q string, args ...any) int {
 	return n
 }
 
-
 // The incident: tags moved out of a category, then the emptied category was
 // deleted — which took every moved tag's assignments with it.
 func TestTaxonomySafety_MoveThenDeleteCategoryKeepsAssignments(t *testing.T) {
@@ -102,6 +101,28 @@ func TestTaxonomySafety_RenameCategoryWithForeignKeys(t *testing.T) {
 	}
 	if n := countWhere(t, deps.DB, `SELECT COUNT(*) FROM media_tag_by_category WHERE category_label = 'Japanese Animation'`); n != 3 {
 		t.Fatalf("assignments under renamed category = %d, want 3", n)
+	}
+}
+
+func TestAssignmentWithMomentTimes(t *testing.T) {
+	deps := fkDeps(t)
+	if _, err := deps.DB.Exec("INSERT INTO media(path) VALUES('/video.mp4')"); err != nil {
+		t.Fatal(err)
+	}
+	req := assignmentRequest{
+		MediaPaths: []string{"/video.mp4", "/video.mp4", "/c.jpg"},
+		TimeStamps: []float64{-1, 14.375, 0},
+		TagLabel:   "Cowboy Bebop",
+	}
+	rr := postJSON(lokiCreateAssignmentHandler(deps), req)
+	mustOK(t, "assign moments", rr.Code, rr.Body.String())
+	if n := countWhere(t, deps.DB, `SELECT COUNT(*) FROM media_tag_by_category WHERE tag_label='Cowboy Bebop'
+		AND ((media_path='/video.mp4' AND time_stamp IN (-1,14.375)) OR (media_path='/c.jpg' AND time_stamp=0))`); n != 3 {
+		t.Fatalf("wanted two timed video assignments and one photo assignment, got %d", n)
+	}
+	req.TimeStamps = req.TimeStamps[:1]
+	if rr = postJSON(lokiCreateAssignmentHandler(deps), req); rr.Code != http.StatusBadRequest {
+		t.Fatalf("unexpected status %d for mismatched timestamp count", rr.Code)
 	}
 }
 

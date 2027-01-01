@@ -26,6 +26,7 @@ import { useSearchActivity } from '../../hooks/useSearchActivity';
 import SearchStatus from './search-status';
 import QueryInput from '../query-input/QueryInput';
 import CommandPaletteResults from './command-palette-results';
+import { resultTagTime, type TagTarget } from '../../tag-assignment';
 import type { SuggestionItem } from '../taxonomy/suggestion-sections';
 import type { TagScope } from '../../search/tag-scopes';
 import { markPalette } from '../../palette-trace';
@@ -35,7 +36,7 @@ interface CommandPaletteSearchProps {
   // command-palette.tsx which threads libraryService as `any`.
   libraryService: any;
   // The media item under the cursor; the apply-tag button assigns to its path.
-  currentItem?: { path?: string } | null;
+  currentItem?: Partial<TagTarget> | null;
   // Which slice of the tag table the type-ahead searches. Defaults to
   // 'curated': the palette skips the autotagger's "Suggested" bucket, which is
   // ~183K of ~189K tags. Loading and Fuse-indexing those was what made this
@@ -298,6 +299,7 @@ export default function CommandPaletteSearch({
           active={resultsActive}
           libraryService={libraryService}
           currentPath={currentPath}
+          tagTime={resultTagTime(currentItem)}
           highlightedKey={highlightedKey}
           onHighlightKey={highlightByKey}
           onNavItemsChange={setNavItems}

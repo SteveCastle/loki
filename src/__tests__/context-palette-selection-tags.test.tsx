@@ -256,6 +256,26 @@ describe('context palette selection tags', () => {
     ]);
   });
 
+  it('tags two separate search moments in one video, including the first frame', async () => {
+    const path = 'C:/media/video.mp4';
+    mockContext.contextPalette.target = { type: 'file', path, momentTime: 0 };
+    mockContext.contextPalette.selection = [path];
+    mockContext.contextPalette.previewSelection = [
+      [path, 0, 'search'].join('\0'),
+      [path, 14.375, 'search'].join('\0'),
+    ];
+    renderPalette();
+    const input = screen.getByLabelText('Add tag to all selected items');
+    fireEvent.change(input, { target: { value: 'sp' } });
+    const row = await screen.findByText('space');
+    await act(async () => {
+      fireEvent.click(row);
+    });
+    expect(mockInvoke).toHaveBeenCalledWith('create-assignment', [
+      [path, path], 'space', 'Theme', null, true, [-1, 14.375],
+    ]);
+  });
+
   it('Enter commits the highlighted suggestion', async () => {
     renderPalette();
     await screen.findByText('cats');

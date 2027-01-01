@@ -11,6 +11,7 @@ import { useSelector } from '@xstate/react';
 import { useQueryClient } from '@tanstack/react-query';
 import useComponentSize from '@rehooks/component-size';
 import { GlobalStateContext } from '../../state';
+import { resultTagTime } from '../../tag-assignment';
 import {
   capabilities,
   mediaServerBase,
@@ -849,6 +850,14 @@ export default function ContextPalette() {
   );
   const multiItemActions =
     (multiSelection || libraryScope) && selectionScopePaths.length > 1;
+  // Keep the individual search hits for tagging. File operations such as
+  // Merge still operate strictly on the distinct selectionScopePaths.
+  const tagMoments = useMemo(() => {
+    if (!display || selectionScopePaths.length > SELECTION_TAGS_MAX) return;
+    const rows = libraryScope ? items : previews?.map(previewSource);
+    if (rows && rows.length > 1 && rows.some((row) => resultTagTime(row) != null))
+      return rows;
+  }, [display, selectionScopePaths, libraryScope, items, previews]);
   const queryString = buildQuery(effectiveTarget, libraryCtx);
   const isFolderContext =
     effectiveTarget.type === 'library' &&
@@ -1840,12 +1849,13 @@ export default function ContextPalette() {
   };
 
   const canManageSelection = multiItemActions && (isElectron || online);
+  const canTagSelection = canManageSelection || (!!tagMoments && (isElectron || online));
   const canCopy =
     isElectron &&
     hasSelection &&
     selection.some((path) => getFileType(path, true) === FileTypes.Video);
   const tabs: ContextTab[] = [];
-  if (online || canManageSelection) tabs.push('Search');
+  if (online || canTagSelection) tabs.push('Search');
   const showFileThumbnails =
     (isElectron || online) &&
     (isIndexableImage(referencePath) ||
@@ -2154,12 +2164,13 @@ export default function ContextPalette() {
           <DepRequirementRows deps={deps} onChange={refreshDeps} />
         </div>
       )}
-      {canManageSelection && (
+      {canTagSelection && (
         <div className="context-palette-merge">
-          {selectionScopePaths.length <= SELECTION_TAGS_MAX ? (
+          {(tagMoments ?? selectionScopePaths).length <= SELECTION_TAGS_MAX ? (
             <SelectionTags
               key={effectiveTarget.type}
               selection={selectionScopePaths}
+              moments={tagMoments}
               active={activeTab === 'Search'}
               applyTagPreview={applyTagPreview}
               authToken={authToken}

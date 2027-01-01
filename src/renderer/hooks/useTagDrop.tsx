@@ -1,6 +1,7 @@
 import { useContext, useRef, useState } from 'react';
 import { GlobalStateContext, Item } from '../state';
 import { invoke, mediaServerBase } from '../platform';
+import { listTagArgs } from '../tag-assignment';
 import filter from '../filter';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSelector } from '@xstate/react';
@@ -87,7 +88,7 @@ export default function useTagDrop(item: Item, location: 'DETAIL' | 'LIST') {
         const { applyTagPreview, applyTagToAll } = ctx.settings;
 
         async function createAssignment(tag: DroppedTag) {
-          let targetPaths: string[] = [item.path];
+          let targets = [item];
           if (applyTagToAll) {
             const activeLibrary: Item[] = filter(
               ctx.libraryLoadId,
@@ -96,26 +97,23 @@ export default function useTagDrop(item: Item, location: 'DETAIL' | 'LIST') {
               ctx.settings.filters,
               ctx.settings.sortBy
             );
-            targetPaths = activeLibrary.map((i: Item) => i.path);
+            targets = activeLibrary;
           }
-          if (applyTagToAll && targetPaths.length > 1) {
+          if (applyTagToAll && targets.length > 1) {
             libraryService.send({
               type: 'ADD_TOAST',
               data: {
                 type: 'info',
-                title: `Applying "${tag.label}" to ${targetPaths.length} items`,
+                title: `Applying "${tag.label}" to ${targets.length} items`,
                 message: 'Bulk tagging in progress…',
                 durationMs: 3000,
               },
             });
           }
-          await invoke('create-assignment', [
-            targetPaths,
-            tag.label,
-            tag.category,
-            location === 'DETAIL' ? ctx.videoPlayer.actualVideoTime : null,
-            applyTagPreview,
-          ]);
+          await invoke('create-assignment', location === 'DETAIL'
+            ? [targets.map((i) => i.path), tag.label, tag.category,
+                ctx.videoPlayer.actualVideoTime, applyTagPreview]
+            : listTagArgs(targets, tag.label, tag.category, applyTagPreview));
           libraryService.send('SET_MOST_RECENT_TAG', {
             tag: tag.label,
             category: tag.category,

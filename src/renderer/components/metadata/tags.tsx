@@ -42,10 +42,6 @@ const loadTagsByMediaPath = (media: Item) => async (): Promise<Metadata> => {
   return metadata as Metadata;
 };
 
-const deleteTag = async ({ path, tag }: { path: string; tag: Tag }) => {
-  await invoke('delete-assignment', [path, tag]);
-};
-
 // Removing a person's tag from an item means "this person is not in this
 // item": their faces on it must leave the group too (veto + cannot-links on
 // the server, so clustering can't put them back). In web mode the assignment
@@ -206,14 +202,20 @@ function Tags({ item, enableTagGeneration = false }: Props) {
 
   const { mutate } = useMutation({
     mutationFn: async (vars: { path: string; tag: Tag }) => {
-      await deleteTag(vars);
+      // This button removes one chip. A whole-file chip (0 or legacy
+      // NULL) must leave this label's timestamped assignments intact.
+      const result = await invoke('delete-assignment', [
+        vars.path,
+        { ...vars.tag, exactTimestamp: true },
+      ]);
       // Electron only: web mode's DELETE /api/assignments discards the faces
       // server-side already. Best-effort — the tag is gone either way, but
       // surface a failure so a still-grouped face isn't a silent surprise.
       if (
         isElectron &&
         mediaServerConfigured &&
-        vars.tag.category_label === 'People'
+        vars.tag.category_label === 'People' &&
+        !result?.hasRemaining
       ) {
         try {
           await rejectPersonFaces(vars.path, vars.tag.tag_label, authToken);
@@ -231,11 +233,12 @@ function Tags({ item, enableTagGeneration = false }: Props) {
         }
       }
     },
-    onSuccess: () => {
+    onSuccess: (_, { path }) => {
       libraryService.send({ type: 'DELETED_ASSIGNMENT' });
       queryClient.invalidateQueries({
-        queryKey: ['tags-by-path', item.path],
+        queryKey: ['tags-by-path', path],
       });
+      queryClient.invalidateQueries({ queryKey: ['tags-by-path', 'selection'] });
       queryClient.invalidateQueries({ queryKey: ['metadata'] });
       // Face counts in the People grid change when faces are discarded.
       queryClient.invalidateQueries({ queryKey: ['taxonomy'] });

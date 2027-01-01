@@ -202,6 +202,39 @@ describe('search in flight', () => {
 
   const values = (q: any) => q.predicates.map((p: any) => p.value);
 
+  it.each([
+    { type: 'similar', value: 'img.png' },
+    { type: 'visual', value: 'running', scope: 'everything' },
+    { type: 'clip', value: 'data:image/png;base64,AA==', scope: 'frames' },
+    { type: 'face', value: '42' },
+  ])('keeps $type search results in place when removing a tag', async (source) => {
+    const service = await startWithCats();
+    service.send({
+      type: 'ADD_PREDICATE',
+      data: { predicate: { ...source, exclude: false, join: 'AND' } },
+    });
+    await waitFor(service, inState('loadedFromDB'), 'ranked results');
+    const before = service.state.context;
+    mockLoadMediaByQuery.mockClear();
+    service.send({ type: 'DELETED_ASSIGNMENT' });
+    expect(mockLoadMediaByQuery).not.toHaveBeenCalled();
+    expect(inState('loadedFromDB')(service.state)).toBe(true);
+    expect(service.state.context.query).toBe(before.query);
+    expect(service.state.context.library).toBe(before.library);
+    expect(service.state.context.libraryLoadId).toBe(before.libraryLoadId);
+    service.send({ type: 'REFRESH_LIBRARY' });
+    expect(mockLoadMediaByQuery).toHaveBeenCalledTimes(1);
+    service.stop();
+  });
+
+  it('still refreshes tag-only membership after removing a tag', async () => {
+    const service = await startWithCats();
+    mockLoadMediaByQuery.mockClear();
+    service.send({ type: 'DELETED_ASSIGNMENT' });
+    expect(mockLoadMediaByQuery).toHaveBeenCalledTimes(1);
+    service.stop();
+  });
+
   it('tracks the settled query and stamps when a search starts', async () => {
     const service = await startInFs();
     expect(service.state.context.settledQuery.predicates).toEqual([]);

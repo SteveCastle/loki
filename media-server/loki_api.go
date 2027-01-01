@@ -1483,12 +1483,13 @@ type removeTimestampRequest struct {
 }
 
 type assignmentRequest struct {
-	MediaPaths      []string `json:"mediaPaths"`
-	MediaPath       string   `json:"mediaPath"`
-	TagLabel        string   `json:"tagLabel"`
-	CategoryLabel   string   `json:"categoryLabel"`
-	TimeStamp       float64  `json:"timeStamp"`
-	ApplyTagPreview bool     `json:"applyTagPreview"`
+	MediaPaths      []string  `json:"mediaPaths"`
+	MediaPath       string    `json:"mediaPath"`
+	TagLabel        string    `json:"tagLabel"`
+	CategoryLabel   string    `json:"categoryLabel"`
+	TimeStamp       float64   `json:"timeStamp"`
+	ApplyTagPreview bool      `json:"applyTagPreview"`
+	TimeStamps      []float64 `json:"timeStamps,omitempty"`
 }
 
 type deleteAssignmentRequest struct {
@@ -1496,8 +1497,9 @@ type deleteAssignmentRequest struct {
 	MediaPaths []string `json:"mediaPaths"`
 	MediaPath  string   `json:"mediaPath"`
 	Tag        struct {
-		TagLabel  string  `json:"tag_label"`
-		TimeStamp float64 `json:"time_stamp"`
+		TagLabel       string  `json:"tag_label"`
+		TimeStamp      float64 `json:"time_stamp"`
+		ExactTimestamp bool    `json:"exactTimestamp"`
 	} `json:"tag"`
 }
 
@@ -2562,6 +2564,16 @@ func lokiCreateAssignmentHandler(deps *Dependencies) http.HandlerFunc {
 			httpError(w, "missing required fields", http.StatusBadRequest)
 			return
 		}
+		if req.TimeStamps != nil && len(req.TimeStamps) != len(paths) {
+			httpError(w, "expected one timestamp per selected item", http.StatusBadRequest)
+			return
+		}
+		timeAt := func(i int) float64 {
+			if req.TimeStamps != nil {
+				return req.TimeStamps[i]
+			}
+			return req.TimeStamp
+		}
 		// An assignment's category_label always mirrors its tag's category:
 		// category deletes and counts key off it, so a stale or mismatched
 		// value silently misfiles (or later deletes) the assignment.
@@ -2584,12 +2596,12 @@ func lokiCreateAssignmentHandler(deps *Dependencies) http.HandlerFunc {
 					return err
 				}
 			}
-			for _, p := range paths {
+			for i, p := range paths {
 				if _, err := tx.Exec(`INSERT INTO media_tag_by_category
 					(media_path, tag_label, category_label, weight, time_stamp, created_at)
 					VALUES (?, ?, ?, ?, ?, strftime('%s','now'))
 					ON CONFLICT(media_path, tag_label, category_label, time_stamp) DO NOTHING`,
-					p, req.TagLabel, req.CategoryLabel, count, req.TimeStamp); err != nil {
+					p, req.TagLabel, req.CategoryLabel, count, timeAt(i)); err != nil {
 					return err
 				}
 				count++
@@ -2606,7 +2618,7 @@ func lokiCreateAssignmentHandler(deps *Dependencies) http.HandlerFunc {
 		// Electron main-process behavior (src/main/taxonomy.ts).
 		if req.ApplyTagPreview {
 			thumb, err := resolveThumbnailPath(
-				r.Context(), deps, paths[0], "thumbnail_path_600", req.TimeStamp,
+				r.Context(), deps, paths[0], "thumbnail_path_600", timeAt(0),
 			)
 			if err != nil {
 				log.Printf("apply tag preview for %q: %v", req.TagLabel, err)
@@ -2667,16 +2679,21 @@ func lokiDeleteAssignmentHandler(deps *Dependencies) http.HandlerFunc {
 			paths = []string{req.MediaPath}
 		}
 		for _, p := range paths {
-			if timeStamp != 0 {
-				// Delete specific timestamped assignment
-				deps.DB.Exec(`DELETE FROM media_tag_by_category
-					WHERE media_path = ? AND tag_label = ? AND time_stamp = ?`,
+			// A chip can select the whole-file assignment (NULL or zero).
+			// Preserve legacy bulk removal of all times when unscoped.
+			var err error
+			if timeStamp != 0 || req.Tag.ExactTimestamp {
+				_, err = deps.DB.Exec(`DELETE FROM media_tag_by_category
+					WHERE media_path = ? AND tag_label = ? AND COALESCE(time_stamp, 0) = ?`,
 					p, tagLabel, timeStamp)
 			} else {
-				// Delete all assignments for this tag
-				deps.DB.Exec(`DELETE FROM media_tag_by_category
+				_, err = deps.DB.Exec(`DELETE FROM media_tag_by_category
 					WHERE media_path = ? AND tag_label = ?`,
 					p, tagLabel)
+			}
+			if err != nil {
+				httpError(w, err.Error(), http.StatusInternalServerError)
+				return
 			}
 		}
 		// Person tags mirror face assignments: once an item no longer carries

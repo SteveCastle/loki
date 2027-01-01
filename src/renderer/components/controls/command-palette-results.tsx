@@ -54,6 +54,7 @@ interface CommandPaletteResultsProps {
   libraryService: any;
   // Path of the media item under the cursor; the apply-tag button targets it.
   currentPath?: string;
+  tagTime?: number | null;
   // Keyboard highlight, owned by the parent so it can span tags + suggestions.
   highlightedKey: string | null;
   onHighlightKey: (key: string) => void;
@@ -82,6 +83,7 @@ export default function CommandPaletteResults({
   active,
   libraryService,
   currentPath,
+  tagTime = null,
   highlightedKey,
   onHighlightKey,
   onNavItemsChange,
@@ -147,7 +149,7 @@ export default function CommandPaletteResults({
         [currentPath],
         t.label,
         t.category,
-        null,
+        tagTime,
         applyTagPreview,
       ]);
       queryClient.invalidateQueries({ queryKey: ['metadata'] });

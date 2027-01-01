@@ -173,6 +173,34 @@ func TestTagsList(t *testing.T) {
 	}
 }
 
+func TestDeleteAssignmentSingleChip(t *testing.T) {
+	deps := newLibraryTestDeps(t)
+	if _, err := deps.DB.Exec(`INSERT INTO media_tag_by_category (media_path, tag_label, category_label, time_stamp) VALUES
+		('a.mp4', 'dog', 'animals', NULL),
+		('a.mp4', 'dog', 'animals', 0),
+		('a.mp4', 'dog', 'animals', -1),
+		('a.mp4', 'dog', 'animals', 22.5)`); err != nil {
+		t.Fatal(err)
+	}
+	remove := func(timestamp string, want string) {
+		t.Helper()
+		body := `{"mediaPath":"a.mp4","tag":{"tag_label":"dog","time_stamp":` + timestamp + `,"exactTimestamp":true}}`
+		req := httptest.NewRequest(http.MethodDelete, "/api/assignments", strings.NewReader(body))
+		rr := httptest.NewRecorder()
+		lokiDeleteAssignmentHandler(deps).ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d; body = %s", rr.Code, rr.Body.String())
+		}
+		var got string
+		if err := deps.DB.QueryRow(`SELECT group_concat(coalesce(time_stamp, 0)) FROM
+			(SELECT time_stamp FROM media_tag_by_category ORDER BY time_stamp)`).Scan(&got); err != nil || got != want {
+			t.Fatalf("after deleting %s got %q, want %q, err = %v", timestamp, got, want, err)
+		}
+	}
+	remove("0", "-1.0,22.5")
+	remove("-1", "22.5")
+}
+
 func TestDeleteAssignmentBulk(t *testing.T) {
 	deps := newLibraryTestDeps(t)
 	if _, err := deps.DB.Exec(`INSERT INTO media_tag_by_category (media_path, tag_label, category_label, weight, time_stamp) VALUES

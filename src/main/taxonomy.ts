@@ -221,21 +221,24 @@ const createCategory =
     );
   };
 
-type AssignmentInput = [string[], string, string, number, boolean];
+type AssignmentInput = [string[], string, string, number | null, boolean, number[]?];
 const createAssignment =
   (db: Database, fetchPreview: (event: IpcMainInvokeEvent, args: [string, string, number]) => Promise<string>) =>
   async (event: IpcMainInvokeEvent, args: AssignmentInput) => {
-    // eslint-disable-next-line prefer-const
-    let [mediaPaths, tagLabel, categoryLabel, timeStamp, applyTagPreview] =
+    const [mediaPaths, tagLabel, categoryLabel, timeStamp, applyTagPreview, times] =
       args;
 
     if (!tagLabel || tagLabel.length === 0) {
       return;
     }
 
-    if (mediaPaths.length > 1 || !timeStamp) {
-      timeStamp = 0;
+    if (times && times.length !== mediaPaths.length) {
+      throw new Error('Expected one timestamp per selected item');
     }
+    const timeAt = (index: number) =>
+      getFileType(mediaPaths[index]) === 'image'
+        ? 0
+        : times?.[index] ?? (mediaPaths.length === 1 ? timeStamp || 0 : 0);
 
     // withTransaction rolls back and rethrows on any failure, so the
     // connection can never be left wedged inside an open transaction (every
@@ -257,18 +260,15 @@ const createAssignment =
             `INSERT INTO media_tag_by_category (media_path, tag_label, category_label, weight, time_stamp, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT(media_path, tag_label, category_label, time_stamp) DO NOTHING`
           );
           try {
-            for (const mediaPath of mediaPaths) {
+            for (const [index, mediaPath] of mediaPaths.entries()) {
               newWeight = newWeight + 1;
-              if (getFileType(mediaPath) === 'image' || !timeStamp) {
-                timeStamp = 0;
-              }
               const createdAt = Date.now();
               await insertStatement.run(
                 mediaPath,
                 tagLabel,
                 categoryLabel,
                 newWeight,
-                timeStamp,
+                timeAt(index),
                 createdAt
               );
             }
@@ -294,7 +294,7 @@ const createAssignment =
     try {
       if (applyTagPreview) {
         const thumbnail_path_600 = await fetchPreview(event, [
-          mediaPaths[0], 'thumbnail_path_600', timeStamp,
+          mediaPaths[0], 'thumbnail_path_600', timeAt(0),
         ]);
         await db.run(
           `UPDATE tag
@@ -315,7 +315,9 @@ const createAssignment =
 
 type Tag = {
   tag_label: string;
-  time_stamp: number;
+  time_stamp: number | null;
+  category_label?: string;
+  exactTimestamp?: boolean;
 };
 
 type DeleteAssignmentInput = [string, Tag];
@@ -324,11 +326,18 @@ const deleteAssignment =
   async (_: IpcMainInvokeEvent, args: DeleteAssignmentInput) => {
     const [mediaPath, tag] = args;
     const { tag_label: tagLabel, time_stamp: timeStamp } = tag;
-    if (timeStamp) {
+    if (timeStamp || tag.exactTimestamp) {
       await db.run(
-        `DELETE FROM media_tag_by_category WHERE media_path = $1 AND tag_label = $2 AND time_stamp = $3`,
-        [mediaPath, tagLabel, timeStamp]
+        `DELETE FROM media_tag_by_category WHERE media_path = $1 AND tag_label = $2 AND COALESCE(time_stamp, 0) = $3`,
+        [mediaPath, tagLabel, timeStamp ?? 0]
       );
+      if (tag.category_label === 'People') {
+        const remaining = await db.get(
+          'SELECT 1 FROM media_tag_by_category WHERE media_path = ? AND tag_label = ? LIMIT 1',
+          [mediaPath, tagLabel]
+        );
+        return { hasRemaining: !!remaining };
+      }
       return;
     }
     await db.run(

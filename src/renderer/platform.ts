@@ -448,7 +448,7 @@ function channelToEndpoint(channel: string): EndpointMapping | null {
       method: 'DELETE',
       argsToBody: (args) => ({ label: args[0] }),
     },
-    // create-assignment args: [mediaPaths: string[], tagLabel, categoryLabel, timeStamp, applyTagPreview]
+    // create-assignment args: [mediaPaths, tagLabel, categoryLabel, timeStamp, applyTagPreview, timeStamps?]
     'create-assignment': {
       url: '/api/assignments',
       method: 'POST',
@@ -458,6 +458,7 @@ function channelToEndpoint(channel: string): EndpointMapping | null {
         categoryLabel: args[2],
         timeStamp: args[3],
         applyTagPreview: args[4],
+        timeStamps: args[5],
       }),
     },
     // delete-assignment args: [mediaPath: string, tag: {tag_label, time_stamp}]
